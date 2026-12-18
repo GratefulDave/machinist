@@ -1,6 +1,6 @@
 import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { CalendarClock, ChartColumn, LoaderCircle, LogOut, Rows3, Server, Settings2 } from "lucide-react";
+import { BookOpen, CalendarClock, ChartColumn, LoaderCircle, LogOut, Rows3, Server, Settings2 } from "lucide-react";
 import { Brand } from "@/components/ui/brand";
 import { RouteErrorBoundary } from "@/components/ui/route-error-boundary";
 import { cn } from "@/lib/utils";
@@ -25,6 +25,18 @@ const pollMillis = 2000;
 const emptyStatus = { runners: [], queue: null };
 const defaultAuthStatus = { methods: [], token_signin_enabled: true };
 const navigation = [["dashboard", ChartColumn, "Dashboard"], ["jobs", Rows3, "Jobs"], ["automations", CalendarClock, "Automations"], ["runners", Server, "Runners"], ["settings", Settings2, "Settings"]];
+
+function safeDocsURL(value) {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? trimmed : "";
+  } catch {
+    return "";
+  }
+}
 
 // followRedirect moves an old address, such as #/setup, to where it lives now,
 // in place, so Back does not return to it. It returns the hash to show.
@@ -231,6 +243,7 @@ function App() {
   const active = route.view === "job" || route.view === "new" ? "jobs" : route.view;
   const user = session.me?.user;
   const handle = user ? `@${user.github_login}` : session.me?.token_name;
+  const docsURL = safeDocsURL(session.me?.docs_url);
 
   return <div className="app-shell">
     <aside className="app-sidebar">
@@ -239,6 +252,10 @@ function App() {
         {navigation.map(([page, Icon, label]) => <a key={page} href={page === "settings" ? settingsHref(defaultSettingsPage(role)) : `#/${page}`} aria-current={active === page ? "page" : undefined} className={cn("nav-item", active === page && "nav-item-active")}><Icon aria-hidden="true" /><span>{label}</span>{page === "settings" && isAdmin && settingsNeedAttention(setup) && <span className="nav-dot" aria-label="Settings need attention" />}</a>)}
       </nav>
       <div className="sidebar-foot">
+        {docsURL && <a className="nav-item" href={docsURL} target="_blank" rel="noopener noreferrer" aria-label="Docs">
+          <BookOpen aria-hidden="true" />
+          <span>Docs</span>
+        </a>}
         {handle && <a className="sidebar-user" href={settingsHref("account")}>
           {user?.avatar_url && <img className="sidebar-avatar" src={user.avatar_url} alt="" width="20" height="20" />}
           <span className="sidebar-user-name">{handle}</span>

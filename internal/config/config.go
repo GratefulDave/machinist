@@ -110,6 +110,7 @@ func RedactDatabaseURL(dsn string) string {
 type Server struct {
 	Listen                  string `yaml:"listen"`
 	PublicURL               string `yaml:"public_url"`
+	DocsURL                 string `yaml:"docs_url"`
 	TrustedProxyHops        int    `yaml:"trusted_proxy_hops"`
 	Database                string `yaml:"database"`
 	Factory                 string `yaml:"factory"`
@@ -551,6 +552,13 @@ func applyServerDefaults(server Server, getenv func(string) string) (Server, err
 			return Server{}, fmt.Errorf("server.public_url: %q must be an http or https URL (for example, https://machinist.example.com)", server.PublicURL)
 		}
 		server.PublicURL = strings.TrimRight(server.PublicURL, "/")
+	}
+	server.DocsURL = strings.TrimSpace(server.DocsURL)
+	if server.DocsURL != "" {
+		parsed, err := url.Parse(server.DocsURL)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			return Server{}, fmt.Errorf("server.docs_url: %q must be an http or https URL (for example, https://docs.example.com)", server.DocsURL)
+		}
 	}
 	server.Listen = strings.TrimSpace(server.Listen)
 	if server.Listen == "" {

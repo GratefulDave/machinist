@@ -808,7 +808,7 @@ function AgentGroupRow({ group, fileAgentsByName }) {
       : `${pipelines.length} pipelines`;
 
   return <li className="agent-row" data-expanded={open || undefined}>
-    <button type="button" className="agent-row-toggle" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+    <button type="button" className={cn("agent-row-toggle", multi && "agent-row-toggle-multi")} aria-expanded={open} onClick={() => setOpen(value => !value)}>
       <ChevronRight className="size-4 step-chevron" aria-hidden="true" />
       <span className="agent-row-marks">
         {harnesses.map(harness => <HarnessMark key={harness} harness={harness} className="size-4" />)}
@@ -817,14 +817,17 @@ function AgentGroupRow({ group, fileAgentsByName }) {
         <strong>{primary.name}</strong>
         {multi && <span className="pill">{variants.length} variants · same prompt</span>}
       </span>
-      <span className="agent-row-summary">
-        {multi
-          ? <span className="ticket-meta">{variants.map(v => v.name).join(", ")}</span>
-          : primary.model
+      {multi
+        ? <>
+          <span className="ticket-meta agent-row-variants">{variants.map(v => v.name).join(", ")}</span>
+          <span className="ticket-meta agent-row-usage">{usageLabel}</span>
+        </>
+        : <span className="agent-row-summary">
+          {primary.model
             ? <span className="ticket-meta">{harnessLabel(primary.harness)} · <code>{primary.model}</code></span>
             : <span className="ticket-meta">{agentSummary(primary)}</span>}
-        <span className="ticket-meta agent-row-usage">{usageLabel}</span>
-      </span>
+          <span className="ticket-meta agent-row-usage">{usageLabel}</span>
+        </span>}
     </button>
     {open && <div className="inspector agent-inspector">
       {multi

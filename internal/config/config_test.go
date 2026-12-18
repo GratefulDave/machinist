@@ -66,6 +66,7 @@ func TestLoadConfigReadsEveryKeyAndResolvesPaths(t *testing.T) {
 	writeTestFile(t, path, `server:
   listen: 10.0.0.5:7331
   public_url: https://machinist.example.com/
+  docs_url: http://docs.machinist.localhost:1355
   database: data/tickets.db
   factory: factory
   default_preset: maintainer
@@ -89,7 +90,7 @@ notify:
 		t.Fatal(err)
 	}
 	server := loaded.Server
-	if server.Listen != "10.0.0.5:7331" || server.PublicURL != "https://machinist.example.com" || server.DefaultPreset != "maintainer" || server.RunDeadline() != 15*time.Minute {
+	if server.Listen != "10.0.0.5:7331" || server.PublicURL != "https://machinist.example.com" || server.DocsURL != "http://docs.machinist.localhost:1355" || server.DefaultPreset != "maintainer" || server.RunDeadline() != 15*time.Minute {
 		t.Fatalf("server = %+v", server)
 	}
 	if server.EffectiveRetentionDays() != 14 || server.BlobRetention() != 14*24*time.Hour {
@@ -145,6 +146,10 @@ func TestLoadConfigRejectsInvalidValues(t *testing.T) {
 		{"server:\n  tls_cert: tls.crt\n", "tls_cert and tls_key"},
 		{"server:\n  public_url: machinist.example.com\n", "server.public_url"},
 		{"server:\n  public_url: ftp://machinist.example.com\n", "server.public_url"},
+		{"server:\n  docs_url: docs.machinist.localhost\n", "server.docs_url"},
+		{"server:\n  docs_url: ftp://docs.example.com\n", "server.docs_url"},
+		{"server:\n  docs_url: javascript:alert(1)\n", "server.docs_url"},
+		{"server:\n  docs_url: http://\n", "server.docs_url"},
 		{"notify:\n  webhook: hooks.slack.com/services/a/b/c\n", "notify.webhook"},
 		{"notify:\n  webhook: ftp://hooks.example.com/hook\n", "notify.webhook"},
 		{"notify:\n  email: ops@example.com\n", "unknown key email"},

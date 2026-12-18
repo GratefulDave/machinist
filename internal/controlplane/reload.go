@@ -266,6 +266,9 @@ func authRestartDiff(prev, next config.Auth) bool {
 
 func diffReload(prevCfg config.Config, prevKeyHash [32]byte, prevFac *factory.Factory, nextCfg config.Config, nextKeyHash [32]byte, nextFac *factory.Factory) []string {
 	changed := []string{}
+	if nextCfg.Server.DocsURL != prevCfg.Server.DocsURL {
+		changed = append(changed, "server.docs_url")
+	}
 	if nextCfg.Server.Factory != prevCfg.Server.Factory {
 		changed = append(changed, "server.factory")
 	}
