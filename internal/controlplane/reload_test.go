@@ -130,6 +130,7 @@ func TestReloadAppliesConfigAndFactoryChanges(t *testing.T) {
 	// Update config.yaml and every part of the factory.
 	writeFile(t, rf.configPath, `server:
   listen: 127.0.0.1:0
+  docs_url: http://docs.machinist.localhost:1355
   database: .machinist/tickets.db
   factory: factory
   default_preset: fast
@@ -165,6 +166,7 @@ linear:
 		t.Fatalf("unexpected restart_needed: %v", res.RestartNeeded)
 	}
 	for _, want := range []string{
+		"server.docs_url",
 		"server.default_pipeline: default -> fast",
 		"server.run_timeout: 30m0s -> 45m0s",
 		"github.handle: machinist-bot -> new-bot",
@@ -209,6 +211,10 @@ linear:
 	resp, body = rf.call(t, http.MethodGet, "/api/v1/settings/linear", rf.token, nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"enabled":true`) || !strings.Contains(string(body), `"poll_seconds":30`) {
 		t.Fatalf("linear settings = %d %s", resp.StatusCode, body)
+	}
+	resp, body = rf.call(t, http.MethodGet, "/api/v1/me", rf.token, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"docs_url":"http://docs.machinist.localhost:1355"`) {
+		t.Fatalf("me = %d %s", resp.StatusCode, body)
 	}
 
 	// Disable Linear and remove the automation & legacy preset, then reload again.

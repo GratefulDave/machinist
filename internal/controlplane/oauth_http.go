@@ -108,27 +108,29 @@ func (s *Server) getMe(w http.ResponseWriter, r *http.Request, _ string) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	docsURL := s.state().config.Server.DocsURL
+	body := map[string]any{
+		"role":    p.Role,
+		"version": s.version,
+	}
+	if docsURL != "" {
+		body["docs_url"] = docsURL
+	}
 	if p.AuthMethod == tickets.AuthMethodGitHub {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"auth_method": p.AuthMethod,
-			"role":        p.Role,
-			"version":     s.version,
-			"user": map[string]any{
-				"id":           p.UserID,
-				"github_login": p.GitHubLogin,
-				"name":         p.DisplayName,
-				"email":        p.Email,
-				"avatar_url":   p.AvatarURL,
-			},
-		})
+		body["auth_method"] = p.AuthMethod
+		body["user"] = map[string]any{
+			"id":           p.UserID,
+			"github_login": p.GitHubLogin,
+			"name":         p.DisplayName,
+			"email":        p.Email,
+			"avatar_url":   p.AvatarURL,
+		}
+		writeJSON(w, http.StatusOK, body)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"auth_method": tickets.AuthMethodToken,
-		"role":        p.Role,
-		"version":     s.version,
-		"token_name":  p.Name,
-	})
+	body["auth_method"] = tickets.AuthMethodToken
+	body["token_name"] = p.Name
+	writeJSON(w, http.StatusOK, body)
 }
 
 type sessionView struct {

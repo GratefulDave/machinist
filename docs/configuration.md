@@ -42,6 +42,7 @@ each run, and needs no `GH_TOKEN`.
 server:
   listen: 127.0.0.1:7331
   # public_url: https://machinist.example.com
+  # docs_url: http://docs.machinist.localhost:1355
   database: .machinist/tickets.db
   factory: factory
   default_pipeline: default
@@ -76,6 +77,7 @@ github:
 | --- | --- |
 | `listen` | Address for the UI, API and runners. Defaults to `127.0.0.1:7331` (or `:$PORT` when `PORT` is set on Cloud Run or with `public_url`). On loopback, requests whose Host is not `localhost`, `127.0.0.1` or `[::1]` get 421, blocking DNS rebinding |
 | `public_url` | Base URL of the web app, such as `https://machinist.example.com`. Used for GitHub OAuth callbacks, invite links, and job links in webhook posts (`<public_url>/#/jobs/<id>`) |
+| `docs_url` | Optional HTTP or HTTPS URL to documentation (for example, `http://docs.machinist.localhost:1355`). When set, adds a Docs link in the web app sidebar that opens in a new tab (hot-reloadable via `machinist reload`) |
 | `trusted_proxy_hops` | Number of reverse proxies in front of the control plane (`0` to `10`, default `0`). Set `1` on Cloud Run, or `2` behind an HTTPS Load Balancer |
 | `database` | SQLite file path (default `.machinist/tickets.db`) or a PostgreSQL URL (`postgres://` or `postgresql://`). Overridden by the `DATABASE_URL` environment variable. Back this up |
 | `factory` | The factory directory |

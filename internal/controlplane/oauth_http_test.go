@@ -405,3 +405,71 @@ func TestOAuthCallbackRejectsReplayAndStateMismatch(t *testing.T) {
 		t.Fatalf("replay = %d loc=%q", replayRec.Code, replayRec.Header().Get("Location"))
 	}
 }
+
+func TestGetMeIncludesDocsURLWhenConfigured(t *testing.T) {
+	// Omitted when unset.
+	fUnset := newFixture(t)
+	status, body := fUnset.get(t, "/api/v1/me")
+	if status != http.StatusOK {
+		t.Fatalf("GET /api/v1/me (unset) = %d: %s", status, body)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(body, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := payload["docs_url"]; ok {
+		t.Fatalf("expected docs_url to be omitted when unset, got %v", payload["docs_url"])
+	}
+
+	// Included for token auth when configured.
+	fakegh.Install(t, testConfig().GitHub.Handle)
+	store := openTestStore(t)
+	cfg := testConfig()
+	cfg.Server.DocsURL = "http://docs.machinist.localhost:1355"
+	srv, err := New(cfg, store, testFactory(), "v1.2.3", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := store.CreateToken(t.Context(), "alice", tickets.RoleOperator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+	req.Host = "127.0.0.1"
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/me (token) = %d: %s", rec.Code, rec.Body.String())
+	}
+	payload = nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["docs_url"] != "http://docs.machinist.localhost:1355" {
+		t.Fatalf("docs_url (token) = %v, want http://docs.machinist.localhost:1355", payload["docs_url"])
+	}
+
+	// Included for GitHub OAuth session when configured.
+	of := newOAuthFixture(t, "github:owainlewis")
+	of.server.config.Server.DocsURL = "http://docs.machinist.localhost:1355"
+	of.gh.setIdentity(101, "owainlewis", "Owain", "https://avatars.githubusercontent.com/u/101", []map[string]any{
+		{"email": "owain@example.com", "primary": true, "verified": true},
+	})
+	_, cookie := of.doOAuthLogin(t, "/", nil)
+	oauthReq := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+	oauthReq.Host = "machinist.example.com"
+	oauthReq.AddCookie(cookie)
+	oauthRec := httptest.NewRecorder()
+	of.h.ServeHTTP(oauthRec, oauthReq)
+	if oauthRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/me (oauth) = %d: %s", oauthRec.Code, oauthRec.Body.String())
+	}
+	payload = nil
+	if err := json.Unmarshal(oauthRec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["docs_url"] != "http://docs.machinist.localhost:1355" {
+		t.Fatalf("docs_url (oauth) = %v, want http://docs.machinist.localhost:1355", payload["docs_url"])
+	}
+}

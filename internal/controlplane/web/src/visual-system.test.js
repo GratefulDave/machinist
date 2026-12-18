@@ -182,7 +182,6 @@ test("board card retry action sits above the stretched title link overlay", asyn
   assert.match(styles, /span\.retry-as-new \{[^}]*display: inline-flex;/);
 });
 
-
 test("desktop utility navigation stays reachable while the workflow pages fill the top", async () => {
   const styles = await readFile(new URL("./styles.css", import.meta.url), "utf8");
   const app = await readFile(new URL("./main.jsx", import.meta.url), "utf8");
@@ -199,4 +198,16 @@ test("automation table contains its offscreen Actions header while retaining inn
   assert.match(page, /className="automation-action-col"><span className="sr-only">Actions<\/span>/);
   assert.match(styles, /\.table-scroll \{[^}]*overflow-x: auto;/);
   assert.match(styles, /\.automations-page \.table-scroll \{[^}]*position: relative;/);
+});
+
+test("multi-variant agent rows place name and usage on row 1 and wrap variants across row 2", async () => {
+  const styles = await readFile(new URL("./styles.css", import.meta.url), "utf8");
+  assert.match(styles, /\.agent-row-toggle-multi \.agent-row-name \{[^}]*grid-column: 3;[^}]*grid-row: 1;/);
+  assert.match(styles, /\.agent-row-toggle-multi \.agent-row-usage \{[^}]*grid-column: 4;[^}]*grid-row: 1;/);
+  assert.match(styles, /\.agent-row-usage \{[^}]*white-space: nowrap;/);
+  assert.match(styles, /\.agent-row-toggle-multi \.agent-row-variants \{[^}]*grid-column: 3 \/ -1;[^}]*grid-row: 2;/);
+  const settingsMobileStart = styles.indexOf("@media (max-width: 767px) {\n  .settings-nav {");
+  assert.notEqual(settingsMobileStart, -1);
+  const settingsMobile = styles.slice(settingsMobileStart, styles.indexOf("\n}", settingsMobileStart));
+  assert.match(settingsMobile, /\.agent-row-toggle-multi \.agent-row-variants \{ grid-column: 1 \/ -1; padding-left: 26px; \}/);
 });

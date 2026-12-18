@@ -365,7 +365,12 @@ test("Settings: a new install opens on the overview, each page has a route, and 
   const reusableRows = [...document.querySelectorAll('[aria-label="Reusable agents"] .agent-row')];
   assert.equal(reusableRows.length, 2);
   assert.match(reusableRows[0].textContent, /implement.*2 variants · same prompt.*default, legacy, neon/);
-  await act(async () => reusableRows[0].querySelector("button.agent-row-toggle").click());
+  const multiToggle = reusableRows[0].querySelector("button.agent-row-toggle");
+  assert.ok(multiToggle.classList.contains("agent-row-toggle-multi"), "multi-variant row should use .agent-row-toggle-multi");
+  assert.equal(multiToggle.querySelector(".agent-row-summary"), null, "multi-variant row should render variants and usage as direct grid children");
+  assert.equal(multiToggle.querySelector(".agent-row-variants")?.textContent, "implement, implement-legacy");
+  assert.equal(multiToggle.querySelector(".agent-row-usage")?.textContent, "default, legacy, neon");
+  await act(async () => multiToggle.click());
   const groupedInspector = reusableRows[0].querySelector(".agent-inspector").textContent;
   assert.match(groupedInspector, /Variants sharing this prompt/);
   assert.match(groupedInspector, /factory\/agents\/implement\.md/);

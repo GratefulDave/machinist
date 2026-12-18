@@ -228,3 +228,59 @@ async function eventually(check, attempts = 60) {
     await act(() => new Promise(resolve => setTimeout(resolve, 20)));
   }
 }
+
+test("sidebar Docs link renders for valid http/https docs_url and omits missing or unsafe URLs", { timeout: 30000 }, async context => {
+  const cases = [
+    { name: "configured http URL", docs_url: "http://docs.machinist.localhost:1355", wantHref: "http://docs.machinist.localhost:1355" },
+    { name: "missing docs_url", docs_url: undefined, wantHref: null },
+    { name: "unsafe javascript URL", docs_url: "javascript:alert(1)", wantHref: null },
+  ];
+  for (const tc of cases) {
+    const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/#/jobs" });
+    const previous = new Map();
+    for (const name of ["window", "document", "navigator", "localStorage", "Event", "MouseEvent", "HTMLElement", "getComputedStyle", "fetch", "IS_REACT_ACT_ENVIRONMENT"]) {
+      previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+      if (name in dom.window) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: dom.window[name] });
+    }
+    const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
+    globalThis.fetch = async url => {
+      if (url === "/api/v1/auth/status") return reply(200, { authenticated: true, methods: [], token_signin_enabled: true });
+      if (url === "/api/v1/me") {
+        const me = { auth_method: "token", role: "admin", version: "v1.0.0", token_name: "alice" };
+        if (tc.docs_url !== undefined) me.docs_url = tc.docs_url;
+        return reply(200, me);
+      }
+      if (url === "/api/v1/setup") return reply(200, { ready: true, checks: [], projects: [] });
+      if (url === "/api/v1/runners") return reply(200, { runners: [], queue: { waiting: 0 } });
+      if (url.startsWith("/api/v1/tickets")) return reply(200, { tickets: [], total: 0, limit: 50, offset: 0, has_more: false, done_total: 0, done_limit: 20 });
+      return reply(404, { error: `unexpected ${url}` });
+    };
+    const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+    let root;
+    try {
+      globalThis.IS_REACT_ACT_ENVIRONMENT = false;
+      root = (await server.ssrLoadModule(`/src/main.jsx?case=${encodeURIComponent(tc.name)}`)).appRoot;
+      globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+      await eventually(() => assert.equal(document.querySelector("h1")?.textContent, "Jobs"));
+      const docsLink = document.querySelector('.sidebar-foot a[aria-label="Docs"]');
+      if (tc.wantHref) {
+        assert.ok(docsLink, `${tc.name}: expected Docs link in sidebar`);
+        assert.equal(docsLink.getAttribute("href"), tc.wantHref);
+        assert.equal(docsLink.getAttribute("target"), "_blank");
+        assert.equal(docsLink.getAttribute("rel"), "noopener noreferrer");
+        assert.equal(docsLink.querySelector("span")?.textContent, "Docs");
+      } else {
+        assert.equal(docsLink, null, `${tc.name}: expected no Docs link`);
+      }
+    } finally {
+      globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+      await act(async () => root?.unmount());
+      await server.close();
+      dom.window.close();
+      for (const [name, descriptor] of previous) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else delete globalThis[name];
+      }
+    }
+  }
+});
