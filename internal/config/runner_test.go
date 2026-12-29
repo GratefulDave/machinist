@@ -58,6 +58,16 @@ func TestLoadRunnerDefaultsSlotsTokenAndDataDirectory(t *testing.T) {
 	}
 }
 
+func TestFleetCapacitySocketResolvesRelativeToRunnerConfig(t *testing.T) {
+	runner, directory, err := loadRunnerBody(t, runnerBase+"capacity_socket: sockets/capacity.sock\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runner.CapacitySocket != filepath.Join(directory, "sockets", "capacity.sock") {
+		t.Fatalf("capacity socket = %q", runner.CapacitySocket)
+	}
+}
+
 func TestRunnerTokenReadsTrimmedFile(t *testing.T) {
 	runner, directory, err := loadRunnerBody(t, runnerBase+"login: true\n")
 	if err != nil {

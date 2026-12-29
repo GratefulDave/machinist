@@ -24,6 +24,7 @@ import (
 	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/ghclient"
 	"github.com/owainlewis/machinist/internal/githubapp"
+	"github.com/owainlewis/machinist/internal/maintenance"
 	"github.com/owainlewis/machinist/internal/ship"
 	"github.com/owainlewis/machinist/internal/sources"
 	"github.com/owainlewis/machinist/internal/tickets"
@@ -78,6 +79,7 @@ type Server struct {
 	githubSem              chan struct{}
 	leaderCfg              leaderConfig
 	bgWorkers              func(context.Context)
+	maintenance            *maintenance.Fence
 	retentionPruneInterval time.Duration
 	webhookShutdownTimeout time.Duration
 }
@@ -199,6 +201,7 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		Repositories:  machinistConfig.GitHub.Repositories,
 		Presets:       loaded.Preset,
 	}
+	var server *Server
 	ticketEngine := engine.New(engine.Options{
 		Store:          store,
 		Factory:        loaded,
@@ -208,7 +211,7 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		StewardRetries: machinistConfig.GitHub.StewardRetryLimit(),
 		FindPR:         findPR(client),
 		PullRequests: func(repository string, number int) ship.GitHub {
-			return pullRequest{client: client, repository: repository, number: number}
+			return &pullRequest{client: client, repository: repository, number: number, ciPolicyFile: server.state().config.GitHub.CIPolicyFile}
 		},
 		Reviews: humanReviews(client),
 		Commit:  client.Commit,
@@ -246,7 +249,7 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 	}
 	schedule := sources.NewSchedule(store, loaded.Automations, log)
 	schedule.Intake = intake
-	server := &Server{
+	server = &Server{
 		linear:              linear,
 		linearChanged:       make(chan struct{}, 1),
 		githubIssues:        ghIssues,
@@ -512,18 +515,30 @@ func findPR(client *ghclient.Client) engine.PRFinder {
 
 // pullRequest is one pull request the engine watches until its checks pass.
 type pullRequest struct {
-	client     *ghclient.Client
-	repository string
-	number     int
+	client       *ghclient.Client
+	repository   string
+	number       int
+	ciPolicyFile string
+	head         string
 }
 
-func (p pullRequest) PullRequest(ctx context.Context) (ship.PullRequest, error) {
+func (p *pullRequest) PullRequest(ctx context.Context) (ship.PullRequest, error) {
 	found, err := p.client.PullRequest(ctx, p.repository, p.number)
+	p.head = found.HeadRefOid
 	return ship.PullRequest(found), err
 }
 
-func (p pullRequest) Checks(ctx context.Context) ([]ship.Check, error) {
-	found, err := p.client.Checks(ctx, p.repository, p.number)
+func (p *pullRequest) Checks(ctx context.Context) ([]ship.Check, error) {
+	var found []ghclient.Check
+	policy, err := readCIPolicy(p.ciPolicyFile, p.repository)
+	if err != nil {
+		return nil, err
+	}
+	if policy.appID != 0 {
+		found, err = p.client.ManagedChecksAtHead(ctx, p.repository, p.number, policy.appID, policy.name, p.head)
+	} else {
+		found, err = p.client.Checks(ctx, p.repository, p.number)
+	}
 	if ghclient.IsCheckAccessDenied(err) {
 		return nil, fmt.Errorf("%w: %w", ship.ErrCheckAccessDenied, err)
 	}
@@ -534,12 +549,12 @@ func (p pullRequest) Checks(ctx context.Context) ([]ship.Check, error) {
 	return checks, err
 }
 
-func (p pullRequest) Merge(ctx context.Context, head string) (string, error) {
+func (p *pullRequest) Merge(ctx context.Context, head string) (string, error) {
 	sha, err := p.client.MergePR(ctx, p.repository, p.number, head)
 	return sha, githubAnswer(err)
 }
 
-func (p pullRequest) UpdateBranch(ctx context.Context) error {
+func (p *pullRequest) UpdateBranch(ctx context.Context) error {
 	return githubAnswer(p.client.UpdateBranch(ctx, p.repository, p.number))
 }
 
@@ -614,28 +629,28 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/me", s.requireScope(tickets.ScopeRead, s.getMe))
 	mux.HandleFunc("GET /api/v1/me/sessions", s.requireScope(tickets.ScopeRead, s.listMySessions))
 	mux.HandleFunc("DELETE /api/v1/me/sessions/{id}", s.requireScope(tickets.ScopeRead, s.revokeMySession))
-	mux.HandleFunc("POST /api/v1/tickets", s.requireScope(tickets.ScopeRun, s.createTicket))
+	mux.HandleFunc("POST /api/v1/tickets", s.requireScope(tickets.ScopeRun, admitWork(s.createTicket)))
 	mux.HandleFunc("GET /api/v1/tickets", s.requireScope(tickets.ScopeRead, s.listTickets))
 	mux.HandleFunc("GET /api/v1/tickets/{id}", s.requireScope(tickets.ScopeRead, s.getTicket))
 	mux.HandleFunc("GET /api/v1/tickets/{id}/scores", s.requireScope(tickets.ScopeRead, s.ticketScores))
 	mux.HandleFunc("DELETE /api/v1/tickets/{id}", s.requireToken(s.deleteTicket))
 	mux.HandleFunc("POST /api/v1/tickets/{id}/cancel", s.requireScope(tickets.ScopeRun, s.cancelTicket))
-	mux.HandleFunc("POST /api/v1/tickets/{id}/rerun", s.requireScope(tickets.ScopeRun, s.rerunTicket))
-	mux.HandleFunc("POST /api/v1/tickets/{id}/approve", s.requireScope(tickets.ScopeRun, s.approveTicket))
+	mux.HandleFunc("POST /api/v1/tickets/{id}/rerun", s.requireScope(tickets.ScopeRun, admitWork(s.rerunTicket)))
+	mux.HandleFunc("POST /api/v1/tickets/{id}/approve", s.requireScope(tickets.ScopeRun, admitWork(s.approveTicket)))
 	mux.HandleFunc("POST /api/v1/tickets/{id}/deny", s.requireScope(tickets.ScopeRun, s.denyTicket))
 	mux.HandleFunc("GET /api/v1/runs/{id}/events", s.requireScope(tickets.ScopeRead, s.runEvents))
 	mux.HandleFunc("GET /api/v1/runs/{id}/patch", s.requireScope(tickets.ScopeRead, s.runPatch))
 	mux.HandleFunc("GET /api/v1/ledger", s.requireScope(tickets.ScopeRead, s.ledger))
 	mux.HandleFunc("GET /api/v1/usage", s.requireScope(tickets.ScopeRead, s.usage))
 	mux.HandleFunc("GET /api/v1/stats", s.requireScope(tickets.ScopeRead, s.stats))
-	mux.HandleFunc("POST /machinist/run", s.requireScope(tickets.ScopeRun, s.runJob))
+	mux.HandleFunc("POST /machinist/run", s.requireScope(tickets.ScopeRun, admitWork(s.runJob)))
 	mux.HandleFunc("GET /machinist/jobs", s.requireScope(tickets.ScopeRead, s.listJobs))
 	mux.HandleFunc("GET /machinist/jobs/{id}", s.requireScope(tickets.ScopeRead, s.getJob))
 	mux.HandleFunc("GET /machinist/jobs/{id}/scores", s.requireScope(tickets.ScopeRead, s.ticketScores))
 	mux.HandleFunc("DELETE /machinist/jobs/{id}", s.requireToken(s.deleteJob))
 	mux.HandleFunc("POST /machinist/jobs/{id}/cancel", s.requireScope(tickets.ScopeRun, s.cancelJob))
-	mux.HandleFunc("POST /machinist/jobs/{id}/rerun", s.requireScope(tickets.ScopeRun, s.rerunJob))
-	mux.HandleFunc("POST /machinist/jobs/{id}/approve", s.requireScope(tickets.ScopeRun, s.approveJob))
+	mux.HandleFunc("POST /machinist/jobs/{id}/rerun", s.requireScope(tickets.ScopeRun, admitWork(s.rerunJob)))
+	mux.HandleFunc("POST /machinist/jobs/{id}/approve", s.requireScope(tickets.ScopeRun, admitWork(s.approveJob)))
 	mux.HandleFunc("POST /machinist/jobs/{id}/deny", s.requireScope(tickets.ScopeRun, s.denyJob))
 	mux.HandleFunc("POST /api/v1/runners/poll", s.requireRunner(s.poll))
 	mux.HandleFunc("GET /api/v1/runners", s.requireScope(tickets.ScopeRead, s.listRunners))
@@ -665,13 +680,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/team/invites/{id}/regenerate", s.requireToken(s.regenerateTeamInvite))
 	mux.HandleFunc("DELETE /api/v1/team/invites/{id}", s.requireToken(s.revokeTeamInvite))
 	mux.HandleFunc("GET /api/v1/automations", s.requireScope(tickets.ScopeRead, s.listAutomations))
-	mux.HandleFunc("POST /api/v1/automations", s.requireScope(tickets.ScopeRun, s.createAutomation))
-	mux.HandleFunc("PUT /api/v1/automations/{name}", s.requireScope(tickets.ScopeRun, s.updateAutomation))
-	mux.HandleFunc("DELETE /api/v1/automations/{name}", s.requireScope(tickets.ScopeRun, s.deleteAutomation))
-	mux.HandleFunc("POST /api/v1/automations/{name}/run", s.requireScope(tickets.ScopeRun, s.runAutomation))
-	mux.HandleFunc("POST /api/v1/reload", s.requireToken(s.reload))
+	mux.HandleFunc("POST /api/v1/automations", s.requireScope(tickets.ScopeRun, admitWork(s.createAutomation)))
+	mux.HandleFunc("PUT /api/v1/automations/{name}", s.requireScope(tickets.ScopeRun, admitWork(s.updateAutomation)))
+	mux.HandleFunc("DELETE /api/v1/automations/{name}", s.requireScope(tickets.ScopeRun, admitWork(s.deleteAutomation)))
+	mux.HandleFunc("POST /api/v1/automations/{name}/run", s.requireScope(tickets.ScopeRun, admitWork(s.runAutomation)))
+	mux.HandleFunc("POST /api/v1/reload", s.requireToken(admitWork(s.reload)))
+	mux.HandleFunc("GET /api/v1/maintenance", s.requireToken(s.maintenanceStatus))
 	mux.Handle("/", http.FileServer(http.FS(mustSub(webAssets, "web/dist"))))
-	var handler http.Handler = s.csrfMiddleware(mux)
+	var handler http.Handler = s.csrfMiddleware(s.withMaintenance(mux))
 	cfg := s.state().config
 	loopback := isLoopbackListen(cfg.Server.Listen)
 	if cfg.Server.PublicURL != "" {

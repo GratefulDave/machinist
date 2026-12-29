@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -130,6 +131,428 @@ func waitDone(t *testing.T, plane *fakeControlPlane) string {
 	case <-time.After(10 * time.Second):
 		t.Fatal("run did not complete")
 		return ""
+	}
+}
+
+func serveFleetSocket(t *testing.T, handler func(http.ResponseWriter, string, capacityClaim)) string {
+	t.Helper()
+	// Darwin Unix paths are shorter than t.TempDir paths for these tests.
+	directory, err := os.MkdirTemp("/tmp", "mch-cap-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(directory) })
+	path := filepath.Join(directory, "s")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var claim capacityClaim
+		if err := json.NewDecoder(r.Body).Decode(&claim); err != nil {
+			t.Errorf("invalid capacity request: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		operation, ok := strings.CutPrefix(r.URL.Path, "/v1/agent/")
+		if !ok || r.Method != http.MethodPost || r.Header.Get("Authorization") != "" {
+			t.Errorf("unexpected capacity request %s %s or control-plane credentials", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		handler(w, operation, claim)
+	})}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	return path
+}
+
+func fleetDaemon(t *testing.T, directory, socket string, plane http.Handler, executor Executor) *Daemon {
+	t.Helper()
+	server := httptest.NewServer(plane)
+	t.Cleanup(server.Close)
+	return &Daemon{
+		config:            config.Runner{DataDirectory: directory, CapacitySocket: socket, Slots: 1},
+		client:            NewClient(server.URL, "runner-token"),
+		executor:          executor,
+		log:               io.Discard,
+		pollInterval:      5 * time.Millisecond,
+		heartbeatInterval: 5 * time.Millisecond,
+		eventInterval:     5 * time.Millisecond,
+		retryInterval:     5 * time.Millisecond,
+	}
+}
+
+func runFleetDaemon(t *testing.T, daemon *Daemon) func() {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := daemon.Run(ctx); err != nil {
+			t.Errorf("runner stopped: %v", err)
+		}
+	}()
+	stop := func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("runner did not stop")
+		}
+	}
+	t.Cleanup(stop)
+	return stop
+}
+
+func awaitFleet[T any](t *testing.T, channel <-chan T) T {
+	t.Helper()
+	select {
+	case event := <-channel:
+		return event
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for fleet event")
+		var zero T
+		return zero
+	}
+}
+
+func fleetLease(w http.ResponseWriter) {
+	_ = json.NewEncoder(w).Encode(map[string]string{"lease_id": "lease-one"})
+}
+
+func TestFleetCapacityNoWorkReleasesBeforeNextPoll(t *testing.T) {
+	plane := newFakeControlPlane()
+	released := make(chan capacityClaim, 1)
+	denied := make(chan struct{}, 1)
+	var admissions atomic.Int64
+	var original capacityClaim
+	var mu sync.Mutex
+	socket := serveFleetSocket(t, func(w http.ResponseWriter, operation string, claim capacityClaim) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch operation {
+		case "claim":
+			attempt := admissions.Add(1)
+			if attempt > 1 {
+				if claim.Nonce == original.Nonce || claim.Runner != original.Runner || claim.Slot != original.Slot {
+					t.Errorf("second claim reused wrong identity: %+v", claim)
+				}
+				if attempt == 4 {
+					denied <- struct{}{}
+				}
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			original = claim
+		case "release":
+			if claim.Runner != original.Runner || claim.Nonce != original.Nonce || claim.Slot != 0 || claim.LeaseID != "lease-one" || claim.RunID != "" || plane.polls.Load() != 1 {
+				t.Errorf("release did not follow the same empty poll: %+v (%d polls)", claim, plane.polls.Load())
+			}
+			released <- claim
+		default:
+			t.Errorf("unexpected capacity operation %s", operation)
+		}
+		fleetLease(w)
+	})
+	stop := runFleetDaemon(t, fleetDaemon(t, t.TempDir(), socket, plane, nil))
+	claim := awaitFleet(t, released)
+	awaitFleet(t, denied)
+	stop()
+	if claim.Runner == "" || claim.Nonce == "" || plane.polls.Load() != 1 {
+		t.Fatalf("claim %+v, polls %d", claim, plane.polls.Load())
+	}
+}
+
+func TestFleetCapacityDrainDoesNotStopRunningWork(t *testing.T) {
+	plane := newFakeControlPlane(fixtureRun, "run_123456789abcdef012345678")
+	var draining atomic.Bool
+	var denials atomic.Int64
+	denied := make(chan struct{}, 1)
+	started := make(chan struct{}, 1)
+	exited := make(chan struct{})
+	bound := make(chan capacityClaim, 1)
+	released := make(chan capacityClaim, 1)
+	beats := make(chan struct{}, 1)
+	plane.heartbeat = func() (int, protocol.HeartbeatResponse) {
+		if draining.Load() {
+			select {
+			case beats <- struct{}{}:
+			default:
+			}
+		}
+		return http.StatusOK, protocol.HeartbeatResponse{}
+	}
+	socket := serveFleetSocket(t, func(w http.ResponseWriter, operation string, claim capacityClaim) {
+		switch operation {
+		case "claim":
+			if draining.Load() {
+				if denials.Add(1) == 3 {
+					denied <- struct{}{}
+				}
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+		case "bind":
+			bound <- claim
+		case "release":
+			if completion := plane.completion(fixtureRun); completion.State != string(runner.StateSucceeded) {
+				t.Errorf("released before successful completion: %+v", completion)
+			}
+			released <- claim
+		default:
+			t.Errorf("unexpected capacity operation %s", operation)
+		}
+		fleetLease(w)
+	})
+	executor := executorFunc(func(ctx context.Context, request runner.RunRequest) runner.RunResult {
+		if request.RunID != fixtureRun {
+			t.Errorf("draining runner started another run: %s", request.RunID)
+			return runner.RunResult{State: runner.StateFailed}
+		}
+		started <- struct{}{}
+		select {
+		case <-ctx.Done():
+			return runner.RunResult{State: runner.StateCancelled}
+		case <-exited:
+			return runner.RunResult{State: runner.StateSucceeded}
+		}
+	})
+	stop := runFleetDaemon(t, fleetDaemon(t, t.TempDir(), socket, plane, executor))
+	initial := awaitFleet(t, bound)
+	awaitFleet(t, started)
+	draining.Store(true)
+	awaitFleet(t, beats)
+	close(exited)
+	if final := awaitFleet(t, released); initial != final || final.RunID != fixtureRun || final.LeaseID != "lease-one" {
+		t.Fatalf("released wrong reservation: bind=%+v release=%+v", initial, final)
+	}
+	awaitFleet(t, denied)
+	stop()
+	if plane.polls.Load() != 1 {
+		t.Fatalf("draining runner polled %d times", plane.polls.Load())
+	}
+}
+
+func TestFleetCapacityMissingSocketDoesNotPoll(t *testing.T) {
+	plane := newFakeControlPlane()
+	directory := t.TempDir()
+	daemon := fleetDaemon(t, directory, filepath.Join(directory, "missing.sock"), plane, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if err := daemon.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if plane.polls.Load() != 0 {
+		t.Fatalf("runner polled without a socket")
+	}
+}
+
+func TestFleetCapacityAmbiguousPollQuarantinesOriginalLease(t *testing.T) {
+	var polls atomic.Int64
+	plane := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		polls.Add(1)
+		// The control plane might have assigned work but lost the response.
+		_, _ = io.WriteString(w, `{"run_id":`)
+	})
+	var claims atomic.Int64
+	claimed := make(chan capacityClaim, 1)
+	quarantined := make(chan capacityClaim, 1)
+	denied := make(chan struct{}, 1)
+	socket := serveFleetSocket(t, func(w http.ResponseWriter, operation string, claim capacityClaim) {
+		switch operation {
+		case "claim":
+			count := claims.Add(1)
+			if count > 1 {
+				if count == 3 {
+					denied <- struct{}{}
+				}
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			claimed <- claim
+		case "uncertain":
+			quarantined <- claim
+		default:
+			t.Errorf("ambiguous poll must not send %s", operation)
+		}
+		fleetLease(w)
+	})
+	stop := runFleetDaemon(t, fleetDaemon(t, t.TempDir(), socket, plane, nil))
+	original := awaitFleet(t, claimed)
+	uncertain := awaitFleet(t, quarantined)
+	original.LeaseID = "lease-one"
+	if uncertain != original {
+		t.Fatalf("quarantined %+v instead of %+v", uncertain, original)
+	}
+	awaitFleet(t, denied)
+	stop()
+	if polls.Load() != 1 {
+		t.Fatalf("ambiguous poll was repeated: %d polls", polls.Load())
+	}
+}
+
+func TestFleetCapacityLostClaimReplyReleasesByOriginalNonce(t *testing.T) {
+	plane := newFakeControlPlane()
+	claims := make(chan capacityClaim, 1)
+	releases := make(chan capacityClaim, 1)
+	var admissions atomic.Int64
+	socket := serveFleetSocket(t, func(w http.ResponseWriter, operation string, claim capacityClaim) {
+		switch operation {
+		case "claim":
+			if admissions.Add(1) > 1 {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			claims <- claim
+			// Returning truncated JSON is indistinguishable from a lost
+			// response after the capacity service reserved the slot.
+			_, _ = io.WriteString(w, `{"lease_id":`)
+		case "release":
+			releases <- claim
+			fleetLease(w)
+		default:
+			t.Errorf("unexpected capacity operation %s", operation)
+		}
+	})
+	stop := runFleetDaemon(t, fleetDaemon(t, t.TempDir(), socket, plane, nil))
+	original := awaitFleet(t, claims)
+	if released := awaitFleet(t, releases); released != original || released.LeaseID != "" {
+		t.Fatalf("reconciled wrong claim: original=%+v release=%+v", original, released)
+	}
+	stop()
+	if plane.polls.Load() != 0 {
+		t.Fatalf("runner polled without a confirmed capacity claim")
+	}
+}
+
+func TestFleetCapacitySocketLossDoesNotInterruptWork(t *testing.T) {
+	plane := newFakeControlPlane(fixtureRun, "run_123456789abcdef012345678")
+	started := make(chan struct{}, 1)
+	exit := make(chan struct{})
+	socket := serveFleetSocket(t, func(w http.ResponseWriter, operation string, _ capacityClaim) {
+		fleetLease(w)
+	})
+	executor := executorFunc(func(ctx context.Context, request runner.RunRequest) runner.RunResult {
+		started <- struct{}{}
+		select {
+		case <-ctx.Done():
+			return runner.RunResult{State: runner.StateCancelled}
+		case <-exit:
+			return runner.RunResult{State: runner.StateSucceeded}
+		}
+	})
+	directory := t.TempDir()
+	stop := runFleetDaemon(t, fleetDaemon(t, directory, socket, plane, executor))
+	awaitFleet(t, started)
+	if err := os.Remove(socket); err != nil {
+		t.Fatal(err)
+	}
+	close(exit)
+	if id := awaitFleet(t, plane.done); id != fixtureRun {
+		t.Fatalf("unexpected completion: %s", id)
+	}
+	stop()
+	if completion := plane.completion(fixtureRun); completion.State != string(runner.StateSucceeded) || plane.polls.Load() != 1 {
+		t.Fatalf("socket loss: completion=%+v polls=%d", completion, plane.polls.Load())
+	}
+	record, err := os.ReadFile(filepath.Join(directory, "capacity-slot-0.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pending capacityRecord
+	if err := json.Unmarshal(record, &pending); err != nil || pending.Next != "release" || pending.Claim.RunID != fixtureRun || pending.Claim.LeaseID != "lease-one" {
+		t.Fatalf("lost release after socket removal: %+v, err=%v", pending, err)
+	}
+}
+
+func TestFleetCapacityAmbiguousBindHoldsUntilRunExits(t *testing.T) {
+	plane := newFakeControlPlane(fixtureRun)
+	uncertain := make(chan capacityClaim, 1)
+	released := make(chan capacityClaim, 1)
+	var claims atomic.Int64
+	socket := serveFleetSocket(t, func(w http.ResponseWriter, operation string, claim capacityClaim) {
+		switch operation {
+		case "claim":
+			if claims.Add(1) > 1 {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+		case "bind":
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		case "uncertain":
+			uncertain <- claim
+		case "release":
+			if completion := plane.completion(fixtureRun); completion.State != string(runner.StateSucceeded) {
+				t.Errorf("released before run completion: %+v", completion)
+			}
+			released <- claim
+		default:
+			t.Errorf("unexpected capacity operation %s", operation)
+		}
+		fleetLease(w)
+	})
+	executor := executorFunc(func(context.Context, runner.RunRequest) runner.RunResult {
+		return runner.RunResult{State: runner.StateSucceeded}
+	})
+	stop := runFleetDaemon(t, fleetDaemon(t, t.TempDir(), socket, plane, executor))
+	known := awaitFleet(t, uncertain)
+	after := awaitFleet(t, released)
+	stop()
+	if known != after || known.RunID != fixtureRun || known.LeaseID == "" || plane.polls.Load() != 1 {
+		t.Fatalf("bind outcome was not reconciled against the assigned run: uncertain=%+v release=%+v polls=%d", known, after, plane.polls.Load())
+	}
+}
+
+func TestFleetCapacityRestartsWithUnacknowledgedRelease(t *testing.T) {
+	directory := t.TempDir()
+	plane := newFakeControlPlane()
+	original := make(chan capacityClaim, 1)
+	retried := make(chan capacityClaim, 1)
+	var admissions atomic.Int64
+	var nowOnline atomic.Bool
+	socket := serveFleetSocket(t, func(w http.ResponseWriter, operation string, claim capacityClaim) {
+		switch operation {
+		case "claim":
+			if admissions.Add(1) > 1 {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+		case "release":
+			if nowOnline.Load() {
+				select {
+				case retried <- claim:
+				default:
+				}
+			} else {
+				select {
+				case original <- claim:
+				default:
+				}
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+		default:
+			t.Errorf("unexpected capacity operation %s", operation)
+		}
+		fleetLease(w)
+	})
+	first := runFleetDaemon(t, fleetDaemon(t, directory, socket, plane, nil))
+	release := awaitFleet(t, original)
+	first()
+	nowOnline.Store(true)
+	second := runFleetDaemon(t, fleetDaemon(t, directory, socket, plane, nil))
+	if retry := awaitFleet(t, retried); retry != release || retry.LeaseID == "" {
+		t.Fatalf("restart released wrong reservation: before=%+v after=%+v", release, retry)
+	}
+	second()
+	if plane.polls.Load() != 1 {
+		t.Fatalf("runner polled again while release was unresolved")
 	}
 }
 

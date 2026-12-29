@@ -111,6 +111,21 @@ notify:
 	}
 }
 
+func TestFleetCIPolicyPathMustBeAbsolute(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "config.yaml")
+	policy := filepath.Join(directory, "ci-policy.json")
+	writeTestFile(t, path, "github:\n  ci_policy_file: "+policy+"\n")
+	loaded, err := LoadConfig(path)
+	if err != nil || loaded.GitHub.CIPolicyFile != policy {
+		t.Fatalf("ci_policy_file = %q, %v", loaded.GitHub.CIPolicyFile, err)
+	}
+	writeTestFile(t, path, "github:\n  ci_policy_file: ci-policy.json\n")
+	if _, err := LoadConfig(path); err == nil || !strings.Contains(err.Error(), "github.ci_policy_file must be an absolute path") {
+		t.Fatalf("relative ci_policy_file error = %v", err)
+	}
+}
+
 func TestLoadConfigNamesOldKeys(t *testing.T) {
 	for _, test := range []struct{ body, key string }{
 		{"server:\n  state: factory\n", "state on line 2"},

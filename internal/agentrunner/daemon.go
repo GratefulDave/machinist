@@ -118,17 +118,19 @@ func (d *Daemon) InstalledHarnesses() ([]string, bool) {
 // Run serves every slot until ctx ends. A slot polls only when it is free, so
 // the number of slots is the concurrency limit.
 func (d *Daemon) Run(ctx context.Context) error {
-	if d.config.Kind() == "local" {
-		// Only a local runner has step processes on this host to recover. Holding
-		// the lock for the whole run keeps a second runner off this directory.
+	local := d.config.Kind() == "local"
+	managed := d.config.CapacitySocket != ""
+	if local || managed {
+		// A local runner owns the recovery records; a managed runner also owns
+		// its slot journals. Never share either with a live sibling.
 		unlock, err := d.lockDataDirectory()
 		if err != nil {
 			return err
 		}
 		defer unlock()
-		if ctx.Err() == nil {
-			d.recoverLostRuns(ctx)
-		}
+	}
+	if local && ctx.Err() == nil {
+		d.recoverLostRuns(ctx)
 	}
 	if ctx.Err() == nil {
 		if sweeper, ok := d.executor.(orphanSweeper); ok {
@@ -137,26 +139,57 @@ func (d *Daemon) Run(ctx context.Context) error {
 			}
 		}
 	}
+	var capacity *capacityClient
+	if managed {
+		capacity = newCapacityClient(d.config.CapacitySocket, d.config.DataDirectory)
+		defer capacity.http.CloseIdleConnections()
+	}
 	var slots sync.WaitGroup
-	for range d.config.Slots {
-		slots.Go(func() { d.serveSlot(ctx) })
+	for slot := range d.config.Slots {
+		slots.Go(func() {
+			var admission *capacitySlot
+			if capacity != nil {
+				admission = capacity.slot(slot)
+			}
+			d.serveSlot(ctx, admission)
+		})
 	}
 	slots.Wait()
 	return nil
 }
 
-func (d *Daemon) serveSlot(ctx context.Context) {
+func (d *Daemon) serveSlot(ctx context.Context, admission *capacitySlot) {
 	wait := d.pollInterval
+	admissionWait := d.pollInterval
+	poll := protocol.PollRequest{
+		Harnesses: append(d.config.Harnesses(), d.installed...),
+		Labels:    d.config.Labels,
+		Probed:    d.installed != nil,
+		Kind:      d.config.Kind(),
+		Slots:     d.config.Slots,
+	}
 	for ctx.Err() == nil {
-		var request runner.RunRequest
-		poll := protocol.PollRequest{
-			Harnesses: append(d.config.Harnesses(), d.installed...),
-			Labels:    d.config.Labels,
-			Probed:    d.installed != nil,
-			Kind:      d.config.Kind(),
-			Slots:     d.config.Slots,
+		if admission != nil {
+			err := admission.claim(ctx)
+			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				if errors.Is(err, errCapacityConflict) {
+					admissionWait = d.pollInterval
+				} else {
+					if admissionWait == d.pollInterval {
+						fmt.Fprintf(d.log, "machinist: waiting for capacity admission: %v\n", err)
+					}
+					admissionWait = min(2*admissionWait, max(d.pollInterval, d.maxBackoff))
+				}
+				sleep(ctx, admissionWait)
+				continue
+			}
+			admissionWait = d.pollInterval
 		}
-		err := d.client.Post(ctx, "/api/v1/runners/poll", poll, &request)
+
+		request, err := d.poll(ctx, admission, poll)
 		if rejectedToken(err) {
 			if ctx.Err() == nil && !d.rejected.Swap(true) {
 				fmt.Fprintf(d.log, "machinist: the control plane at %s rejected this runner's token (HTTP 401). It may be a different Machinist on that address, or the token was revoked. Polling less often until it is accepted.\n", d.client.base)
@@ -179,7 +212,56 @@ func (d *Daemon) serveSlot(ctx context.Context) {
 			sleep(ctx, d.pollInterval)
 			continue
 		}
+		if admission != nil {
+			err := admission.bind(ctx, request.RunID)
+			if errors.Is(err, errCapacityConflict) {
+				d.report(ctx, request.RunID, runner.RunResult{
+					State: runner.StateCancelled,
+					Error: "the runner's capacity service no longer recognizes the claim",
+				})
+				d.finishCapacity(ctx, admission, "release")
+				continue
+			}
+			if err != nil {
+				// The poll already assigned the run. The reservation must stay
+				// held while the outcome of bind is reconciled.
+				fmt.Fprintf(d.log, "machinist: bind capacity for run %s: %v\n", request.RunID, err)
+				if err := admission.notify(context.WithoutCancel(ctx), "uncertain"); err != nil {
+					fmt.Fprintf(d.log, "machinist: mark capacity uncertain for run %s: %v\n", request.RunID, err)
+				}
+			}
+		}
 		d.handle(ctx, request)
+		if admission != nil {
+			d.finishCapacity(ctx, admission, "release")
+		}
+	}
+}
+
+func (d *Daemon) poll(ctx context.Context, admission *capacitySlot, poll protocol.PollRequest) (runner.RunRequest, error) {
+	if admission == nil {
+		var request runner.RunRequest
+		err := d.client.Post(ctx, "/api/v1/runners/poll", poll, &request)
+		return request, err
+	}
+	if ctx.Err() != nil {
+		d.finishCapacity(ctx, admission, "release")
+		return runner.RunRequest{}, ctx.Err()
+	}
+	var request capacityPollResponse
+	err := d.client.Post(ctx, "/api/v1/runners/poll", poll, &request)
+	switch {
+	case err == nil && request.RunID == "", rejectedToken(err):
+		d.finishCapacity(ctx, admission, "release")
+	case err != nil:
+		d.finishCapacity(ctx, admission, "uncertain")
+	}
+	return request.RunRequest, err
+}
+
+func (d *Daemon) finishCapacity(ctx context.Context, admission *capacitySlot, operation string) {
+	if err := admission.finish(context.WithoutCancel(ctx), operation); err != nil {
+		fmt.Fprintf(d.log, "machinist: %s capacity claim: %v\n", operation, err)
 	}
 }
 

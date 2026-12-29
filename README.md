@@ -96,6 +96,17 @@ OS user; see [Security](SECURITY.md) before using real team repositories.
 
    The control plane prints `http://127.0.0.1:7331`. The runner logs the harnesses it found.
 
+   For planned maintenance on a single control plane, set `MACHINIST_MAINTENANCE_FILE`
+   to an absolute marker path in an existing directory controlled by the service
+   operator and inaccessible to jobs. Creating the marker stops new assignments,
+   intake, schedules, and PR Steward work. Active runners can still report
+   progress and finish. Before stopping the service, require a fresh `200`
+   response from `GET /api/v1/maintenance` with a full operator token and
+   `configured: true`, `fenced: true`, and `in_flight: 0`. That confirms only
+   control-plane admission has drained: verify separately that no runner or
+   scorer still has active work. Keep the marker in place across a restart if
+   maintenance is not over; remove it to resume.
+
 3. Open that address, sign in with the operator token, and select **New job**. Choose the
    repository and enter a small, checkable request such as:
 

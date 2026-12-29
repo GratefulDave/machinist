@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/owainlewis/machinist/internal/factory"
+	"github.com/owainlewis/machinist/internal/maintenance"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
@@ -403,6 +404,11 @@ func (p *Poller) clock() time.Time {
 // assignment at that timestamp has been handled, so a mid-batch cap, error or
 // restart neither misses nor repeats one.
 func (p *Poller) Poll(ctx context.Context) error {
+	finish, admitted := maintenance.Begin(ctx)
+	if !admitted {
+		return nil
+	}
+	defer finish()
 	name := p.Tracker.Name()
 	since, found, err := p.Store.Cursor(ctx, name, "")
 	if err != nil {
