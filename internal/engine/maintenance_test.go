@@ -69,6 +69,62 @@ func TestFleetMaintenanceStopsStewardMutationAfterStartingCheck(t *testing.T) {
 	}
 }
 
+func TestFleetMaintenancePreservesReviewedHeadAfterBranchUpdate(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		mergeState string
+		bucket     string
+	}{
+		{name: "merge", mergeState: "CLEAN", bucket: "pass"},
+		{name: "update", mergeState: "BEHIND", bucket: "pass"},
+		{name: "repair", mergeState: "CLEAN", bucket: "fail"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted})
+			e.StewardRetries = 2
+			pull.pr.MergeStateStatus = "BEHIND"
+			pull.checks = []ship.Check{{Name: "test", Bucket: "pass"}}
+			checkPRs(t, e)
+			if pull.updated != 1 {
+				t.Fatalf("expected a branch update, got %d", pull.updated)
+			}
+
+			marker := filepath.Join(t.TempDir(), "maintenance")
+			fence, err := maintenance.New(marker)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := maintenance.WithFence(t.Context(), fence)
+			pull.pr.HeadRefOid = "sha2"
+			pull.pr.MergeStateStatus = tt.mergeState
+			pull.checks[0].Bucket = tt.bucket
+			pull.onChecks = func() {
+				if err := os.WriteFile(marker, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := e.CheckPRs(ctx); err != nil {
+				t.Fatal(err)
+			}
+			pull.onChecks = nil
+			if err := os.Remove(marker); err != nil {
+				t.Fatal(err)
+			}
+
+			// This push is not Machinist's branch update and has not been
+			// reviewed. It must not merge, update again, or trigger repair.
+			pull.pr.HeadRefOid = "sha3"
+			if err := e.CheckPRs(ctx); err != nil {
+				t.Fatal(err)
+			}
+			got := ticketOf(t, e, ticket.ID)
+			if len(pull.merged) != 0 || pull.updated != 1 || got.StewardRetries != 0 || got.PRState != tickets.PROpen || got.Shipping != "" {
+				t.Fatalf("unreviewed head: merged=%v updates=%d ticket=%+v", pull.merged, pull.updated, got)
+			}
+		})
+	}
+}
+
 func TestFleetMaintenancePreservesQueuedScorer(t *testing.T) {
 	e := New(Options{
 		Store:      openStore(t),

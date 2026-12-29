@@ -556,6 +556,61 @@ func TestFleetCapacityRestartsWithUnacknowledgedRelease(t *testing.T) {
 	}
 }
 
+func TestFleetCapacityReconcilesRemovedSlotWithoutPollingIt(t *testing.T) {
+	directory := t.TempDir()
+	plane := newFakeControlPlane()
+	original := make(chan capacityClaim, 1)
+	retried := make(chan capacityClaim, 1)
+	var restarted atomic.Bool
+	var removedClaims, retryCount atomic.Int64
+	socket := serveFleetSocket(t, func(w http.ResponseWriter, operation string, claim capacityClaim) {
+		switch operation {
+		case "claim":
+			if claim.Slot != 1 || removedClaims.Add(1) != 1 || restarted.Load() {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+		case "release":
+			if !restarted.Load() {
+				select {
+				case original <- claim:
+				default:
+				}
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			// Restart with the service still down for the first retry.
+			if retryCount.Add(1) == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			retried <- claim
+		default:
+			t.Errorf("unexpected capacity operation %s", operation)
+		}
+		fleetLease(w)
+	})
+
+	before := fleetDaemon(t, directory, socket, plane, nil)
+	before.config.Slots = 2
+	stop := runFleetDaemon(t, before)
+	release := awaitFleet(t, original)
+	stop()
+	restarted.Store(true)
+
+	stop = runFleetDaemon(t, fleetDaemon(t, directory, socket, plane, nil))
+	if retry := awaitFleet(t, retried); retry != release || retry.LeaseID == "" || retry.Slot != 1 {
+		t.Fatalf("removed slot released wrong reservation: before=%+v after=%+v", release, retry)
+	}
+	stop()
+	if got := plane.polls.Load(); got != 1 {
+		t.Fatalf("removed slot polled again: got %d polls", got)
+	}
+	if got := removedClaims.Load(); got != 1 {
+		t.Fatalf("removed slot claimed again: got %d claims", got)
+	}
+}
+
 func TestDaemonRunsAndReportsResult(t *testing.T) {
 	plane := newFakeControlPlane(fixtureRun)
 	daemon, _ := startDaemon(t, plane, 1, executorFunc(func(context.Context, runner.RunRequest) runner.RunResult {

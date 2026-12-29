@@ -54,19 +54,15 @@ func (c *Client) managedChecks(ctx context.Context, repository string, number in
 				return []Check{aggregate}, nil
 			}
 			// The verified aggregate is the sole check that can request an
-			// automated repair. Independent unresolved checks still block a
-			// merge; native GitHub protection continues to enforce them.
-			independent := checks[:0]
-			for _, check := range checks {
-				if check.Name == name {
-					continue
+			// automated repair. The rollup has no check-run or App identity,
+			// so even a same-name row may be independent. Hold on every
+			// unresolved row rather than assuming it is the verified run.
+			for i := range checks {
+				if checks[i].Bucket != "pass" && checks[i].Bucket != "skipping" {
+					checks[i].Bucket = "pending"
 				}
-				if check.Bucket != "pass" && check.Bucket != "skipping" {
-					check.Bucket = "pending"
-				}
-				independent = append(independent, check)
 			}
-			return append(independent, aggregate), nil
+			return append(checks, aggregate), nil
 		}
 		pr = latest
 	}

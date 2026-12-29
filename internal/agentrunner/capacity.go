@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -125,6 +127,30 @@ func (c *capacityClient) slot(index int) *capacitySlot {
 	}
 }
 
+// removedSlots finds journals that no configured polling slot will claim.
+func (c *capacityClient) removedSlots(configured int) ([]*capacitySlot, error) {
+	entries, err := os.ReadDir(c.directory)
+	if err != nil {
+		return nil, fmt.Errorf("list capacity journals: %w", err)
+	}
+	var slots []*capacitySlot
+	for _, entry := range entries {
+		suffix, ok := strings.CutPrefix(entry.Name(), "capacity-slot-")
+		if !ok {
+			continue
+		}
+		number, ok := strings.CutSuffix(suffix, ".json")
+		if !ok {
+			continue
+		}
+		index, err := strconv.Atoi(number)
+		if err == nil && index >= configured && number == strconv.Itoa(index) {
+			slots = append(slots, c.slot(index))
+		}
+	}
+	return slots, nil
+}
+
 func (s *capacitySlot) load() error {
 	if s.record.Claim.Nonce != "" {
 		return nil
@@ -168,14 +194,16 @@ func (s *capacitySlot) clear() error {
 	return nil
 }
 
-func (s *capacitySlot) claim(ctx context.Context) error {
-	if err := s.load(); err != nil {
+func (s *capacitySlot) recover(ctx context.Context) error {
+	if err := s.load(); err != nil || s.record.Claim.Nonce == "" {
 		return err
 	}
-	if s.record.Claim.Nonce != "" {
-		if err := s.reconcile(ctx); err != nil {
-			return err
-		}
+	return s.reconcile(ctx)
+}
+
+func (s *capacitySlot) claim(ctx context.Context) error {
+	if err := s.recover(ctx); err != nil {
+		return err
 	}
 	var nonce [16]byte
 	_, _ = rand.Read(nonce[:])

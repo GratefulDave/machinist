@@ -198,6 +198,33 @@ func TestFleetLookOnceStillRequiresIndependentChecksAndReview(t *testing.T) {
 	}
 }
 
+func TestFleetLookOnceHoldsOnIndependentCheckWithAggregateName(t *testing.T) {
+	f := newFleetFixture(t)
+	f.runs(fleetHead, completedFleetRun(8, fleetHead, "success"))
+	watch, now := ageFleetWatch()
+	pull := f.server.engine.PullRequests("owner/repo", 42)
+	for _, candidate := range []struct {
+		bucket string
+		link   string
+	}{
+		{bucket: "fail", link: "https://independent.example.test/check"},
+		{bucket: "pending", link: "https://independent.example.test/check"},
+		{bucket: "fail", link: "https://ci.example.test/check"}, // A link is not proof of App identity.
+	} {
+		f.write("checks", `[{"name":"Machinist / CI","bucket":"pass","link":"https://ci.example.test/check"},`+
+			`{"name":"Machinist / CI","bucket":"`+candidate.bucket+`","link":"`+candidate.link+`"}]`)
+		got, err := ship.LookOnce(t.Context(), pull, watch, now)
+		if err != nil || got.Outcome != ship.Waiting || got.Steward != nil || f.merges() != "" {
+			t.Fatalf("same-name %s: look = %+v, err = %v, merge = %q", candidate.bucket, got, err, f.merges())
+		}
+	}
+	f.write("checks", `[{"name":"Machinist / CI","bucket":"pass"},{"name":"Machinist / CI","bucket":"pass"}]`)
+	got, err := ship.LookOnce(t.Context(), pull, watch, now)
+	if err != nil || got.Outcome != ship.Merged || !strings.Contains(f.merges(), fleetHead) {
+		t.Fatalf("all passing: look = %+v, err = %v, merge = %q", got, err, f.merges())
+	}
+}
+
 func TestFleetLookOncePolicyChangesAndReadErrors(t *testing.T) {
 	f := newFleetFixture(t)
 	watch, now := ageFleetWatch()

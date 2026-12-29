@@ -139,12 +139,19 @@ func (d *Daemon) Run(ctx context.Context) error {
 			}
 		}
 	}
+	var slots sync.WaitGroup
 	var capacity *capacityClient
 	if managed {
 		capacity = newCapacityClient(d.config.CapacitySocket, d.config.DataDirectory)
 		defer capacity.http.CloseIdleConnections()
+		removed, err := capacity.removedSlots(d.config.Slots)
+		if err != nil {
+			return err
+		}
+		for _, admission := range removed {
+			slots.Go(func() { d.recoverRemovedSlot(ctx, admission) })
+		}
 	}
-	var slots sync.WaitGroup
 	for slot := range d.config.Slots {
 		slots.Go(func() {
 			var admission *capacitySlot
@@ -156,6 +163,19 @@ func (d *Daemon) Run(ctx context.Context) error {
 	}
 	slots.Wait()
 	return nil
+}
+
+func (d *Daemon) recoverRemovedSlot(ctx context.Context, admission *capacitySlot) {
+	wait := d.pollInterval
+	for ctx.Err() == nil {
+		if err := admission.recover(ctx); err == nil {
+			return
+		} else if wait == d.pollInterval && ctx.Err() == nil {
+			fmt.Fprintf(d.log, "machinist: reconcile removed capacity slot %d: %v\n", admission.index, err)
+		}
+		sleep(ctx, wait)
+		wait = min(2*wait, max(d.pollInterval, d.maxBackoff))
+	}
 }
 
 func (d *Daemon) serveSlot(ctx context.Context, admission *capacitySlot) {

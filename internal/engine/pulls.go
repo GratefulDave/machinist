@@ -58,8 +58,7 @@ func (g *guardedPull) Merge(ctx context.Context, head string) (string, error) {
 	}
 	finish, admitted := maintenance.Begin(ctx)
 	if !admitted {
-		g.stopped = true
-		return "", errShippingStopped
+		return "", &ship.TransientError{Err: maintenance.ErrFenced}
 	}
 	defer finish()
 	return g.inner.Merge(ctx, head)
@@ -71,8 +70,7 @@ func (g *guardedPull) UpdateBranch(ctx context.Context) error {
 	}
 	finish, admitted := maintenance.Begin(ctx)
 	if !admitted {
-		g.stopped = true
-		return errShippingStopped
+		return &ship.TransientError{Err: maintenance.ErrFenced}
 	}
 	defer finish()
 	return g.inner.UpdateBranch(ctx)
@@ -257,24 +255,32 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 	if guarded.stopped || errors.Is(err, errShippingStopped) {
 		return nil
 	}
+	watchBody := func(next ship.Watch) string {
+		if autoMergeTurnedOff {
+			next.Hold = watch.Hold
+		}
+		// A Watch contains only strings, numbers, and times from the look.
+		body, _ := json.Marshal(next)
+		return string(body)
+	}
+	persistWatch := func() error {
+		return e.setShipping(ctx, ticket, tickets.Shipped{Shipping: watchBody(look.Watch), At: e.now()})
+	}
 	if err != nil {
-		// Persist any normalized watch state (for example, a branch update's
-		// new head) before retrying so a later push cannot be mistaken for
-		// Machinist's own branch update.
+		// Persist any normalized watch state before retrying so a later push
+		// cannot be mistaken for Machinist's own branch update.
+		if errors.Is(err, maintenance.ErrFenced) {
+			return persistWatch()
+		}
 		if look.Outcome == ship.Waiting {
-			if autoMergeTurnedOff {
-				look.Watch.Hold = watch.Hold
-			}
-			if body, marshalErr := json.Marshal(look.Watch); marshalErr == nil {
-				_ = e.setShipping(ctx, ticket, tickets.Shipped{Shipping: string(body), At: e.now()})
-			}
+			return errors.Join(err, persistWatch())
 		}
 		return err
 	}
 	if look.Steward != nil {
 		finish, admitted := maintenance.Begin(ctx)
 		if !admitted {
-			return nil
+			return persistWatch()
 		}
 		defer finish()
 		maxRetries := e.stewardRetries()
@@ -319,14 +325,7 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 		// A person merged or closed it, which the next look records.
 		return nil
 	case ship.Waiting:
-		if autoMergeTurnedOff {
-			look.Watch.Hold = watch.Hold
-		}
-		body, err := json.Marshal(look.Watch)
-		if err != nil {
-			return err
-		}
-		shipped.Shipping = string(body)
+		shipped.Shipping = watchBody(look.Watch)
 	case ship.LeftOpen:
 		if autoMergeTurnedOff && shipped.Message == "" {
 			shipped.Message = fmt.Sprintf("Left open: auto-merge is off. https://github.com/%s/pull/%d", ticket.Repo, number)
