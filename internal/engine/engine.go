@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/owainlewis/machinist/internal/factory"
+	"github.com/owainlewis/machinist/internal/maintenance"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
 	"github.com/owainlewis/machinist/internal/ship"
@@ -415,6 +416,11 @@ func (e *Engine) Tick(ctx context.Context) error {
 	if err := e.DeliverTriggers(ctx); err != nil {
 		failures = append(failures, err)
 	}
+	finish, admitted := maintenance.Begin(ctx)
+	if !admitted {
+		return errors.Join(failures...)
+	}
+	defer finish()
 	waiting, err := e.Store.TicketsAwaitingRun(ctx)
 	if err != nil {
 		return errors.Join(append(failures, err)...)
@@ -467,6 +473,11 @@ func EffectiveRunsOn(preset factory.Preset, ticketRunsOn []string) []string {
 // (an empty runs_on matches any runner). A probed runner, one that said which
 // harnesses it has, also gets only jobs whose preset's agents it can run.
 func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, labels []string, probed bool) (*runner.RunRequest, error) {
+	finish, admitted := maintenance.Begin(ctx)
+	if !admitted {
+		return nil, nil
+	}
+	defer finish()
 	e.mu.RLock()
 	current := e.snapshotLocked()
 	pinned := maps.Clone(e.pinned)
@@ -1034,6 +1045,11 @@ func (e *Engine) deliverPendingTriggers(ctx context.Context, pending []tickets.P
 	if e.Trigger == nil || len(pending) == 0 {
 		return nil
 	}
+	finish, admitted := maintenance.Begin(ctx)
+	if !admitted {
+		return nil
+	}
+	defer finish()
 	var failures []error
 	for _, item := range pending {
 		if ctx.Err() != nil {

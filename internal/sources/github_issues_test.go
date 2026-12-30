@@ -1334,3 +1334,37 @@ func TestGitHubIssuesBaseLabelErrorDedupAndRecovery(t *testing.T) {
 		t.Fatalf("tickets after fixing base label = %+v, want one job with base release/next", listed)
 	}
 }
+
+func TestGitHubIssuesResolveRepositoriesDynamic(t *testing.T) {
+	p := newGHPolling(t, "owner/initial")
+	resolve := p.poller.Intake.Connected
+	p.tracker.ResolveRepositories = resolve
+	p.poller.Rules.ResolveRepositories = resolve
+
+	p.poll(t)
+
+	// Add a new repository dynamically via the projects store without rebuilding the poller.
+	if err := p.store.AddProject(t.Context(), "owner/added", "david"); err != nil {
+		t.Fatal(err)
+	}
+	p.now = p.now.Add(time.Minute)
+	p.fake.addIssue("owner/added", 401, "Added repo issue", "Body", "machinist", "alice", p.now)
+
+	assignments, err := p.tracker.Assignments(t.Context(), p.now.Add(-time.Second))
+	if err != nil || len(assignments) != 1 || assignments[0].Repo != "owner/added" {
+		t.Fatalf("Assignments = (%+v, %v), want owner/added", assignments, err)
+	}
+
+	p.poll(t)
+	listed := p.tickets(t)
+	if len(listed) != 1 || listed[0].Repo != "owner/added" {
+		t.Fatalf("tickets = %+v, want one job in owner/added (log: %s)", listed, p.log.String())
+	}
+
+	p.now = p.now.Add(time.Minute)
+	p.fake.addComment("owner/added", 401, "alice", "Follow up", p.now)
+	replies, err := p.tracker.Replies(t.Context(), p.now.Add(-time.Second), time.Time{})
+	if err != nil || len(replies) != 1 || replies[0].Issue != "owner/added#401" {
+		t.Fatalf("Replies = (%+v, %v), want reply on owner/added#401", replies, err)
+	}
+}

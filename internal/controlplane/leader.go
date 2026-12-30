@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/owainlewis/machinist/internal/maintenance"
 )
 
 const (
@@ -79,6 +81,7 @@ func (s *Server) runBackgroundWorkers(ctx context.Context) {
 		s.bgWorkers(ctx)
 		return
 	}
+	ctx = maintenance.WithFence(ctx, s.maintenance)
 	var wg sync.WaitGroup
 	wg.Add(6)
 	go func() {

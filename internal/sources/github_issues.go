@@ -51,6 +51,10 @@ type GitHubIssues struct {
 	TokenFor func(ctx context.Context, repository string) (string, error)
 	// Repositories are the owner/name repositories to watch.
 	Repositories []string
+	// ResolveRepositories, when set, returns the owner/name repositories to
+	// watch on each poll (for example, combining config.yaml and UI-added
+	// projects). When nil, Repositories is used.
+	ResolveRepositories func(ctx context.Context) ([]string, error)
 	// Label is the trigger label name. Defaults to "machinist".
 	Label string
 	// InProgressLabel, when non-empty, is added on Start and removed on Return,
@@ -131,10 +135,21 @@ type githubComment struct {
 // timeline for the latest labeled/unlabeled event matching g.Label to find who
 // applied the label, failing closed (empty Actor) whenever the actor cannot be
 // determined with certainty.
+func (g *GitHubIssues) repositories(ctx context.Context) ([]string, error) {
+	if g.ResolveRepositories != nil {
+		return g.ResolveRepositories(ctx)
+	}
+	return g.Repositories, nil
+}
+
 func (g *GitHubIssues) Assignments(ctx context.Context, since time.Time) ([]Assignment, error) {
 	label := g.label()
 	var assignments []Assignment
-	for _, repo := range g.Repositories {
+	repos, err := g.repositories(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, repo := range repos {
 		if err := validateGitHubRepo(repo); err != nil {
 			return nil, err
 		}
@@ -309,7 +324,11 @@ func (g *GitHubIssues) openLabeledIssues(ctx context.Context, repo, label string
 func (g *GitHubIssues) Replies(ctx context.Context, since, until time.Time) ([]Reply, error) {
 	label := g.label()
 	var replies []Reply
-	for _, repo := range g.Repositories {
+	repos, err := g.repositories(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, repo := range repos {
 		if err := validateGitHubRepo(repo); err != nil {
 			return nil, err
 		}

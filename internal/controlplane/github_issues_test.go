@@ -715,3 +715,56 @@ steps:
 		t.Fatalf("comments after requiring input = %q", comments)
 	}
 }
+
+func TestGitHubIssuesPollerTracksUIAddedProjects(t *testing.T) {
+	ctx := t.Context()
+	intake := linearIntake(t, "owner/alpha")
+	base := config.Config{
+		Server: config.Server{DefaultPreset: "default"},
+		GitHub: config.GitHub{Handle: "machinist-bot", Repositories: []string{"owner/alpha"}},
+		GitHubIssues: config.GitHubIssues{
+			AllowedUsers: []string{"alice"},
+			Token:        "ghp_test",
+		},
+	}
+
+	// Default poller (no explicit github_issues.repositories) tracks UI-added projects.
+	poller, err := githubIssuesPoller(base, testFactory(), nil, intake, intake.Store, io.Discard)
+	if err != nil || poller == nil {
+		t.Fatalf("poller = %v, err = %v", poller, err)
+	}
+	tracker := poller.Tracker.(*sources.GitHubIssues)
+	if tracker.ResolveRepositories == nil || poller.Rules.ResolveRepositories == nil {
+		t.Fatal("expected ResolveRepositories to be set when github_issues.repositories is unset")
+	}
+	if err := intake.Store.AddProject(ctx, "owner/added", "david"); err != nil {
+		t.Fatal(err)
+	}
+	gotTracker, err := tracker.ResolveRepositories(ctx)
+	if err != nil || !slices.Equal(gotTracker, []string{"owner/alpha", "owner/added"}) {
+		t.Fatalf("tracker ResolveRepositories = (%v, %v), want [owner/alpha owner/added]", gotTracker, err)
+	}
+	gotRules, err := poller.Rules.ResolveRepositories(ctx)
+	if err != nil || !slices.Equal(gotRules, []string{"owner/alpha", "owner/added"}) {
+		t.Fatalf("rules ResolveRepositories = (%v, %v), want [owner/alpha owner/added]", gotRules, err)
+	}
+	if _, err := intake.Store.RemoveProject(ctx, "owner/added"); err != nil {
+		t.Fatal(err)
+	}
+	gotAfterRemove, err := tracker.ResolveRepositories(ctx)
+	if err != nil || !slices.Equal(gotAfterRemove, []string{"owner/alpha"}) {
+		t.Fatalf("after remove ResolveRepositories = (%v, %v), want [owner/alpha]", gotAfterRemove, err)
+	}
+
+	// Explicit subset keeps ResolveRepositories nil.
+	subset := base
+	subset.GitHubIssues.Repositories = []string{"owner/alpha"}
+	subsetPoller, err := githubIssuesPoller(subset, testFactory(), nil, intake, intake.Store, io.Discard)
+	if err != nil || subsetPoller == nil {
+		t.Fatalf("subset poller = %v, err = %v", subsetPoller, err)
+	}
+	subsetTracker := subsetPoller.Tracker.(*sources.GitHubIssues)
+	if subsetTracker.ResolveRepositories != nil || subsetPoller.Rules.ResolveRepositories != nil {
+		t.Fatal("expected ResolveRepositories to remain nil when github_issues.repositories is explicit")
+	}
+}
