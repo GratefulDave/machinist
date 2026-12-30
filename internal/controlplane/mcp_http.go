@@ -19,6 +19,7 @@ import (
 
 	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/protocol"
+	"github.com/owainlewis/machinist/internal/maintenance"
 	"github.com/owainlewis/machinist/internal/sources"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
@@ -419,6 +420,14 @@ func (s *Server) handleMCPToolCall(r *http.Request, auth tickets.TokenAuth, requ
 	}
 
 	ctx := r.Context()
+	switch tool.Name {
+	case "run_job", "approve_job", "rerun_job":
+		finish, admitted := maintenance.Begin(ctx)
+		if !admitted {
+			return jsonRPCResponse{JSONRPC: "2.0", ID: request.ID, Result: mcpToolError(maintenance.ErrFenced)}
+		}
+		defer finish()
+	}
 	var result any
 	var err error
 	switch tool.Name {

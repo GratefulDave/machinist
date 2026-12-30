@@ -14,6 +14,7 @@ import (
 
 	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/harness"
+	"github.com/owainlewis/machinist/internal/maintenance"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/tickets"
 	"github.com/owainlewis/machinist/internal/triggers"
@@ -190,6 +191,11 @@ func (s *Schedule) baseWithLatest(ctx context.Context, name string, latest ticke
 // automations (Cron == nil) are skipped. An automation whose last ticket is
 // still active starts nothing, and stays due until it ends.
 func (s *Schedule) Poll(ctx context.Context) error {
+	finish, admitted := maintenance.Begin(ctx)
+	if !admitted {
+		return nil
+	}
+	defer finish()
 	all, err := s.allAutomations(ctx)
 	if err != nil {
 		return err

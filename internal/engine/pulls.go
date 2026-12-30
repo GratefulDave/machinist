@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/owainlewis/machinist/internal/ghclient"
+	"github.com/owainlewis/machinist/internal/maintenance"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/ship"
 	"github.com/owainlewis/machinist/internal/tickets"
@@ -55,6 +56,12 @@ func (g *guardedPull) Merge(ctx context.Context, head string) (string, error) {
 	if err := g.checkStillShipping(ctx); err != nil {
 		return "", err
 	}
+	finish, admitted := maintenance.Begin(ctx)
+	if !admitted {
+		g.stopped = true
+		return "", errShippingStopped
+	}
+	defer finish()
 	return g.inner.Merge(ctx, head)
 }
 
@@ -62,6 +69,12 @@ func (g *guardedPull) UpdateBranch(ctx context.Context) error {
 	if err := g.checkStillShipping(ctx); err != nil {
 		return err
 	}
+	finish, admitted := maintenance.Begin(ctx)
+	if !admitted {
+		g.stopped = true
+		return errShippingStopped
+	}
+	defer finish()
 	return g.inner.UpdateBranch(ctx)
 }
 
@@ -127,7 +140,13 @@ func (e *Engine) CheckPRs(ctx context.Context) error {
 	}
 	var failures []error
 	for _, listed := range open {
-		if err := e.checkPR(ctx, listed); err != nil {
+		finish, admitted := maintenance.Begin(ctx)
+		if !admitted {
+			break
+		}
+		err := e.checkPR(ctx, listed)
+		finish()
+		if err != nil {
 			failures = append(failures, err)
 			if ghclient.IsRateLimit(err) || ctx.Err() != nil {
 				break
@@ -253,6 +272,11 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 		return err
 	}
 	if look.Steward != nil {
+		finish, admitted := maintenance.Begin(ctx)
+		if !admitted {
+			return nil
+		}
+		defer finish()
 		maxRetries := e.stewardRetries()
 		if maxRetries > 0 && ticket.StewardRetries < maxRetries {
 			attempt := ticket.StewardRetries + 1
