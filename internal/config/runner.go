@@ -59,7 +59,9 @@ type Runner struct {
 	TokenFile     string `yaml:"token_file"`
 	DataDirectory string `yaml:"data_directory"`
 	Slots         int    `yaml:"slots"`
-	configDir     string
+	// CapacitySocket optionally gates polling on a local capacity service.
+	CapacitySocket string `yaml:"capacity_socket"`
+	configDir      string
 }
 
 func LoadRunner(path string) (Runner, error) {
@@ -148,6 +150,12 @@ func applyRunnerDefaults(runner Runner) (Runner, error) {
 	runner.DataDirectory, err = resolveConfigPath(runner.DataDirectory, runner.configDir)
 	if err != nil {
 		return Runner{}, fmt.Errorf("resolve data_directory: %w", err)
+	}
+	if runner.CapacitySocket != "" {
+		runner.CapacitySocket, err = resolveConfigPath(runner.CapacitySocket, runner.configDir)
+		if err != nil {
+			return Runner{}, fmt.Errorf("resolve capacity_socket: %w", err)
+		}
 	}
 	for _, name := range runner.Env {
 		if !environmentName.MatchString(name) {
