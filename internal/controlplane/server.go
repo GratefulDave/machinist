@@ -434,7 +434,7 @@ func githubIssuesPoller(machinistConfig config.Config, loaded *factory.Factory, 
 		tracker.TokenFor = app.CachedToken
 		tracker.Token = ""
 	}
-	return &sources.Poller{
+	poller := &sources.Poller{
 		Tracker: tracker,
 		Rules: sources.TrackerRules{
 			AllowedUsers:         slices.Clone(ghIssues.AllowedUsers),
@@ -449,7 +449,18 @@ func githubIssuesPoller(machinistConfig config.Config, loaded *factory.Factory, 
 		MaxJobsPerHour: ghIssues.EffectiveMaxJobsPerHour(),
 		PublicURL:      machinistConfig.Server.PublicURL,
 		Log:            log,
-	}, nil
+	}
+	if len(ghIssues.Repositories) == 0 && intake != nil {
+		resolve := func(ctx context.Context) ([]string, error) {
+			if poller.Intake == nil || poller.Intake.Store == nil {
+				return watched, nil
+			}
+			return poller.Intake.Connected(ctx)
+		}
+		tracker.ResolveRepositories = resolve
+		poller.Rules.ResolveRepositories = resolve
+	}
+	return poller, nil
 }
 
 // loadApp loads the GitHub App, when one is configured. Its tokens last an

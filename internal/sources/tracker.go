@@ -122,6 +122,10 @@ type TrackerRules struct {
 	// Repositories are allowed direct repositories for trackers whose issues
 	// already belong to a repository (Assignment.Repo), such as GitHub Issues.
 	Repositories []string
+	// ResolveRepositories, when set, returns the allowed direct repositories
+	// for each poll so UI-added projects route dynamically without restarting
+	// the poller. When nil, Repositories is used.
+	ResolveRepositories func(ctx context.Context) ([]string, error)
 	// Projects maps a project name or ID to a repository. A project's mapping
 	// wins over its team's.
 	Projects map[string]string
@@ -571,11 +575,27 @@ const (
 	handledSkipped
 )
 
+func (p *Poller) route(ctx context.Context, assignment Assignment) (string, string, error) {
+	rules := p.Rules
+	if assignment.Repo != "" && rules.ResolveRepositories != nil {
+		repos, err := rules.ResolveRepositories(ctx)
+		if err != nil {
+			return "", "", err
+		}
+		rules.Repositories = repos
+	}
+	repository, reason := rules.Route(assignment)
+	return repository, reason, nil
+}
+
 // handle starts an assignment's job. handledLater means the hourly cap is
 // reached and the assignment waits for a later poll.
 func (p *Poller) handle(ctx context.Context, assignment Assignment) (handled, error) {
 	name := p.Tracker.Name()
-	repository, routeReason := p.Rules.Route(assignment)
+	repository, routeReason, err := p.route(ctx, assignment)
+	if err != nil {
+		return handledLater, err
+	}
 	if routeReason != "" {
 		fmt.Fprintf(p.log(), "machinist: %s issue %s ignored: %s\n", name, assignment.Identifier, routeReason)
 		// Only an allowed person hears that an issue maps to no repository, so
