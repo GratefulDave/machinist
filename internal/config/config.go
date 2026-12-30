@@ -183,6 +183,9 @@ type GitHub struct {
 	// on the same branch when its pull request fails CI or hits a merge
 	// conflict. It defaults to DefaultStewardRetries; 0 disables PR Steward.
 	StewardRetries *int `yaml:"steward_retries"`
+	// CIPolicyFile is an optional service-owned map of repositories to their
+	// required CI check publisher. The control plane reads it on each watch.
+	CIPolicyFile string `yaml:"ci_policy_file"`
 }
 
 // AutoMerges reports whether jobs may merge their own pull requests.
@@ -871,6 +874,9 @@ func applyNotifyDefaults(notify Notify, getenv func(string) string) (Notify, err
 
 func applyGitHubDefaults(github GitHub, base string) (GitHub, error) {
 	github.Handle = strings.TrimSpace(github.Handle)
+	if github.CIPolicyFile != "" && !filepath.IsAbs(github.CIPolicyFile) {
+		return GitHub{}, errors.New("github.ci_policy_file must be an absolute path")
+	}
 	if len(github.Repositories) > 0 {
 		repos := make([]string, 0, len(github.Repositories))
 		for _, repo := range github.Repositories {

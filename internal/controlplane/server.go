@@ -199,6 +199,7 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		Repositories:  machinistConfig.GitHub.Repositories,
 		Presets:       loaded.Preset,
 	}
+	var server *Server
 	ticketEngine := engine.New(engine.Options{
 		Store:          store,
 		Factory:        loaded,
@@ -208,7 +209,7 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		StewardRetries: machinistConfig.GitHub.StewardRetryLimit(),
 		FindPR:         findPR(client),
 		PullRequests: func(repository string, number int) ship.GitHub {
-			return pullRequest{client: client, repository: repository, number: number}
+			return &pullRequest{client: client, repository: repository, number: number, ciPolicyFile: server.state().config.GitHub.CIPolicyFile}
 		},
 		Reviews: humanReviews(client),
 		Commit:  client.Commit,
@@ -246,7 +247,7 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 	}
 	schedule := sources.NewSchedule(store, loaded.Automations, log)
 	schedule.Intake = intake
-	server := &Server{
+	server = &Server{
 		linear:              linear,
 		linearChanged:       make(chan struct{}, 1),
 		githubIssues:        ghIssues,
@@ -512,18 +513,30 @@ func findPR(client *ghclient.Client) engine.PRFinder {
 
 // pullRequest is one pull request the engine watches until its checks pass.
 type pullRequest struct {
-	client     *ghclient.Client
-	repository string
-	number     int
+	client       *ghclient.Client
+	repository   string
+	number       int
+	ciPolicyFile string
+	head         string
 }
 
-func (p pullRequest) PullRequest(ctx context.Context) (ship.PullRequest, error) {
+func (p *pullRequest) PullRequest(ctx context.Context) (ship.PullRequest, error) {
 	found, err := p.client.PullRequest(ctx, p.repository, p.number)
+	p.head = found.HeadRefOid
 	return ship.PullRequest(found), err
 }
 
-func (p pullRequest) Checks(ctx context.Context) ([]ship.Check, error) {
-	found, err := p.client.Checks(ctx, p.repository, p.number)
+func (p *pullRequest) Checks(ctx context.Context) ([]ship.Check, error) {
+	var found []ghclient.Check
+	policy, err := readCIPolicy(p.ciPolicyFile, p.repository)
+	if err != nil {
+		return nil, err
+	}
+	if policy.appID != 0 {
+		found, err = p.client.ManagedChecksAtHead(ctx, p.repository, p.number, policy.appID, policy.name, p.head)
+	} else {
+		found, err = p.client.Checks(ctx, p.repository, p.number)
+	}
 	if ghclient.IsCheckAccessDenied(err) {
 		return nil, fmt.Errorf("%w: %w", ship.ErrCheckAccessDenied, err)
 	}
@@ -534,12 +547,12 @@ func (p pullRequest) Checks(ctx context.Context) ([]ship.Check, error) {
 	return checks, err
 }
 
-func (p pullRequest) Merge(ctx context.Context, head string) (string, error) {
+func (p *pullRequest) Merge(ctx context.Context, head string) (string, error) {
 	sha, err := p.client.MergePR(ctx, p.repository, p.number, head)
 	return sha, githubAnswer(err)
 }
 
-func (p pullRequest) UpdateBranch(ctx context.Context) error {
+func (p *pullRequest) UpdateBranch(ctx context.Context) error {
 	return githubAnswer(p.client.UpdateBranch(ctx, p.repository, p.number))
 }
 
