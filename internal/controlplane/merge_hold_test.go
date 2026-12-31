@@ -748,3 +748,15 @@ func TestResultOfAHeldPullRequestSaysItStaysOpen(t *testing.T) {
 	j.check()
 	j.wantMerged(false)
 }
+
+// Without a hold the runner's sentence is true and stays.
+func TestResultOfAnUnheldPullRequestSaysItMerges(t *testing.T) {
+	j := newPRJob(t)
+	j.start()
+	again := clean
+	j.finish(tickets.RunSucceeded, &again, "Merges once its checks pass: https://github.com/o/r/pull/7")
+	_, body := j.call(t, http.MethodGet, "/api/v1/tickets/"+j.id, j.token, nil)
+	if !strings.Contains(string(body), "Merges once its checks pass: https://github.com/o/r/pull/7") || strings.Contains(string(body), "Stays open until") {
+		t.Fatalf("job = %s", body)
+	}
+}

@@ -717,12 +717,13 @@ type answer struct {
 }
 
 // answers reads them from the job's log, oldest first, as the web app sends
-// them: "The question was: ...\nMy answer: ...".
+// them: "The question was: ...\nMy answer: ...". A comment taken from the issue
+// tracker is not an answer, whatever it says.
 func answers(entries []tickets.Entry) []answer {
 	var found []answer
 	for _, entry := range entries {
 		rest, ok := strings.CutPrefix(entry.Body, "The question was: ")
-		if question, said, cut := strings.Cut(rest, "\nMy answer: "); ok && cut && entry.Kind == tickets.EntryComment {
+		if question, said, cut := strings.Cut(rest, "\nMy answer: "); ok && cut && entry.Kind == tickets.EntryComment && entry.SourceKey == "" {
 			found = append(found, answer{question, said})
 		}
 	}

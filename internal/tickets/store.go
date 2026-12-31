@@ -398,6 +398,8 @@ type Entry struct {
 	CreatedAt     time.Time  `json:"created_at"`
 	ConsumedByRun string     `json:"consumed_by_run,omitempty"`
 	PostedAt      *time.Time `json:"posted_at,omitempty"`
+	// SourceKey is set on an entry taken from outside, such as an issue comment.
+	SourceKey string `json:"-"`
 }
 
 // Run is one run of a ticket. Stages is filled only by Runs.
@@ -1146,7 +1148,7 @@ func (s *Store) Runs(ctx context.Context, ticketID string) ([]Run, error) {
 }
 
 func loadEntries(ctx context.Context, q querier, ticketID string) ([]Entry, error) {
-	rows, err := q.QueryContext(ctx, `SELECT id,ticket_id,kind,author,body,created_at,consumed_by_run,posted_at FROM ticket_entries WHERE ticket_id=? ORDER BY id`, ticketID)
+	rows, err := q.QueryContext(ctx, `SELECT id,ticket_id,kind,author,body,created_at,consumed_by_run,posted_at,COALESCE(source_key,'') FROM ticket_entries WHERE ticket_id=? ORDER BY id`, ticketID)
 	if err != nil {
 		return nil, err
 	}
@@ -1156,7 +1158,7 @@ func loadEntries(ctx context.Context, q querier, ticketID string) ([]Entry, erro
 		var entry Entry
 		var created string
 		var consumed, posted sql.NullString
-		if err := rows.Scan(&entry.ID, &entry.TicketID, &entry.Kind, &entry.Author, &entry.Body, &created, &consumed, &posted); err != nil {
+		if err := rows.Scan(&entry.ID, &entry.TicketID, &entry.Kind, &entry.Author, &entry.Body, &created, &consumed, &posted, &entry.SourceKey); err != nil {
 			return nil, err
 		}
 		entry.CreatedAt = parseTimeOrZero(created)

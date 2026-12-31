@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { api, SignedOutError } from "./api.js";
 import { MarkdownText } from "./markdown.jsx";
 import { MergeAction } from "./merge-action.jsx";
-import { answerTo, askedText, branchName, cardQuestion, holdSentences, ownerQuestion, screenshots, section, summaryText } from "./decision.js";
+import { answerTo, askedText, branchName, cardQuestion, holdSentences, ownerQuestion, recordedText, screenshots, section, summaryText } from "./decision.js";
 import { jobHref } from "./routes.js";
 import { usePRText } from "./pr-confidence.js";
 import "./decision.css";
@@ -18,7 +18,7 @@ export function CardQuestion({ ticket }) {
 }
 
 // SendBack runs the job again on the same pull request with the person's words.
-function SendBack({ ticket, asked, words, setWords, labelled, held, onDone, onSignedOut }) {
+function SendBack({ ticket, asked, record, words, setWords, labelled, held, onDone, onSignedOut }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   async function send(event) {
@@ -28,7 +28,7 @@ function SendBack({ ticket, asked, words, setWords, labelled, held, onDone, onSi
     setBusy(true);
     setError("");
     try {
-      const comment = asked ? `The question was: ${asked}\nMy answer: ${answer}` : answer;
+      const comment = asked ? `The question was: ${record}\nMy answer: ${answer}` : answer;
       await api(`/api/v1/tickets/${encodeURIComponent(ticket.id)}/rerun`, { method: "POST", body: { comment, ...(ticket.pr_number > 0 && { pr_number: ticket.pr_number }) } });
       setWords("");
       await onDone?.();
@@ -59,7 +59,7 @@ function SendBack({ ticket, asked, words, setWords, labelled, held, onDone, onSi
 export function Decision({ ticket, text, canRun, unassessed, fromText, reviewHref, onDone, onSignedOut }) {
   const body = text?.body || "";
   const found = ownerQuestion(body);
-  const answered = found ? answerTo(askedText(found), text.answers) : "";
+  const answered = found ? answerTo(recordedText(found), text.answers) : "";
   const open = answered ? null : found;
   const [words, setWords] = useState("");
   const asked = open && askedText(open);
@@ -80,7 +80,7 @@ export function Decision({ ticket, text, canRun, unassessed, fromText, reviewHre
     <p className="decision-kicker">Your decision</p>
     <h2 id="decision-title">{asked || (ticket.pr_number ? `Merge into ${branch}?` : "Look at the result of this job.")}</h2>
     {ticket.pr_number > 0 && <p className="decision-quiet">{ticket.title || ticket.id} · pull request #{ticket.pr_number} into {branch}</p>}
-    {answered && <p className="decision-quiet">{askedText(found)}<br /><strong>You answered:</strong> {answered}</p>}
+    {answered && <p className="decision-quiet">{askedText(found)}<br /><strong>You answered:</strong> {answered}<br />The pull request text still asks this. Check that your answer was carried out.</p>}
     {open?.options.length > 0 && <ul className="decision-options">{open.options.map(option => <li key={option.key}>{canRun
       ? <button type="button" aria-pressed={words === `(${option.key}) ${option.text}`} onClick={() => answer(option)}><b>{option.key}</b>{option.text}</button>
       : <><b>{option.key}</b>{option.text}</>}</li>)}</ul>}
@@ -100,7 +100,7 @@ export function Decision({ ticket, text, canRun, unassessed, fromText, reviewHre
       </>}
     </>}
     {canRun && <div className="decision-actions">
-      {open && <SendBack {...reply} asked={asked} />}
+      {open && <SendBack {...reply} asked={asked} record={recordedText(open)} />}
       <div className="decision-merge">
         <MergeAction bare quiet={!!open || unread} into={branch} ticket={ticket} canRun={canRun} unassessed={unassessed} fromText={fromText} reviewHref={reviewHref} onDone={onDone} onSignedOut={onSignedOut} />
         {ticket.can_merge && <p className="decision-effect">{open ? "Merging now leaves the question open. " : ""}{reply.labelled ? "Approving removes the hold label. " : ""}Merges pull request #{ticket.pr_number} into {branch} once its checks pass.</p>}

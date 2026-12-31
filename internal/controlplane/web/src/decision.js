@@ -96,6 +96,10 @@ export function ownerQuestion(body = "") {
 // askedText is the question as the job page asks it and an answer records it.
 export const askedText = open => [open.context, open.question].filter(Boolean).join(" ").replace(/^[a-z]/, first => first.toUpperCase());
 
+// recordedText is what an answer records and is matched on: the question with
+// its choices, so that new choices are a new question.
+export const recordedText = open => [askedText(open), ...open.options.map(option => `(${option.key}) ${option.text}`)].join(" ");
+
 // answerTo is what the owner last answered to exactly this question, or "". A
 // question the next run left in the text is not asked again; a changed one is.
 export const answerTo = (asked, answers = []) => answers.findLast(item => item.question === asked)?.answer || "";
@@ -104,7 +108,7 @@ export const answerTo = (asked, answers = []) => answers.findLast(item => item.q
 export function cardQuestion(ticket, body = "", answers) {
   if (ticket.state === "waiting") return ticket.gate?.message || `Approve the ${ticket.gate?.step || "next"} step?`;
   const found = ownerQuestion(body);
-  const open = found && !answerTo(askedText(found), answers) ? found : null;
+  const open = found && !answerTo(recordedText(found), answers) ? found : null;
   // The card has two lines, so the question comes first.
   if (open) return [open.question, sentence(open.context.replace(/^(the )?(issue|spec|task) says (that )?/i, ""))].filter(Boolean).join(" ");
   return (ticket.pr_number ? `Merge into ${branchName(ticket)}?` : "Look at the result.");
