@@ -33,7 +33,8 @@ and belong to the bot.
 **One token reaches many repositories.** A prompt injection in one repository can reach any
 other repository the token covers. Run one deployment per trust domain. A
 [GitHub App](docs/github-app.md) removes this: each run's token reaches its own repository
-alone, cannot change workflows or settings, and expires after an hour. The app's private key
+alone, cannot change workflows or settings, and expires after an hour. A local runner replaces
+it while the run lasts, in files with mode 0600 outside the workspace. The app's private key
 stays on the control plane.
 
 **Machinist tokens are powerful.** A person's token can read run history and assign work that

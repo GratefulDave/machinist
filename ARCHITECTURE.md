@@ -182,9 +182,10 @@ posting and recording can post a message twice.
 A runner holds a runner token and polls only when it has a free slot. Four routes connect it to
 the control plane: poll, heartbeat, events, and complete. The last three check that the run
 belongs to that runner's token. A fifth route, `github-token`, gives a local runner a fresh
-GitHub App token before each step. Operator tokens cannot call runner routes. Each run has a
+GitHub App token before each step and every 30 minutes during one. Operator tokens cannot call runner routes. Each run has a
 10-minute lease stored in the database and renewed by heartbeats, so runs outlive control-plane
-restarts and a lost runner's job moves to another runner when the lease expires. A local runner
+restarts and a lost runner's job moves to another runner when the lease expires. After the
+control plane was down or asleep, runners get two minutes to renew first. A local runner
 that restarts after being killed is the exception: before it polls, it recovers each run left in
 its data directory. It stops processes with recorded owner markers across all runs before
 reporting cancellations, so a slow report cannot delay stopping another run. A shared lock
@@ -217,8 +218,9 @@ current step, start time, and latest action line so the Jobs board can show live
 
 Steps use `gh` and `git` directly with the bot's token. With a [GitHub App](docs/github-app.md),
 the control plane holds the private key and mints a 1-hour token scoped to that run's
-repository alone. A local runner fetches a new token before each step; a Kubernetes pod keeps
-its first token for the whole run. The control plane uses cached tokens from the same app for
+repository alone. A local runner keeps that token fresh in files that `git` and `gh` read, so a
+step can run for days (`internal/githubauth`); a Docker or Kubernetes run keeps its first
+token. The control plane uses cached tokens from the same app for
 its own GitHub calls. Runs commit as the app's bot account (`<app-slug>[bot]`). Model and
 tracker credentials stay on runners, never on the control plane. Branch protection and token
 permissions are what limit a step.

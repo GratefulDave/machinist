@@ -120,6 +120,7 @@ pipelines:
   default:
     description: Clone the repository, run Claude Code on the prompt and open one pull request.
     timeout: 60m          # all steps together; optional
+    idle_timeout: 15m     # for every step that sets none of its own; optional
     runs_on: [macos]      # optional; require runner labels (omit to match any runner)
 
     steps:
@@ -151,10 +152,11 @@ the fix step.
 
 Each step is a new process. Steps hand work on through files in the workspace.
 
-A step that prints nothing for its `idle_timeout`, 15 minutes unless the step sets one, is
-stopped and the job fails saying so. So a hung agent frees its runner slot instead of
+A step that prints nothing for its `idle_timeout`, 15 minutes unless the step or its pipeline
+sets one, is stopped and the job fails saying so. So a hung agent frees its runner slot instead of
 holding it until the run's deadline. An agent prints a line for each message and action,
-so only a single tool call that long stays quiet; give such a step a longer `idle_timeout`.
+so only a single tool call that long stays quiet; give such a step a longer `idle_timeout`,
+or [`none`](#runs-with-no-limit).
 A step that hits either timeout gets SIGTERM and five seconds to exit cleanly before it is
 killed. Usage a harness reported before then is kept; one that reports cost only when it
 finishes, such as Claude Code, shows none.
@@ -166,6 +168,27 @@ successfully. For Claude agents, `machinist agent` sets
 then wait for background work, subject to Machinist's idle and execution timeouts.
 This setting does not apply to direct shell calls to `claude`. A successful exit alone
 cannot prove a change was made. Check required outputs in a shell step before publishing.
+
+#### Runs with no limit
+
+Write `none` for a run that may take days:
+
+```yaml
+pipelines:
+  migrate:
+    description: Work through the whole migration, however long it takes.
+    timeout: none
+    idle_timeout: none
+```
+
+- `timeout: none` on a pipeline removes the run's time limit. `run_timeout: none` in
+  `config.yaml` does it for every pipeline that sets no `timeout`. On a step, it drops an
+  inherited step limit, and the run's own limit still applies.
+- `idle_timeout: none` on a pipeline or a step never stops a quiet step. The two are separate:
+  with only `timeout: none`, a step that is silent for 15 minutes is still stopped. A hung step
+  with neither limit holds its runner slot until someone cancels the job.
+- A gate waits forever when it has no `timeout`, so it does not accept `none`.
+- With a [GitHub App](github-app.md), only a local runner takes runs longer than an hour.
 
 ### Extending pipelines and overriding harness or model
 
@@ -180,8 +203,8 @@ harness: agy
 model: gemini-4-neon-high
 ```
 
-`extends` inherits the base pipeline's steps, `timeout`, `harness`, `model`, `runs_on`, `inputs`,
-`on_merge` and (when omitted) `description`. Set `runs_on:` on the child pipeline to replace the
+`extends` inherits the base pipeline's steps, `timeout`, `idle_timeout`, `harness`, `model`,
+`runs_on`, `inputs`, `on_merge` and (when omitted) `description`. Set `runs_on:` on the child pipeline to replace the
 inherited host labels (or `runs_on: []` to clear them and match any runner). Set `on_merge:` on
 the child pipeline to replace the inherited merge triggers (or `on_merge: []` to clear them).
 Child `inputs:` merge with inherited inputs (see [Pipeline inputs](#pipeline-inputs)). You can chain
@@ -733,7 +756,8 @@ Step names are letters, digits, hyphens and underscores, and are unique in a pip
 | `MACHINIST_HARNESS` | Effective harness override for the step, when set by the pipeline, step or job; read by `machinist agent` |
 | `MACHINIST_MODEL` | Effective model override for the step, when set by the pipeline, step or job; read by `machinist agent` |
 | `MACHINIST_AUTO_MERGE` | `"true"` or `"false"`, from `github.auto_merge` in `config.yaml` |
-| `GH_TOKEN` | The runner's GitHub token, for `gh` and `git` |
+| `GH_TOKEN` | The GitHub token, for `gh` and `git` |
+| `MACHINIST_GITHUB_DIR` | On a local runner with a [GitHub App](github-app.md#limits), the private directory that `gh` and `git` read the run's current token from. An agent then has no `GH_TOKEN`, because it expires after an hour: use `gh` and `git` |
 | `GIT_AUTHOR_*`, `GIT_COMMITTER_*` | The bot's name and email |
 
 A step also gets the variables in the runner's `env` list. See

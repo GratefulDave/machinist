@@ -156,13 +156,19 @@ permissions, and Machinist's request fails with the `422` above.
 ## Limits
 
 - A token lasts one hour. A local runner asks the control plane for a new one before each
-  step, for the same repository, so a late step such as `merge` starts with a full hour.
-  So no step may run longer than an hour, but a whole run may. A step runs for its own
-  `timeout` or, without one, for the rest of the run: the pipeline's `timeout`, else
-  `run_timeout`. Startup stops and names the step and the setting when a step could outlast
-  its token. To let a run go past an hour, give every step a `timeout` of one hour or less.
-- Kubernetes runs keep the token they started with, so there the whole run must fit in an
-  hour. A Kubernetes runner fails a run whose timeout is longer, before it starts a pod.
+  step and every 30 minutes while a step runs, for the same repository, so a step may run
+  for days. If that fails, it keeps the old token and tries again every minute.
+- `git` and `gh` pick up the new token even in a process that started hours earlier. They
+  read it from files in the run's private directory, outside the workspace, which only the
+  runner's OS user can read and which go away with the run. Anything else that uses
+  `$GH_TOKEN` directly has the token from the start of the step, for up to an hour.
+- In a step's own shell, `gh` is a small wrapper on `PATH`. An agent started with
+  `machinist agent` gets a `gh` configuration directory in place of `GH_TOKEN`, so its `gh`
+  works however its shells change `PATH`. A harness that a step starts itself has only the
+  wrapper, which a login shell can hide.
+- Docker and Kubernetes runs keep the token they started with, so there the whole run must
+  fit in an hour. Those runners fail a run whose timeout is longer, or `none`, before it
+  starts.
 - The key is the one long-lived secret left. Anyone who has it can make tokens for every
   repository the app is installed on. Keep it readable only by the control plane's user.
   If it leaks, generate a new one in the app's settings and delete the old one.

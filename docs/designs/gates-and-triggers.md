@@ -138,7 +138,6 @@ Checked when loading or reloading the factory (and after `extends` resolution):
 * A gate cannot be the **first** step.
 * A gate cannot be the **last** step (nothing after it to decide).
 * If the preset has a `checkout` step, every gate must appear **after** `checkout` (matching `canCheckpointStep` in `internal/runner/checkpoint.go`).
-* `stepsFitInAToken` (`internal/controlplane/server.go`) skips `gate` and `trigger` steps so a `24h`/`72h` gate timeout never trips the 1-hour GitHub App token check.
 
 ### How a Gate Pauses and Resumes
 

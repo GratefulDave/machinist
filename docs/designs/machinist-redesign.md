@@ -323,7 +323,7 @@ the ticket shows in the Work list. `failed` is used only for automation tickets.
 
 A **turn** is one agent run, including interrupted ones. Reviewers do not count. A ticket
 reaches its turn limit after `max_turns_without_human` runs since the last human input.
-Each run has `run_timeout` as its deadline. There is no mid-run token limit, because
+Each run has `run_timeout` as its deadline, unless it is `none`. There is no mid-run token limit, because
 Kubernetes runs and Claude Code report usage only at the end. Provider spend limits cap
 total cost, including subagents that Machinist cannot count.
 
