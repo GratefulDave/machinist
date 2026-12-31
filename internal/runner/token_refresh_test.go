@@ -27,6 +27,7 @@ func TestARunningStepOutlastsItsGitHubToken(t *testing.T) {
 	server := newAuthGitHTTPSServer(t, repo, first, true)
 	output := t.TempDir()
 	expired := filepath.Join(output, "expired")
+	started := filepath.Join(output, "started")
 	// This gh stands in for the real one, which reads GH_TOKEN.
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\nprintf '%s %s %s' \"$GH_TOKEN\" \"$GITHUB_TOKEN\" \"$*\"\n"), 0o700); err != nil {
@@ -37,6 +38,7 @@ func TestARunningStepOutlastsItsGitHubToken(t *testing.T) {
 out='` + output + `'
 remote='https://github.com/` + repo + `.git'
 git ls-remote "$remote" HEAD
+touch "$out/started"
 while [ ! -f "$out/expired" ]; do sleep 0.02; done
 tries=0
 until git ls-remote "$remote" HEAD 2>/dev/null; do
@@ -60,7 +62,13 @@ ls -l "$MACHINIST_GITHUB_DIR/token" "$MACHINIST_GITHUB_DIR/hosts.yml" "$MACHINIS
 		case 1:
 			return first, nil
 		case 2:
-			// The first token stops working, and the first try for another fails.
+			// The step uses the first token once. Then it stops working, and the
+			// first try for another fails.
+			for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+				if _, err := os.Stat(started); err == nil {
+					break
+				}
+			}
 			server.setExpectedToken(next)
 			if err := os.WriteFile(expired, nil, 0o600); err != nil {
 				t.Error(err)
