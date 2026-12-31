@@ -26,14 +26,27 @@ const (
 	ciReads = 200
 )
 
+// runCI reads CI costs at start and then every ciInterval until ctx ends. It
+// runs on its own: catching up takes minutes, which pull request checks must
+// not wait for.
+func (e *Engine) runCI(ctx context.Context) {
+	if e.CI == nil {
+		return
+	}
+	for {
+		if err := e.checkCI(ctx); err != nil && ctx.Err() == nil {
+			e.logf("machinist: CI costs: %v\n", err)
+		}
+		if !e.wait(ctx, ciInterval) {
+			return
+		}
+	}
+}
+
 // checkCI stores the cost of CI runs that completed since the last pass. It
 // reads the oldest first, so that the newest stored run marks how far it got.
 func (e *Engine) checkCI(ctx context.Context) error {
 	now := time.Now().UTC()
-	if e.CI == nil || now.Sub(e.ciChecked) < ciInterval {
-		return nil
-	}
-	e.ciChecked = now
 	repos, err := e.Store.Repos(ctx)
 	if err != nil {
 		return err

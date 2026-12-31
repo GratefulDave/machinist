@@ -177,8 +177,6 @@ type Engine struct {
 	// closedSeen the change each job's was last read at.
 	closedChecked time.Time
 	closedSeen    map[string]time.Time
-	// ciChecked is when CI costs were last read.
-	ciChecked time.Time
 
 	// lastTick and leasesHeldUntil belong to the Run loop. See noteTick.
 	lastTick        time.Time
@@ -409,6 +407,9 @@ func (e *Engine) Run(ctx context.Context) {
 	priced := make(chan struct{})
 	go func() { e.runPrices(ctx); close(priced) }()
 	defer func() { <-priced }()
+	costed := make(chan struct{})
+	go func() { e.runCI(ctx); close(costed) }()
+	defer func() { <-costed }()
 	ticker := time.NewTicker(tickInterval)
 	defer ticker.Stop()
 	for {
