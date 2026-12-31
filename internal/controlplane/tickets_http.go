@@ -170,8 +170,13 @@ func (s *Server) getTicket(w http.ResponseWriter, r *http.Request, _ string) {
 		writeTicketError(w, err)
 		return
 	}
+	ciCost, err := s.store.TicketCI(r.Context(), ticket)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
 	loaded := s.factoryForTicket(ticket)
-	detail := map[string]any{"ticket": ticket, "entries": entries, "runs": runs, "figures": figures, "steps": presetStepsFrom(loaded, ticket.Agent, ticket.Harness, ticket.Model, ticket.Vars)}
+	detail := map[string]any{"ci_cost": ciCost, "ticket": ticket, "entries": entries, "runs": runs, "figures": figures, "steps": presetStepsFrom(loaded, ticket.Agent, ticket.Harness, ticket.Model, ticket.Vars)}
 	if ticket.State == tickets.StateFailed && len(runs) > 0 {
 		if review := s.reviewFeedback(r.Context(), runs[len(runs)-1]); review != nil {
 			detail["review"] = review

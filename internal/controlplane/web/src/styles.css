@@ -607,6 +607,7 @@ span.retry-as-new { display: inline-flex; }
 @media (max-width: 1180px) { .stat-tiles-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 520px) { .stat-tiles-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .table-scroll { overflow-x: auto; }
+.spend-parts { display: block; color: var(--faint); font-size: 11px; white-space: nowrap; }
 .merged-jobs th, .merged-jobs td { padding: 6px 10px; text-align: left; vertical-align: top; }
 .merged-jobs tbody th { font-weight: 500; }
 .merged-jobs tbody tr + tr > * { border-top: 1px solid var(--border-subtle); }

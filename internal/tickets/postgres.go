@@ -463,6 +463,11 @@ var postgresMigrations = []postgresMigration{
 		version:    20,
 		statements: []string{`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS merged_in INTEGER NOT NULL DEFAULT 0`},
 	},
+	{
+		version: 21,
+		statements: []string{`CREATE TABLE IF NOT EXISTS ci_runs (repo TEXT NOT NULL, run_id BIGINT NOT NULL, attempt INTEGER NOT NULL, branch TEXT NOT NULL,
+  created_at TEXT NOT NULL, minutes INTEGER NOT NULL, usd DOUBLE PRECISION NOT NULL, PRIMARY KEY(repo, run_id))`},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

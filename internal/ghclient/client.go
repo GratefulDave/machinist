@@ -691,14 +691,17 @@ func (c *Client) Checks(ctx context.Context, repository string, number int) ([]C
 
 // workflowRun is one run of a workflow on a commit.
 type workflowRun struct {
-	ID         int64  `json:"id"`
-	Name       string `json:"name"`
-	WorkflowID int64  `json:"workflow_id"`
-	Event      string `json:"event"`
-	Status     string `json:"status"`
-	Conclusion string `json:"conclusion"`
-	URL        string `json:"html_url"`
-	HeadSHA    string `json:"head_sha"`
+	ID         int64     `json:"id"`
+	Name       string    `json:"name"`
+	WorkflowID int64     `json:"workflow_id"`
+	Event      string    `json:"event"`
+	Status     string    `json:"status"`
+	Conclusion string    `json:"conclusion"`
+	URL        string    `json:"html_url"`
+	HeadSHA    string    `json:"head_sha"`
+	Attempt    int       `json:"run_attempt"`
+	HeadBranch string    `json:"head_branch"`
+	CreatedAt  time.Time `json:"created_at"`
 }
 
 // runs lists the workflow runs on head, newest first.

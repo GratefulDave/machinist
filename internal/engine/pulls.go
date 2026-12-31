@@ -152,6 +152,10 @@ func (e *Engine) runPRChecks(ctx context.Context) {
 			return
 		}
 		err := e.CheckPRs(ctx)
+		// Costs are only shown: a failure to read them does not slow the checks.
+		if ciErr := e.checkCI(ctx); ciErr != nil && ctx.Err() == nil {
+			e.logf("machinist: CI costs: %v\n", ciErr)
+		}
 		switch {
 		case ctx.Err() != nil:
 			return

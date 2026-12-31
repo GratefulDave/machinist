@@ -126,6 +126,10 @@ most 20 MB whose prices are non-negative numbers, keeps the last good copy, and 
 `internal/prices` until there is one. A new list prices the steps that had none; earlier estimates
 stay as they were.
 
+The control plane also reads each completed workflow run's jobs once and stores what they spent on
+Ubicloud runners: started minutes at the list price of $0.001 a vCPU. A job's CI is the runs on its
+branch and counts in its cost and the totals; CI on branches no job owns is shown on its own.
+
 A step can also leave `confidence.json` in the control directory. The runner sends it with the
 run's completion as Merge Confidence, and the control plane checks it again, since an agent wrote
 it, stores it with the run and shows it on the job page. An invalid or oversized file shows

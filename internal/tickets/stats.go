@@ -125,6 +125,8 @@ type MergedJob struct {
 	Cost          float64 `json:"cost"`
 	EstimatedCost float64 `json:"estimated_cost"`
 	Priced        bool    `json:"priced"`
+	// CICost is the part of EstimatedCost that its branch's CI cost.
+	CICost float64 `json:"ci_cost"`
 }
 
 // Touches counts the times a person stepped in on the jobs whose pull request
@@ -165,6 +167,8 @@ type StatsGroup struct {
 // MonthSpend summarises calendar UTC month-to-date spend, tokens and unknown
 // cost runs.
 type MonthSpend struct {
+	// CICost is the part of EstimatedCost that jobs' CI cost.
+	CICost float64 `json:"ci_cost"`
 	// Month is the UTC calendar month, YYYY-MM.
 	Month string  `json:"month"`
 	Cost  float64 `json:"cost"`
@@ -229,14 +233,18 @@ type Stats struct {
 	Tokens      int64    `json:"tokens"`
 	Cost        float64  `json:"cost"`
 	// EstimatedCost is list price for tokens with no reported cost.
-	EstimatedCost   float64      `json:"estimated_cost"`
-	HasCost         bool         `json:"has_cost"`
-	CostUnknown     int          `json:"cost_unknown"`
-	CostPerMergedPR *float64     `json:"cost_per_merged_pr"`
-	MonthSpend      MonthSpend   `json:"month_spend"`
-	Daily           []StatsDay   `json:"daily"`
-	Presets         []StatsGroup `json:"presets"`
-	Repos           []StatsGroup `json:"repos"`
+	EstimatedCost   float64  `json:"estimated_cost"`
+	HasCost         bool     `json:"has_cost"`
+	CostUnknown     int      `json:"cost_unknown"`
+	CostPerMergedPR *float64 `json:"cost_per_merged_pr"`
+	// CICost is the part of EstimatedCost that jobs' CI cost. CIOutside is CI
+	// on branches no job owns, which no total includes.
+	CICost     float64      `json:"ci_cost"`
+	CIOutside  float64      `json:"ci_outside"`
+	MonthSpend MonthSpend   `json:"month_spend"`
+	Daily      []StatsDay   `json:"daily"`
+	Presets    []StatsGroup `json:"presets"`
+	Repos      []StatsGroup `json:"repos"`
 	// Sources groups the jobs by where they came from, such as web or linear.
 	Sources    []StatsGroup   `json:"sources"`
 	Models     []ModelStats   `json:"models"`
@@ -461,12 +469,16 @@ func (s *Store) Stats(ctx context.Context, days int, repo string) (Stats, error)
 		perPR := stats.Cost / float64(stats.PRs.Merged)
 		stats.CostPerMergedPR = &perPR
 	}
-	stats.Presets = groups(presets, presetLengths)
-	stats.Repos = groups(repos, repoLengths)
-	stats.Sources = groups(sources, sourceLengths)
 	if err := s.monthSpendStats(ctx, &stats, now, repo); err != nil {
 		return Stats{}, err
 	}
+	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	if err := s.ciStats(ctx, &stats, first, month, repo, index, presets, repos, sources); err != nil {
+		return Stats{}, err
+	}
+	stats.Presets = groups(presets, presetLengths)
+	stats.Repos = groups(repos, repoLengths)
+	stats.Sources = groups(sources, sourceLengths)
 	if err := s.stewardStats(ctx, &stats, first, repo); err != nil {
 		return Stats{}, err
 	}
@@ -584,7 +596,18 @@ func (s *Store) mergedJobSpend(ctx context.Context, jobs []MergedJob, since, rep
 			byID[id].Priced = false
 		}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range jobs {
+		usd, err := s.TicketCI(ctx, Ticket{ID: jobs[i].ID, Repo: jobs[i].Repo})
+		if err != nil {
+			return err
+		}
+		jobs[i].CICost = usd
+		jobs[i].EstimatedCost += usd
+	}
+	return nil
 }
 
 // pullRequestStats fills in the pull requests, cycle times and human touches.

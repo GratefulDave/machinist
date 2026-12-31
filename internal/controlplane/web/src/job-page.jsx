@@ -11,6 +11,7 @@ import { RiskBadge } from "./risk-badge.jsx";
 import { MergePanel, readableConfidence, withoutConfidenceReport } from "./merge-confidence.jsx";
 import { MarkdownText } from "./markdown.jsx";
 import { jobHref } from "./routes.js";
+import { formatUSD } from "./dashboard.js";
 import { Source } from "./source-mark.jsx";
 import { executionDuration, gateDecisionNote, groupExecutions, latestAction, noStepsNote, pipeline, pollEvents, runSpend, spend, stepTime, steps, stitchExecution } from "./step-log.js";
 import { Button } from "@/components/ui/button";
@@ -820,7 +821,7 @@ function CopyJobID({ jobID }) {
 export function JobView({ detail, role = "admin", error = "", onRetry, retrying = false, onChange, onSignedOut, prText }) {
   const canRun = role !== "viewer";
   const isAdmin = role === "admin";
-  const { ticket, entries = [], runs = [], figures = null, steps: presetSteps = [], waiting_for: waitingFor = [], waiting_for_labels: waitingForLabels = [], runs_on: detailRunsOn = [], parent_id: detailParentID = "", children = [] } = detail;
+  const { ticket, entries = [], runs = [], figures = null, ci_cost: ciCost = 0, steps: presetSteps = [], waiting_for: waitingFor = [], waiting_for_labels: waitingForLabels = [], runs_on: detailRunsOn = [], parent_id: detailParentID = "", children = [] } = detail;
   const parentID = ticket.parent_ticket_id || detailParentID || "";
   const runsOn = detailRunsOn.length ? detailRunsOn : (ticket.runs_on || []);
   const jobInputs = Object.entries(ticket.vars || {})
@@ -847,7 +848,9 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
   const elapsedMillis = typeof figures?.elapsed === "number" && figures.elapsed > 0 ? figures.elapsed / 1e6 : 0;
   const totalElapsed = elapsedMillis > 0 ? formatDuration(elapsedMillis) : "";
   // The tokens and reported cost are the server's totals; the rest adds up here.
-  const totalSpend = figures ? runSpend(runs.flatMap(run => run.stages || []), figures) : "";
+  const stages = runs.flatMap(run => run.stages || []);
+  const totalSpend = figures ? runSpend(ciCost > 0 ? [...stages, { estimated_cost: ciCost }] : stages, figures) : "";
+  const agentSpend = (figures?.cost || 0) + stages.reduce((sum, stage) => sum + (stage.estimated_cost || 0), 0);
   const waitingWarning = waitingFor.length > 0 && waitingForLabels.length > 0
     ? `No online runner has ${harnessList(waitingFor)} and ${labelList(waitingForLabels)}, which this job requires, so it cannot start. Configure a runner with them and restart the runner.`
     : waitingFor.length > 0
@@ -898,7 +901,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       <div><dt>Pull request</dt><dd>{pr ? <PullRequest ticket={ticket} link={pr} /> : noPullRequest(state)}</dd></div>
       {totalElapsed && <div><dt>Run time</dt><dd title="Combined run time across attempts, excluding wait time">{totalElapsed}</dd></div>}
       {ticket.merged_at && <div><dt>Start to merge</dt><dd>{formatDuration(Date.parse(ticket.merged_at) - Date.parse(ticket.created_at))}</dd></div>}
-      {totalSpend && <div><dt>Spend</dt><dd>{totalSpend}</dd></div>}
+      {totalSpend && <div><dt>Spend</dt><dd>{ciCost > 0 ? <span>{totalSpend}<span className="spend-parts">Agents {formatUSD(agentSpend)} · CI {formatUSD(ciCost)}</span></span> : totalSpend}</dd></div>}
       <div><dt>Started by</dt><dd>{ticket.created_by}</dd></div>
       <div><dt>Created</dt><dd><time dateTime={ticket.created_at}>{relativeTime(ticket.created_at)}</time></dd></div>
     </dl>

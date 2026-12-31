@@ -110,6 +110,8 @@ type Options struct {
 	// MergedIn, when set, finds the merged pull request that carried a closed
 	// one's changes in, or nil.
 	MergedIn func(ctx context.Context, repository string, number int) (*PR, error)
+	// CI, when set, reads what CI runs cost.
+	CI CIRunReader
 	// Updated, when set, says when each branch's pull requests last changed, so
 	// that a closed one is read again only after a change.
 	Updated func(ctx context.Context, repository string) (map[string]time.Time, error)
@@ -175,6 +177,8 @@ type Engine struct {
 	// closedSeen the change each job's was last read at.
 	closedChecked time.Time
 	closedSeen    map[string]time.Time
+	// ciChecked is when CI costs were last read.
+	ciChecked time.Time
 
 	// lastTick and leasesHeldUntil belong to the Run loop. See noteTick.
 	lastTick        time.Time

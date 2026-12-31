@@ -221,6 +221,7 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		StewardRetries: machinistConfig.GitHub.StewardRetryLimit(),
 		FindPR:         findPR(client),
 		Updated:        client.Updated,
+		CI:             client,
 		UsageFile:      usageFile(machinistConfig.Server.Database),
 		MergedIn: func(ctx context.Context, repository string, number int) (*engine.PR, error) {
 			found, err := client.MergedIn(ctx, repository, number)
