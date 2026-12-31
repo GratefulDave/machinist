@@ -101,6 +101,11 @@ completion), passing the landed merge commit SHA as `MACHINIST_MERGE_SHA`. Load-
 checks target pipelines, required inputs, and cycles across the combined `trigger` + `on_merge`
 graph after `extends` expansion.
 
+A step can also leave `confidence.json` in the control directory. The runner sends it with the
+run's completion as Merge Confidence, and the control plane checks it again, since an agent wrote
+it, stores it with the run and shows it on the job page. An invalid or oversized file shows
+nothing. It does not change whether a pull request merges.
+
 The runner turns the steps' outcome into one report. If any step fails, the run fails. If a gate
 is reached, the job enters `waiting`. Otherwise the report is `no_change`, with `result.md` as
 its summary. After a completed run, the control plane checks the branch for a pull request: an

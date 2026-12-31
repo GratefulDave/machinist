@@ -604,9 +604,9 @@ func TestPostgresMigrationV13AddsEventTypeIndex(t *testing.T) {
 }
 
 func TestPostgresMigrationV14AddsScorerTables(t *testing.T) {
-	last := postgresMigrations[len(postgresMigrations)-1]
+	last := postgresMigrations[13]
 	if last.version != 14 {
-		t.Fatalf("latest postgres migration = v%d, want v14", last.version)
+		t.Fatalf("postgres migration = v%d, want v14", last.version)
 	}
 	joined := strings.Join(last.statements, "\n")
 	for _, want := range []string{

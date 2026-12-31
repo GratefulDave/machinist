@@ -272,6 +272,7 @@ func (d *Daemon) report(ctx context.Context, runID string, result runner.RunResu
 		Stages:      result.Stages,
 		Patch:       result.Patch,
 		Ship:        result.Ship,
+		Confidence:  result.Confidence,
 		FailedStep:  result.FailedStep,
 		GateStep:    result.GateStep,
 		GateDetails: result.GateDetails,

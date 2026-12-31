@@ -677,6 +677,11 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 			reason, report = err.Error(), nil
 		}
 	}
+	// An agent wrote the confidence, so an invalid one is dropped, not stored.
+	confidence := completion.Confidence
+	if confidence != nil && confidence.Validate() != nil {
+		confidence = nil
+	}
 	var pr *PR
 	var err error
 	// The runner refuses a repository-backed run before workspace creation
@@ -798,7 +803,7 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 		}
 	}
 	var enqueuedTriggers int
-	ticket, transitioned, err := e.completeRunWithResult(ctx, tickets.RunCompletion{RunID: runID, Status: runStatus, Report: runReport, Tokens: completion.Tokens, Cost: completion.Cost, Stages: completion.Stages, Patch: completion.Patch, FailedStep: failedStep, Checkpoint: checkpoint}, func(ticket tickets.Ticket, status string) tickets.Transition {
+	ticket, transitioned, err := e.completeRunWithResult(ctx, tickets.RunCompletion{RunID: runID, Status: runStatus, Report: runReport, Tokens: completion.Tokens, Cost: completion.Cost, Stages: completion.Stages, Patch: completion.Patch, Confidence: confidence, FailedStep: failedStep, Checkpoint: checkpoint}, func(ticket tickets.Ticket, status string) tickets.Transition {
 		enqueuedTriggers = 0
 		if automationNoTimeout {
 			return tickets.Transition{

@@ -1422,6 +1422,27 @@ test("a failed job shows open review findings above the failure and never on a r
   assert.match(page("failed"), /Review requested changes/);
 });
 
+test("a job shows its latest Merge Confidence, and why it is held", async context => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  context.after(() => server.close());
+  const { JobView } = await server.ssrLoadModule("/src/job-page.jsx");
+  const axis = (score, status, reason) => ({ score, status, reason });
+  const confidence = { confidence_pct: 62, band: "low", hold: true, axes: {
+    blast_radius: axis(2, "ok", "One package."), drift: axis(1, "ok", "As asked."), reversibility: axis(5, "ok", "A revert."),
+    security: axis(2, "critical", "Logs a <b>token</b>."), performance: axis(4, "ok", "No change."),
+  } };
+  const page = runs => new JSDOM(renderToStaticMarkup(React.createElement(JobView, { detail: { ticket: { ...ticket, state: "done" }, runs, entries: [] } }))).window.document;
+  const run = (id, extra) => ({ id, kind: "agent", status: "succeeded", stages: [], ...extra });
+  const panel = page([run("run_1", { confidence }), run("run_2")]).querySelector(".merge-confidence");
+  assert.match(panel.textContent, /Merge Confidence62% · Low/);
+  assert.match(panel.textContent, /Held for human review: Security is critical/);
+  assert.deepEqual([...panel.querySelectorAll("li strong")].map(name => name.textContent), ["Blast radius", "Drift from spec", "Reversibility", "Security", "Performance"]);
+  assert.match(panel.querySelectorAll("li")[0].textContent, /2\/5, lower is better.*OK.*One package\./);
+  assert.match(panel.querySelectorAll("li")[3].textContent, /2\/5, higher is better.*Critical.*Logs a <b>token<\/b>\./);
+  assert.match(page([run("run_1", { confidence: { ...confidence, hold: false } })]).querySelector(".merge-confidence").textContent, /Not held/);
+  assert.equal(page([run("run_1")]).querySelector(".merge-confidence"), null);
+});
+
 test("the prompt shows as Markdown that cannot run anything, or raw", { timeout: 30000 }, async context => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
   context.after(() => server.close());

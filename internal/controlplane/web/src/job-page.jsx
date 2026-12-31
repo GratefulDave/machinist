@@ -687,6 +687,40 @@ function ReviewFeedback({ review }) {
   </section>;
 }
 
+const confidenceAxes = [
+  ["blast_radius", "Blast radius", "lower"],
+  ["drift", "Drift from spec", "lower"],
+  ["reversibility", "Reversibility", "higher"],
+  ["security", "Security", "higher"],
+  ["performance", "Performance", "higher"],
+];
+const confidenceBands = { low: "Low", medium: "Medium", high: "High" };
+const confidenceStatuses = { ok: "OK", caution: "Caution", critical: "Critical" };
+
+// MergeConfidencePanel shows what the confidence step assessed: the overall
+// percent, whether it holds the pull request and why, and each axis.
+function MergeConfidencePanel({ confidence }) {
+  if (!confidence) return null;
+  const critical = confidenceAxes.filter(([key]) => confidence.axes[key].status === "critical").map(([, label]) => label);
+  const why = critical.length ? `${critical.join(" and ")} ${critical.length > 1 ? "are" : "is"} critical` : "the confidence step asked for it";
+  return <section className="panel merge-confidence" data-band={confidence.band} aria-labelledby="job-merge-confidence">
+    <div className="merge-gate-head">
+      <h2 id="job-merge-confidence" className="label">Merge Confidence</h2>
+      <span className="merge-confidence-overall">{confidence.confidence_pct}% · {confidenceBands[confidence.band]}</span>
+    </div>
+    <p className="prose">{confidence.hold ? `Held for human review: ${why}.` : "Not held."}</p>
+    <ul role="list">{confidenceAxes.map(([key, label, better]) => {
+      const axis = confidence.axes[key];
+      return <li key={key} data-status={axis.status}>
+        <strong>{label}</strong>
+        <span className="merge-confidence-score">{axis.score}/5, {better} is better</span>
+        <span className="merge-confidence-status">{confidenceStatuses[axis.status]}</span>
+        <span className="merge-confidence-reason">{axis.reason}</span>
+      </li>;
+    })}</ul>
+  </section>;
+}
+
 // MergeGatePanel shows the merge gate's decision, risk badge, and explanation
 // when the ticket carries a persisted merge-gate verdict.
 function MergeGatePanel({ ticket }) {
@@ -820,6 +854,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
   const prompt = entries.find(entry => entry.kind === "request")?.body || "";
   const result = [...runs].reverse().find(run => run.report?.summary)?.report.summary || "";
   const failure = state === "failed" ? failureReason(entries) : "";
+  const confidence = [...runs].reverse().find(run => run.confidence)?.confidence;
   const grouped = groupExecutions(runs);
   const executions = grouped
     .map((group, idx) => ({
@@ -876,6 +911,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       <h2 id="job-failure" className="label"><CircleAlert className="size-3.5" aria-hidden="true" />Why it failed</h2>
       <p className="prose"><Linked text={failure} /></p>
     </section>}
+    <MergeConfidencePanel confidence={confidence} />
     <MergeGatePanel ticket={ticket} />
     {state === "waiting_for_ci" && <p className="page-note" role="status">Merge handoff complete. Awaiting CI and GitHub merge confirmation.</p>}
     {result && !failure && isFinished(state) && <section className="panel" aria-labelledby="job-result"><h2 id="job-result" className="label">Result</h2><MarkdownText text={result} className="prose" /></section>}

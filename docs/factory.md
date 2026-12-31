@@ -673,6 +673,15 @@ runs.
 
 `machinist verdict` prints the verdict, for scripts like these. `machinist gate` validates and prints `merge-gate.json`.
 
+### Merge Confidence
+
+A step can write `$MACHINIST_DIR/confidence.json` (at most 64 KiB) to show Merge Confidence on
+the job page: `confidence_pct` (0 to 100), `band` (`low`, `medium` or `high`), `hold`, and
+`axes` with `blast_radius`, `drift`, `reversibility`, `security` and `performance`, each with
+a `score` (1 to 5), a `status` (`ok`, `caution` or `critical`) and a `reason`. Lower scores are
+better for blast radius and drift, higher for the others. It is shown only; it does not hold or
+merge a pull request.
+
 ### Merge gate and policy
 
 The default pipeline runs a read-only `merge-gate` step (`scripts/merge-gate.sh`) after `publish` and before `merge`:

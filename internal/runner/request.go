@@ -91,6 +91,8 @@ type RunResult struct {
 	// Ship is what the merge step left in protocol.ShipFile, for the control
 	// plane to see the pull request through its checks.
 	Ship *protocol.Ship `json:",omitempty"`
+	// Confidence is what a step left in protocol.ConfidenceFile.
+	Confidence *protocol.Confidence `json:"confidence,omitempty"`
 	// FailedStep names the step that failed or timed out, when any.
 	FailedStep string `json:"failed_step,omitempty"`
 	// GateStep names the gate step that paused the run, when State is StateWaiting.

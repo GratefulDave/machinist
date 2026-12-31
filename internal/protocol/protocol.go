@@ -47,6 +47,8 @@ type Completion struct {
 	// checks, and to merge it when Ship allows. The runner is free once the
 	// run ends, so no runner waits on CI.
 	Ship *Ship `json:"ship,omitempty"`
+	// Confidence is the Merge Confidence a step left in ConfidenceFile.
+	Confidence *Confidence `json:"confidence,omitempty"`
 	// FailedStep names the step that failed or timed out, when any.
 	FailedStep string `json:"failed_step,omitempty"`
 	// GateStep names the gate step that paused the run, when State is waiting.
@@ -77,6 +79,7 @@ var CheckpointControlFiles = []string{
 	"first-review.json",
 	"assumptions.md",
 	"merge-gate.json",
+	ConfidenceFile,
 }
 
 // Checkpoint is the workspace state saved when a step after checkout fails or

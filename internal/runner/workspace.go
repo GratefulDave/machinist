@@ -425,6 +425,7 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 	}
 	output.Stages = results
 	output.Patch = savedPatch(workspace.Control)
+	output.Confidence = savedConfidence(workspace.Control)
 	if output.State == StateSucceeded {
 		output.Ship = handedOver(workspace.Control)
 	}
@@ -444,6 +445,20 @@ func handedOver(control string) *protocol.Ship {
 		return nil
 	}
 	return &request
+}
+
+// savedConfidence is the Merge Confidence a step left in the control
+// directory, or nil when there is none or it is not valid.
+func savedConfidence(control string) *protocol.Confidence {
+	body, err := readControlFile(control, protocol.ConfidenceFile)
+	if err != nil || body == "" {
+		return nil
+	}
+	confidence, err := protocol.ParseConfidence([]byte(body))
+	if err != nil {
+		return nil
+	}
+	return confidence
 }
 
 // savedPatch is the change a step saved in the control directory because it

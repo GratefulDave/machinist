@@ -406,6 +406,8 @@ type Run struct {
 	Patch bool `json:"patch,omitempty"`
 	// Checkpoint says the run saved a workspace checkpoint for resuming from a failed step.
 	Checkpoint bool `json:"checkpoint,omitempty"`
+	// Confidence is the run's Merge Confidence, when a step assessed it.
+	Confidence *protocol.Confidence `json:"confidence,omitempty"`
 	// FailedStep names the step that failed or timed out in this run, if any.
 	FailedStep string `json:"failed_step,omitempty"`
 	// ResumeFromStep names the step this run resumed from, if it was a checkpoint retry.
@@ -517,6 +519,8 @@ type RunCompletion struct {
 	Stages []protocol.StageResult
 	// Patch is the change the run saved because it could not push it.
 	Patch []byte
+	// Confidence is the Merge Confidence a step assessed, if any.
+	Confidence *protocol.Confidence
 	// FailedStep names the step that failed or timed out, if any.
 	FailedStep string
 	// Checkpoint is the workspace snapshot captured when a step after checkout failed.
@@ -626,6 +630,10 @@ func openSQLite(path string) (*Store, error) {
 		return nil, err
 	}
 	if err = addColumns(db, "runs", "failed_step TEXT NOT NULL DEFAULT ''", "resume_from_step TEXT NOT NULL DEFAULT ''", "checkpoint_run_id TEXT NOT NULL DEFAULT ''"); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = addColumns(db, "runs", "confidence TEXT NOT NULL DEFAULT ''"); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -915,14 +923,15 @@ const runColumns = `id,ticket_id,kind,reviewer,harness,runner,status,tokens,cost
   EXISTS(SELECT 1 FROM run_patches WHERE run_patches.run=runs.id),
   EXISTS(SELECT 1 FROM run_checkpoints WHERE run_checkpoints.run=runs.id),
   COALESCE(failed_step,''),COALESCE(resume_from_step,''),COALESCE(checkpoint_run_id,''),
-  cancel_requested_at IS NOT NULL`
+  cancel_requested_at IS NOT NULL,COALESCE(confidence,'')`
 
 func scanRun(row scanner) (Run, error) {
 	var run Run
 	var tokens sql.NullInt64
 	var cost sql.NullFloat64
 	var report, started, ended sql.NullString
-	if err := row.Scan(&run.ID, &run.TicketID, &run.Kind, &run.Reviewer, &run.Harness, &run.Runner, &run.Status, &tokens, &cost, &report, &started, &ended, &run.Patch, &run.Checkpoint, &run.FailedStep, &run.ResumeFromStep, &run.CheckpointRunID, &run.CancelRequested); err != nil {
+	var confidence string
+	if err := row.Scan(&run.ID, &run.TicketID, &run.Kind, &run.Reviewer, &run.Harness, &run.Runner, &run.Status, &tokens, &cost, &report, &started, &ended, &run.Patch, &run.Checkpoint, &run.FailedStep, &run.ResumeFromStep, &run.CheckpointRunID, &run.CancelRequested, &confidence); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Run{}, ErrNotFound
 		}
@@ -939,6 +948,10 @@ func scanRun(row scanner) (Run, error) {
 		if err := json.Unmarshal([]byte(report.String), run.Report); err != nil {
 			return Run{}, fmt.Errorf("decode stored report: %w", err)
 		}
+	}
+	if confidence != "" {
+		// A stored value that no longer checks out shows nothing.
+		run.Confidence, _ = protocol.ParseConfidence([]byte(confidence))
 	}
 	run.StartedAt, run.EndedAt = parseTime(started), parseTime(ended)
 	return run, nil
@@ -2576,8 +2589,16 @@ func (s *Store) CompleteRun(ctx context.Context, completion RunCompletion, decid
 			}
 			report = string(body)
 		}
+		confidence := ""
+		if completion.Confidence != nil {
+			body, err := json.Marshal(completion.Confidence)
+			if err != nil {
+				return err
+			}
+			confidence = string(body)
+		}
 		now := s.now()
-		res, err := tx.ExecContext(ctx, `UPDATE runs SET status=?,tokens=?,cost=?,report=?,failed_step=?,ended_at=? WHERE id=? AND status=?`, status, completion.Tokens, completion.Cost, report, completion.FailedStep, stamp(now), run.ID, RunRunning)
+		res, err := tx.ExecContext(ctx, `UPDATE runs SET status=?,tokens=?,cost=?,report=?,failed_step=?,confidence=?,ended_at=? WHERE id=? AND status=?`, status, completion.Tokens, completion.Cost, report, completion.FailedStep, confidence, stamp(now), run.ID, RunRunning)
 		if err != nil {
 			return err
 		}
