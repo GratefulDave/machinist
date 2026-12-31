@@ -1683,7 +1683,7 @@ func (s *Store) ListTicketsPage(ctx context.Context, filter TicketFilter) (Ticke
 			Offset:  offset,
 			HasMore: offset+len(found) < total,
 			Counts:  counts,
-			Running:   running,
+			Running: running,
 			Sources: sources,
 			Repos:   repos,
 		}
