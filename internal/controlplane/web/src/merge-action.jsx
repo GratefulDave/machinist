@@ -20,7 +20,7 @@ function mergeNote({ can_merge: canMerge, merge_state: state, approved_by: appro
 // says whether the pull request can merge and why not.
 export function MergeAction({ ticket, canRun, onDone, onSignedOut }) {
   const [sent, setSent] = useState(null);
-  const [confirming, setConfirming] = useState("");
+  const [confirming, setConfirming] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const confirmation = useRef(null);
@@ -34,7 +34,7 @@ export function MergeAction({ ticket, canRun, onDone, onSignedOut }) {
   }, [confirming]);
   // Newer job data replaces what the last request answered, and withdraws a
   // confirmation asked about what it no longer shows.
-  useEffect(() => { setSent(null); setConfirming(""); }, [ticket.can_merge, ticket.merge_state, ticket.head_sha, ticket.approved_by]);
+  useEffect(() => { setSent(null); setConfirming(null); }, [ticket.can_merge, ticket.merge_state, ticket.head_sha, ticket.approved_by]);
   const job = { ...ticket, ...sent };
   if (!job.merge_state) return null;
   const state = job.merge_state;
@@ -46,8 +46,9 @@ export function MergeAction({ ticket, canRun, onDone, onSignedOut }) {
     setBusy(true);
     setError("");
     try {
-      // The head shown when the person asked, so a later push is refused.
-      const answer = await api(`/machinist/jobs/${encodeURIComponent(ticket.id)}/merge`, { method: "POST", body: { head_sha: confirming } });
+      // What the person was shown when they asked, so that a later push or a
+      // hold they did not see is refused.
+      const answer = await api(`/machinist/jobs/${encodeURIComponent(ticket.id)}/merge`, { method: "POST", body: confirming });
       setSent(fields(answer));
       onDone?.();
     } catch (failure) {
@@ -69,20 +70,20 @@ export function MergeAction({ ticket, canRun, onDone, onSignedOut }) {
       onDone?.();
     } finally {
       setBusy(false);
-      setConfirming("");
+      setConfirming(null);
     }
   }
 
   return <div className="merge-action">
     {note && <span className="merge-note" role="status">{note}</span>}
-    {offered && !confirming && <Button ref={trigger} size="sm" onClick={() => { setError(""); setConfirming(job.head_sha); }}><GitMerge className="size-3.5" aria-hidden="true" />{label}</Button>}
+    {offered && !confirming && <Button ref={trigger} size="sm" onClick={() => { setError(""); setConfirming({ head_sha: job.head_sha, merge_state: job.merge_state }); }}><GitMerge className="size-3.5" aria-hidden="true" />{label}</Button>}
     {confirming && <div ref={confirmation} tabIndex={-1} className="merge-confirm" role="group" aria-label={`Merge pull request #${ticket.pr_number}?`}>
       <p>Merge pull request #{ticket.pr_number} <strong>{ticket.title || ticket.id}</strong> into {ticket.base_branch ? <code>{ticket.base_branch}</code> : "the default branch"}?</p>
       <Button size="sm" onClick={merge} disabled={busy} aria-busy={busy || undefined}>
         {busy && <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />}
         {busy ? "Sending" : `Confirm: ${label.toLowerCase()}`}
       </Button>
-      <Button variant="outline" size="sm" onClick={() => { cancelled.current = true; setConfirming(""); }} disabled={busy}>Cancel</Button>
+      <Button variant="outline" size="sm" onClick={() => { cancelled.current = true; setConfirming(null); }} disabled={busy}>Cancel</Button>
     </div>}
     {error && <p className="form-error" role="alert">{error}</p>}
   </div>;

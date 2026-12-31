@@ -75,7 +75,7 @@ test("the Merge button says what it will do, confirms in the page and shows the 
   assert.equal(document.activeElement.textContent, "Merge", "focus returns to the button");
   await click("Merge");
   await click("Confirm: merge");
-  assert.deepEqual(calls[0], { url: "/machinist/jobs/t_1/merge", method: "POST", body: JSON.stringify({ head_sha: "abc" }) });
+  assert.deepEqual(calls[0], { url: "/machinist/jobs/t_1/merge", method: "POST", body: JSON.stringify({ head_sha: "abc", merge_state: "ready" }) });
   assert.equal(text(), "Approved by Sam, waiting for CI");
 
   answer = { ok: false, status: 409, json: async () => ({ error: "The pull request has new commits. Look again." }) };
@@ -88,7 +88,13 @@ test("the Merge button says what it will do, confirms in the page and shows the 
   calls.length = 0;
   await click("Merge");
   await click("Confirm: merge");
-  assert.equal(calls[0].body, JSON.stringify({ head_sha: "def" }), "a refusal reads the job again");
+  assert.equal(calls[0].body, JSON.stringify({ head_sha: "def", merge_state: "ready" }), "a refusal reads the job again");
+
+  calls.length = 0;
+  await show({ merge_state: "held: Security is critical" });
+  await click("Approve and merge");
+  await click("Confirm: approve and merge");
+  assert.equal(calls[0].body, JSON.stringify({ head_sha: "abc", merge_state: "held: Security is critical" }), "the hold the person was shown is sent");
 
   const unanswered = "The connection was lost, so the merge may already have been accepted.";
   const alert = () => document.querySelector('[role="alert"]').textContent;
