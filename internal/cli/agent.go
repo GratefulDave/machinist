@@ -49,6 +49,9 @@ func newAgentCommand(options *commandOptions) *cobra.Command {
 			if _, set := os.LookupEnv(wait); agent.Harness == "claude" && !set {
 				env = append(env, wait+"=0")
 			}
+			if agent.Harness == "claude" {
+				env = append(env, harness.CodeModeEnv)
+			}
 			env = append(env, githubauth.AgentEnvironment(os.Getenv)...)
 			code, err := harness.Run(command.Context(), agent.Format(), argv, strings.NewReader(stdin), options.stdout, options.stderr, usagePath, env...)
 			if err != nil {
