@@ -19,7 +19,7 @@ const maxConfidenceReason = 500
 type Confidence struct {
 	Percent int    `json:"confidence_pct"`
 	Band    string `json:"band"`
-	Hold    bool   `json:"hold"`
+	Hold    *bool  `json:"hold"`
 	Axes    struct {
 		BlastRadius   ConfidenceAxis `json:"blast_radius"`
 		Drift         ConfidenceAxis `json:"drift"`
@@ -56,6 +56,10 @@ func ParseConfidence(body []byte) (*Confidence, error) {
 func (c *Confidence) Validate() error {
 	if c.Percent < 0 || c.Percent > 100 || !slices.Contains([]string{"low", "medium", "high"}, c.Band) {
 		return errors.New("merge confidence has no valid percent and band")
+	}
+	// A missing hold must not read as "not held".
+	if c.Hold == nil {
+		return errors.New("merge confidence does not say whether it holds")
 	}
 	for _, axis := range []*ConfidenceAxis{&c.Axes.BlastRadius, &c.Axes.Drift, &c.Axes.Reversibility, &c.Axes.Security, &c.Axes.Performance} {
 		if axis.Score < 1 || axis.Score > 5 || !slices.Contains([]string{"ok", "caution", "critical"}, axis.Status) {

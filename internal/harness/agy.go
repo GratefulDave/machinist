@@ -91,7 +91,7 @@ func (a Agy) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*
 	}
 	err := eachLine(r, w, cwd, func(line string) ([]string, bool) {
 		var e agyEvent
-		if !strings.HasPrefix(line, "{") || json.Unmarshal([]byte(line), &e) != nil || !agyEvents[e.Event] {
+		if !strings.HasPrefix(line, "{") || !decodeEvent([]byte(line), &e) || !agyEvents[e.Event] {
 			return nil, false
 		}
 		switch e.Event {

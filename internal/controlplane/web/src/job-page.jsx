@@ -708,7 +708,7 @@ function MergeConfidencePanel({ confidence }) {
       <h2 id="job-merge-confidence" className="label">Merge Confidence</h2>
       <span className="merge-confidence-overall">{confidence.confidence_pct}% · {confidenceBands[confidence.band]}</span>
     </div>
-    <p className="prose">{confidence.hold ? `Held for human review: ${why}.` : "Not held."}</p>
+    <p className="prose">{confidence.hold ? `Held for human review: ${why}.` : "The confidence step did not hold it."}</p>
     <ul role="list">{confidenceAxes.map(([key, label, better]) => {
       const axis = confidence.axes[key];
       return <li key={key} data-status={axis.status}>
@@ -854,8 +854,9 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
   const prompt = entries.find(entry => entry.kind === "request")?.body || "";
   const result = [...runs].reverse().find(run => run.report?.summary)?.report.summary || "";
   const failure = state === "failed" ? failureReason(entries) : "";
-  const confidence = [...runs].reverse().find(run => run.confidence)?.confidence;
   const grouped = groupExecutions(runs);
+  // Only the latest attempt's: an earlier one assessed a different change.
+  const confidence = grouped.at(-1)?.runs.findLast(run => run.confidence)?.confidence;
   const executions = grouped
     .map((group, idx) => ({
       ...group,

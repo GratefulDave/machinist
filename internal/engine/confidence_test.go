@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/owainlewis/machinist/internal/protocol"
@@ -14,7 +15,7 @@ func TestCompleteStoresMergeConfidence(t *testing.T) {
 		e := newEngine(t)
 		newTicket(t, e, "api")
 		request := assignRun(t, e)
-		confidence := &protocol.Confidence{Percent: percent, Band: "high"}
+		confidence := &protocol.Confidence{Percent: percent, Band: "high", Hold: new(bool)}
 		ok := protocol.ConfidenceAxis{Score: 5, Status: "ok", Reason: "Fine."}
 		confidence.Axes.BlastRadius, confidence.Axes.Drift, confidence.Axes.Reversibility, confidence.Axes.Security, confidence.Axes.Performance = ok, ok, ok, ok, ok
 		completion := protocol.Completion{State: tickets.RunFailed, Error: "boom", Confidence: confidence}
@@ -28,7 +29,7 @@ func TestCompleteStoresMergeConfidence(t *testing.T) {
 		if stored := run.Confidence != nil; stored != (percent == 90) {
 			t.Fatalf("percent %d: confidence = %+v", percent, run.Confidence)
 		}
-		if run.Confidence != nil && *run.Confidence != *confidence {
+		if run.Confidence != nil && !reflect.DeepEqual(run.Confidence, confidence) {
 			t.Fatalf("confidence = %+v", run.Confidence)
 		}
 	}

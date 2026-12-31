@@ -82,7 +82,7 @@ func Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usage, e
 	next := map[string]int{}
 	err := eachLine(r, w, cwd, func(line string) ([]string, bool) {
 		var parsed event
-		if json.Unmarshal([]byte(line), &parsed) != nil || !claudeEvents[parsed.Type] {
+		if !decodeEvent([]byte(line), &parsed) || !claudeEvents[parsed.Type] {
 			return nil, false
 		}
 		if parsed.Type == "system" && parsed.Subtype == "init" && parsed.Model != "" {
@@ -243,14 +243,18 @@ func action(b block, cwd string) string {
 	return toolUse(b.Name, text("description"))
 }
 
-// toolUse names another tool by the last part of its name, with its
-// description shortened. Its code or command is never shown, since it can hold
-// secrets.
+// describedTools are the tools whose description is safe to show: the agent
+// writes it to say what its code does.
+var describedTools = map[string]bool{"ctx_execute": true, "ctx_execute_file": true, "ctx_batch_execute": true, "REPL": true, "Monitor": true}
+
+// toolUse names another tool by the last part of its name, with its shortened
+// description when it is one of describedTools. Arguments of any other tool,
+// and code or commands, can hold secrets, so they are never shown.
 func toolUse(name, description string) string {
 	if at := strings.LastIndex(name, "__"); at >= 0 {
 		name = name[at+2:]
 	}
-	if line := firstLine(description, 160); line != "" {
+	if line := firstLine(description, 160); line != "" && describedTools[name] {
 		return "Use " + name + ": " + line
 	}
 	return "Use " + name

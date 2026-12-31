@@ -52,10 +52,8 @@ type codexEvent struct {
 		} `json:"changes"`
 		Server string `json:"server"`
 		Tool   string `json:"tool"`
-		// Arguments are an MCP tool call's.
-		Arguments struct {
-			Description string `json:"description"`
-		} `json:"arguments"`
+		// Arguments are an MCP tool call's, in whatever shape it takes.
+		Arguments json.RawMessage `json:"arguments"`
 	} `json:"item"`
 	Usage struct {
 		Input       int64 `json:"input_tokens"`
@@ -86,7 +84,7 @@ func (Codex) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*
 	}
 	err := eachLine(r, w, cwd, func(line string) ([]string, bool) {
 		var e codexEvent
-		if !strings.HasPrefix(line, "{") || json.Unmarshal([]byte(line), &e) != nil || !codexEvents[e.Type] {
+		if !strings.HasPrefix(line, "{") || !decodeEvent([]byte(line), &e) || !codexEvents[e.Type] {
 			return nil, false
 		}
 		findModel()
@@ -142,7 +140,11 @@ func (Codex) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*
 				if e.Item.Status == "failed" {
 					label = "Tool failed: "
 				}
-				what := toolUse(e.Item.Tool, e.Item.Arguments.Description)
+				var arguments struct {
+					Description string `json:"description"`
+				}
+				_ = json.Unmarshal(e.Item.Arguments, &arguments)
+				what := toolUse(e.Item.Tool, arguments.Description)
 				return []string{ActionPrefix + label + e.Item.Server + " " + strings.TrimPrefix(what, "Use ")}, true
 			case "error":
 				return []string{"Error: " + firstLine(e.Item.Text, 200)}, true

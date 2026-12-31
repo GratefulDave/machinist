@@ -103,6 +103,15 @@ func Names() []string {
 	return names
 }
 
+// decodeEvent reads a JSON event. A field of an unexpected type is left empty
+// rather than failing the whole event, which would print it raw, arguments and
+// all.
+func decodeEvent(line []byte, event any) bool {
+	err := json.Unmarshal(line, event)
+	var mismatch *json.UnmarshalTypeError
+	return err == nil || errors.As(err, &mismatch)
+}
+
 // eachLine calls handle for each line of r, and copies a line it does not
 // handle to w. handle returns the lines to write and whether it knew the line.
 // Links to files in cwd, in the lines handle writes, become paths in cwd.

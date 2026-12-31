@@ -35,8 +35,9 @@ func TestWatchAgentsRecordsTheRunningStepsAgents(t *testing.T) {
 	}
 }
 
-// Each step.agents event carries only the agents that are new or changed.
-func TestStepAgentEventsCarryOnlyWhatIsNew(t *testing.T) {
+// A step.agents event carries the whole list, which an older control plane
+// needs, and is recorded only when the list changes.
+func TestStepAgentEventsCarryTheWholeListWhenItChanges(t *testing.T) {
 	control := t.TempDir()
 	path := filepath.Join(t.TempDir(), "events.jsonl")
 	log, err := newEventLog(path)
@@ -57,7 +58,7 @@ func TestStepAgentEventsCarryOnlyWhatIsNew(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(string(body), "first") != 1 || strings.Count(string(body), "second") != 1 {
+	if strings.Count(string(body), protocol.EventStepAgents) != 2 || strings.Count(string(body), "first") != 2 || strings.Count(string(body), "second") != 1 {
 		t.Fatalf("events = %s", body)
 	}
 }

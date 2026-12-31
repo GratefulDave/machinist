@@ -18,7 +18,7 @@ func TestParseConfidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Percent != 62 || got.Band != "low" || !got.Hold || got.Axes.Security.Status != "critical" || got.Axes.BlastRadius.Score != 2 {
+	if got.Percent != 62 || got.Band != "low" || !*got.Hold || got.Axes.Security.Status != "critical" || got.Axes.BlastRadius.Score != 2 {
 		t.Fatalf("confidence = %+v", got)
 	}
 	long := strings.Replace(validConfidence, "Logs a token.", strings.Repeat("é", 1000), 1)
@@ -35,6 +35,8 @@ func TestParseConfidenceRejectsWhatItCannotTrust(t *testing.T) {
 		"band":         strings.Replace(validConfidence, `"band":"low"`, `"band":"sure"`, 1),
 		"score":        strings.Replace(validConfidence, `"score":2`, `"score":0`, 1),
 		"status":       strings.Replace(validConfidence, `"critical"`, `"fine"`, 1),
+		"no hold":      strings.Replace(validConfidence, `"hold":true,`, "", 1),
+		"null hold":    strings.Replace(validConfidence, `"hold":true`, `"hold":null`, 1),
 		"missing axis": strings.Replace(validConfidence, `"drift"`, `"draft"`, 1),
 		"too large":    validConfidence + strings.Repeat(" ", MaxControlFileBytes),
 	} {

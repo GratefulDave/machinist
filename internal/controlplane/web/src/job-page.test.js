@@ -1433,13 +1433,15 @@ test("a job shows its latest Merge Confidence, and why it is held", async contex
   } };
   const page = runs => new JSDOM(renderToStaticMarkup(React.createElement(JobView, { detail: { ticket: { ...ticket, state: "done" }, runs, entries: [] } }))).window.document;
   const run = (id, extra) => ({ id, kind: "agent", status: "succeeded", stages: [], ...extra });
-  const panel = page([run("run_1", { confidence }), run("run_2")]).querySelector(".merge-confidence");
+  const panel = page([run("run_1", { confidence })]).querySelector(".merge-confidence");
+  assert.equal(page([run("run_1", { confidence }), run("run_2")]).querySelector(".merge-confidence"), null, "an earlier attempt's score is not this one's");
+  assert.ok(page([run("run_1", { status: "waiting", confidence }), run("run_2", { resume_from_step: "publish" })]).querySelector(".merge-confidence"), "a run that continues after a gate is the same attempt");
   assert.match(panel.textContent, /Merge Confidence62% · Low/);
   assert.match(panel.textContent, /Held for human review: Security is critical/);
   assert.deepEqual([...panel.querySelectorAll("li strong")].map(name => name.textContent), ["Blast radius", "Drift from spec", "Reversibility", "Security", "Performance"]);
   assert.match(panel.querySelectorAll("li")[0].textContent, /2\/5, lower is better.*OK.*One package\./);
   assert.match(panel.querySelectorAll("li")[3].textContent, /2\/5, higher is better.*Critical.*Logs a <b>token<\/b>\./);
-  assert.match(page([run("run_1", { confidence: { ...confidence, hold: false } })]).querySelector(".merge-confidence").textContent, /Not held/);
+  assert.match(page([run("run_1", { confidence: { ...confidence, hold: false } })]).querySelector(".merge-confidence").textContent, /The confidence step did not hold it\./);
   assert.equal(page([run("run_1")]).querySelector(".merge-confidence"), null);
 });
 
@@ -1481,16 +1483,7 @@ test("a running step shows the agents the runner named, with their command and m
   ], [], "running");
   const [node] = pipeline([{ name: "review", agents: [{ name: "planned", harness: "pi" }] }], running, "running");
   assert.equal(node.agentSource, "recorded");
-  assert.deepEqual(node.agents, [agent]);
-  const second = { name: "revise", harness: "claude" };
-  const [grown] = steps([
-    { type: "step.started", message: "name=review" },
-    { type: "step.agents", message: JSON.stringify([agent]) },
-    { type: "step.agents", message: JSON.stringify([{ ...second, index: 1 }]) },
-    { type: "step.agents", message: JSON.stringify([{ ...second, model: "opus", index: 1 }]) },
-  ], [], "running");
-  assert.deepEqual(grown.agents, [agent, { ...second, model: "opus" }]);
-  assert.equal(runsOn(agent), "omp-astra.sh");
+  assert.deepEqual(node.agents, [agent]);  assert.equal(runsOn(agent), "omp-astra.sh");
   assert.match(agentTitle(agent), /Model reported by omp-astra\.sh/);
   assert.match(agentTitle({ ...agent, model_source: "settings" }), /settings file, not reported/);
 });

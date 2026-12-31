@@ -29,26 +29,35 @@ type piEvent struct {
 	ToolName string         `json:"toolName"`
 	Args     map[string]any `json:"args"`
 	IsError  bool           `json:"isError"`
-	Message  struct {
-		Role     string `json:"role"`
-		Provider string `json:"provider"`
-		Model    string `json:"model"`
-		Content  []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
-		Usage struct {
-			Input      int64 `json:"input"`
-			Output     int64 `json:"output"`
-			CacheRead  int64 `json:"cacheRead"`
-			CacheWrite int64 `json:"cacheWrite"`
-			Cost       struct {
-				Total float64 `json:"total"`
-			} `json:"cost"`
-		} `json:"usage"`
-		StopReason   string `json:"stopReason"`
-		ErrorMessage string `json:"errorMessage"`
-	} `json:"message"`
+	// Message is a model's message, or the text of a notice.
+	Message json.RawMessage `json:"message"`
+	// Errors of extension_error, a failed auto_retry_end and compaction_end.
+	Level        string `json:"level"`
+	Error        any    `json:"error"`
+	Success      *bool  `json:"success"`
+	FinalError   string `json:"finalError"`
+	ErrorMessage string `json:"errorMessage"`
+}
+
+type piMessage struct {
+	Role     string `json:"role"`
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	Content  []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	} `json:"content"`
+	Usage struct {
+		Input      int64 `json:"input"`
+		Output     int64 `json:"output"`
+		CacheRead  int64 `json:"cacheRead"`
+		CacheWrite int64 `json:"cacheWrite"`
+		Cost       struct {
+			Total float64 `json:"total"`
+		} `json:"cost"`
+	} `json:"usage"`
+	StopReason   string `json:"stopReason"`
+	ErrorMessage string `json:"errorMessage"`
 }
 
 var piEvents = map[string]bool{"agent_start": true, "agent_end": true, "turn_start": true, "turn_end": true, "message_start": true, "message_update": true, "message_end": true, "tool_execution_start": true, "tool_execution_update": true, "tool_execution_end": true,
@@ -67,19 +76,41 @@ func (Pi) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usa
 	turns := 0
 	err := eachLine(r, w, cwd, func(line string) ([]string, bool) {
 		var e piEvent
-		if !strings.HasPrefix(line, "{") || json.Unmarshal([]byte(line), &e) != nil || !piEvents[e.Type] {
+		if !strings.HasPrefix(line, "{") || !decodeEvent([]byte(line), &e) || !piEvents[e.Type] {
 			return nil, false
 		}
+		var message piMessage
+		_ = decodeEvent(e.Message, &message)
 		// Assistant messages name the provider and model that answered. omp,
 		// run as a command, writes the same events.
-		if e.Message.Role == "assistant" && e.Message.Model != "" {
-			model := e.Message.Model
-			if e.Message.Provider != "" {
-				model = e.Message.Provider + "/" + model
+		if message.Role == "assistant" && message.Model != "" {
+			model := message.Model
+			if message.Provider != "" {
+				model = message.Provider + "/" + model
 			}
 			report(model, protocol.ModelReported)
 		}
+		failed := func(text string) ([]string, bool) {
+			if text = firstLine(text, 200); text == "" {
+				return nil, true
+			}
+			return []string{"Error: " + text}, true
+		}
 		switch e.Type {
+		case "extension_error":
+			text, _ := e.Error.(string)
+			return failed(text)
+		case "notice":
+			var text string
+			if e.Level == "error" && json.Unmarshal(e.Message, &text) == nil {
+				return failed(text)
+			}
+		case "auto_retry_end":
+			if e.Success != nil && !*e.Success {
+				return failed(e.FinalError)
+			}
+		case "compaction_end", "auto_compaction_end":
+			return failed(e.ErrorMessage)
 		case "agent_start":
 			return []string{"Pi started"}, true
 		case "agent_end":
@@ -93,23 +124,23 @@ func (Pi) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usa
 				return []string{"  failed: " + e.ToolName}, true
 			}
 		case "message_end":
-			if e.Message.Role != "assistant" {
+			if message.Role != "assistant" {
 				return nil, true
 			}
-			u := e.Message.Usage
+			u := message.Usage
 			if usage == nil {
 				usage = &Usage{}
 			}
 			usage.Tokens += u.Input + u.Output + u.CacheRead + u.CacheWrite
 			usage.Cost += u.Cost.Total
 			var lines []string
-			for _, block := range e.Message.Content {
+			for _, block := range message.Content {
 				if text := strings.TrimSpace(block.Text); block.Type == "text" && text != "" {
 					lines = append(lines, text)
 				}
 			}
-			if e.Message.StopReason == "error" && e.Message.ErrorMessage != "" {
-				lines = append(lines, "Stopped: "+firstLine(e.Message.ErrorMessage, 200))
+			if message.StopReason == "error" && message.ErrorMessage != "" {
+				lines = append(lines, "Stopped: "+firstLine(message.ErrorMessage, 200))
 			}
 			return lines, true
 		}

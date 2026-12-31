@@ -79,7 +79,6 @@ var CheckpointControlFiles = []string{
 	"first-review.json",
 	"assumptions.md",
 	"merge-gate.json",
-	ConfidenceFile,
 }
 
 // Checkpoint is the workspace state saved when a step after checkout fails or
@@ -189,14 +188,10 @@ type Agent struct {
 	// Command is the agent file's command, the program run instead of the
 	// harness's own.
 	Command string `json:"command,omitempty"`
-	// Index is the agent's position in its step, set in a step.agents event,
-	// which carries only the agents that are new or changed.
-	Index int `json:"index,omitempty"`
 }
 
 // EventStepAgents is the run event that names the running step's agents. Its
-// message is the JSON of a list of the Agents that are new or changed, each
-// at its Index in the step's list.
+// message is the JSON of a list of Agent.
 const EventStepAgents = "step.agents"
 
 // Where an agent's model came from, when it is not the one asked for.
