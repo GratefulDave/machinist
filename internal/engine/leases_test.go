@@ -57,6 +57,43 @@ func TestHeartbeatKeepsLease(t *testing.T) {
 	}
 }
 
+// A control plane that was down or asleep for longer than a lease gives runners
+// time to renew before it hands their runs to others.
+func TestLeasesOutliveALongOutage(t *testing.T) {
+	e := newEngine(t)
+	now := time.Now()
+	e.now = func() time.Time { return now }
+	e.Store.SetClock(func() time.Time { return now })
+	newTicket(t, e, "api")
+	alive := assignRun(t, e)
+	newTicket(t, e, "api")
+	lost := assignRun(t, e)
+	tick := func() {
+		t.Helper()
+		e.noteTick()
+		if err := e.Tick(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	status := func(runID, want string) {
+		t.Helper()
+		if run, err := e.Store.Run(t.Context(), runID); err != nil || run.Status != want {
+			t.Fatalf("status = %s, err = %v, want %s", run.Status, err, want)
+		}
+	}
+	tick()
+	now = now.Add(3 * time.Hour)
+	tick()
+	status(alive.RunID, tickets.RunRunning)
+	if _, err := e.Heartbeat(t.Context(), alive.RunID); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(leaseGrace)
+	tick()
+	status(alive.RunID, tickets.RunRunning)
+	status(lost.RunID, tickets.RunInterrupted)
+}
+
 func TestLeasesSurviveControlPlaneRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tickets.db")
 	store, err := tickets.Open(path)

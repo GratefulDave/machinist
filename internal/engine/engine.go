@@ -156,6 +156,10 @@ type Engine struct {
 	now         func() time.Time
 	sleep       func(context.Context, time.Duration) bool
 	deliverNext time.Time
+
+	// lastTick and leasesHeldUntil belong to the Run loop. See noteTick.
+	lastTick        time.Time
+	leasesHeldUntil time.Time
 }
 
 func (e *Engine) logf(format string, args ...any) {
@@ -386,6 +390,7 @@ func (e *Engine) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			e.noteTick()
 			if err := e.Tick(ctx); err != nil && ctx.Err() == nil {
 				e.logf("machinist: engine: %v\n", err)
 			}

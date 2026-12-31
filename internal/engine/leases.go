@@ -9,7 +9,31 @@ import (
 // the database, so runs outlive a control plane restart.
 const LeaseDuration = 10 * time.Minute
 
+const (
+	// leaseGap is a time between ticks long enough for leases to have run out
+	// only because nothing here could renew them.
+	leaseGap = LeaseDuration / 2
+	// leaseGrace is how long runners then get to renew. They send a heartbeat
+	// every 30 seconds.
+	leaseGrace = 2 * time.Minute
+)
+
+// noteTick holds off lease expiry when the control plane was down or its
+// machine asleep, so a run that is still going is not given to another runner.
+// It compares wall clock times, because a sleeping machine can stop the
+// monotonic clock.
+func (e *Engine) noteTick() {
+	now := e.now().Round(0)
+	if now.Sub(e.lastTick) > leaseGap {
+		e.leasesHeldUntil = now.Add(leaseGrace)
+	}
+	e.lastTick = now
+}
+
 func (e *Engine) expireLeases(ctx context.Context) error {
+	if e.now().Round(0).Before(e.leasesHeldUntil) {
+		return nil
+	}
 	expired, err := e.Store.ExpireLeases(ctx)
 	if err != nil {
 		return err
