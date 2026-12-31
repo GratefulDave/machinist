@@ -867,7 +867,13 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
   const elapsedMillis = typeof figures?.elapsed === "number" && figures.elapsed > 0 ? figures.elapsed / 1e6 : 0;
   const totalElapsed = elapsedMillis > 0 ? formatDuration(elapsedMillis) : "";
   const totalCostUnknown = runs.some(run => (run.stages || []).some(stage => stage.cost_unknown));
-  const totalSpend = figures ? spend({ tokens: figures.tokens, cost: figures.cost, cost_unknown: totalCostUnknown }) : "";
+  const totalSpend = figures ? spend({
+    tokens: figures.tokens,
+    cost: figures.cost,
+    cost_unknown: totalCostUnknown,
+    estimated_cost: runs.flatMap(run => run.stages || []).reduce((sum, stage) => sum + (stage.estimated_cost || 0), 0),
+    no_list_price: runs.some(run => (run.stages || []).some(stage => stage.no_list_price)),
+  }) : "";
   const waitingWarning = waitingFor.length > 0 && waitingForLabels.length > 0
     ? `No online runner has ${harnessList(waitingFor)} and ${labelList(waitingForLabels)}, which this job requires, so it cannot start. Configure a runner with them and restart the runner.`
     : waitingFor.length > 0

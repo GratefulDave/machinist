@@ -101,6 +101,10 @@ completion), passing the landed merge commit SHA as `MACHINIST_MERGE_SHA`. Load-
 checks target pipelines, required inputs, and cycles across the combined `trigger` + `on_merge`
 graph after `extends` expansion.
 
+An agent that reports tokens and no dollars (Codex, agy) gets an estimate at its model's list
+price (`internal/harness/prices.go`). Estimates are stored and totalled apart from reported cost
+and shown as `est.`; a model with no price shows its tokens.
+
 A step can also leave `confidence.json` in the control directory. The runner sends it with the
 run's completion as Merge Confidence, and the control plane checks it again, since an agent wrote
 it, stores it with the run and shows it on the job page. An invalid or oversized file shows

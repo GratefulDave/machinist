@@ -12,7 +12,7 @@ import {
   formatMedianCost, formatMillis, formatPercent, formatRatio, formatSpend, formatTokens, formatUSD,
   handsFreeDetail, handsFreeMerges, jobsDetail, linePoints, mergeGateRiskParts, mergedWindow, modelLabel, monthLabel, monthSpendOf,
   niceMax, outcomes, plural, ranges, runsActiveDetail, runsOn, sortBySpend, sparkPoints, spendShare, statsPath, stepDays,
-  stepSeries, tabs, touchParts, unreportedNote,
+  stepSeries, tabs, touchParts,
 } from "./dashboard.js";
 
 const refreshMillis = 15_000;
@@ -25,7 +25,10 @@ const prSeries = [
   { key: "merged", label: "Merged", color: "var(--chart-2)" },
 ];
 
-const spendSeries = [{ key: "cost", label: "Reported spend", color: "var(--chart-1)" }];
+const spendSeries = [
+  { key: "cost", label: "Reported spend", color: "var(--chart-1)" },
+  { key: "estimated_cost", label: "Estimated (list price)", color: "var(--chart-2)" },
+];
 
 // Sparkline is a subtle Grafana-style daily trend layer anchored along the
 // bottom edge behind a tile's text. The exact numbers live in the charts and
@@ -62,7 +65,7 @@ function Legend({ series }) {
 }
 
 function describe(day, series, formatValue) {
-  return `${dayLabel(day.day)}: ${series.map(({ key, label }) => `${formatValue(day[key] || 0, day)} ${label.toLowerCase()}`).join(", ")}`;
+  return `${dayLabel(day.day)}: ${series.map(({ key, label }) => `${formatValue(day[key] || 0, day, key)} ${label.toLowerCase()}`).join(", ")}`;
 }
 
 // DayChart is what every daily chart shares: the title, a note, the legend,
@@ -93,7 +96,7 @@ function DayChart({ id, title, note, days, series, top, flush, column, overlay, 
         </div>
         {shown && <div className="chart-tooltip" role="status" style={{ left: `${((active + 0.5) / days.length) * 100}%` }}>
           <strong>{dayLabel(shown.day)}</strong>
-          {series.map(({ key, label, color }) => <span key={key}><span className="swatch" style={{ background: color }} aria-hidden="true" />{label} <b>{formatValue(shown[key] || 0, shown)}</b></span>)}
+          {series.map(({ key, label, color }) => <span key={key}><span className="swatch" style={{ background: color }} aria-hidden="true" />{label} <b>{formatValue(shown[key] || 0, shown, key)}</b></span>)}
           {tooltipExtra?.(shown)}
         </div>}
       </div>
@@ -231,12 +234,14 @@ function ModelName({ entry }) {
   </span>;
 }
 
-function SpendCell({ entry, unit = "run" }) {
-  const unknown = entry?.cost_unknown || 0;
-  const note = unreportedNote(unknown, unit);
-  return <span className="spend-cell" title={unknown > 0 ? "Includes runs from harnesses that do not report USD cost" : undefined}>
+const estimateNote = "Estimates are list prices for agents that report no cost, not what was charged";
+
+// totalSpend is reported plus estimated dollars, for ordering and shares only.
+const totalSpend = entry => (entry?.cost || 0) + (entry?.estimated_cost || 0);
+
+function SpendCell({ entry }) {
+  return <span className="spend-cell" title={entry?.estimated_cost > 0 ? estimateNote : undefined}>
     <span>{formatSpend(entry)}</span>
-    {note && <span className="spend-sub">{note}</span>}
   </span>;
 }
 
@@ -318,7 +323,7 @@ function ModelsTab({ current }) {
   const stepNames = [...new Set((current.model_steps || []).map(row => row.step).filter(Boolean))];
   const activeStep = stepNames.includes(stepFilter) ? stepFilter : "";
   const rows = byStep && activeStep ? allRows.filter(row => row.step === activeStep) : allRows;
-  const hasUnknown = rows.some(row => row.cost_unknown > 0);
+  const hasEstimate = rows.some(row => row.estimated_cost > 0);
 
   return <section className="panel model-table" aria-labelledby="models-heading">
     <div className="chart-head">
@@ -360,7 +365,7 @@ function ModelsTab({ current }) {
             <td><RateBar rate={row.merge_rate} title={row.opened_prs ? `${formatCount(row.merged_prs)} of ${plural(row.opened_prs, "opened PR")} merged` : undefined} /></td>
             <td>{formatMillis(row.duration_millis?.median)}</td>
             <td>{formatMedianCost(row)}</td>
-            <td><SpendCell entry={row} unit="step" /></td>
+            <td><SpendCell entry={row} /></td>
             <td>{formatTokens(row.tokens)}</td>
             <td>
               <span className="spend-cell">
@@ -372,7 +377,7 @@ function ModelsTab({ current }) {
         </tbody>
       </table>
     </div> : <p className="page-note">No model steps ran in the last {current.days} days.</p>}
-    {hasUnknown && <p className="spend-note">Some harnesses do not report USD cost; those steps show token counts and are marked unreported instead of $0.00.</p>}
+    {hasEstimate && <p className="spend-note">{estimateNote}.</p>}
   </section>;
 }
 
@@ -390,7 +395,7 @@ function SpendGroupTable({ id, title, groups = [] }) {
             <td>{formatCount(group.runs)}</td>
             <td>{formatCount(group.merged_prs)}</td>
             <td><SpendCell entry={group} /></td>
-            <td>{formatCostPerPR(perPR, { mergedPRs: group.merged_prs, costUnknown: group.cost_unknown, tokens: group.tokens })}</td>
+            <td>{formatCostPerPR(perPR, { mergedPRs: group.merged_prs, costUnknown: group.cost_unknown, estimated: group.estimated_cost, tokens: group.tokens })}</td>
             <td>{formatTokens(group.tokens)}</td>
           </tr>;
         })}</tbody>
@@ -401,40 +406,31 @@ function SpendGroupTable({ id, title, groups = [] }) {
 
 function SpendingTab({ current }) {
   const mtd = monthSpendOf(current);
-  const hasMtdCost = Boolean(mtd.has_cost || mtd.cost > 0);
   const hasRangeCost = Boolean(current.has_cost || current.cost > 0);
-  const rangeSpend = { cost: current.cost, has_cost: hasRangeCost, cost_unknown: current.cost_unknown || 0, tokens: current.tokens };
-  const tokenOnlyPerPR = !Number.isFinite(current.cost_per_merged_pr) && (current.tokens || 0) > 0 && (current.prs?.merged || 0) > 0;
-  const modelsBySpend = [...(current.models || [])].sort((a, b) => (b.cost || 0) - (a.cost || 0) || (b.tokens || 0) - (a.tokens || 0));
-  const totalModelCost = modelsBySpend.reduce((sum, row) => sum + (row.cost || 0), 0);
-  const mtdDetail = [monthLabel(mtd.month), `${formatTokens(mtd.tokens)} tokens`, hasMtdCost ? unreportedNote(mtd.cost_unknown) : ""].filter(Boolean).join(" · ");
-  const rangeDetail = [plural(current.runs?.total || 0, "run"), `${formatTokens(current.tokens)} tokens`, hasRangeCost ? unreportedNote(current.cost_unknown) : ""].filter(Boolean).join(" · ");
-  const perPRDetail = tokenOnlyPerPR
-    ? "Token-only harnesses — USD not reported"
-    : [
-        current.prs?.merged ? `${plural(current.prs.merged, "merged PR")} in last ${current.days} days` : "No merged PRs in range",
-        hasRangeCost ? unreportedNote(current.cost_unknown) : "",
-      ].filter(Boolean).join(" · ");
-  const tokensDetail = current.cost_unknown > 0
-    ? (hasRangeCost ? `${plural(current.cost_unknown, "run")} with unreported cost` : `${plural(current.runs?.total || current.cost_unknown, "run")} in last ${current.days} days`)
-    : current.runs?.total > 0 ? "All runs reported cost" : "No runs in range";
+  const rangeSpend = { cost: current.cost, has_cost: hasRangeCost, cost_unknown: current.cost_unknown || 0, estimated_cost: current.estimated_cost, tokens: current.tokens };
+  const tokenOnlyPerPR = !Number.isFinite(current.cost_per_merged_pr) && !(current.estimated_cost > 0) && (current.tokens || 0) > 0 && (current.prs?.merged || 0) > 0;
+  const modelsBySpend = [...(current.models || [])].sort((a, b) => totalSpend(b) - totalSpend(a) || (b.tokens || 0) - (a.tokens || 0));
+  const totalModelCost = modelsBySpend.reduce((sum, row) => sum + totalSpend(row), 0);
+  const mtdDetail = [monthLabel(mtd.month), `${formatTokens(mtd.tokens)} tokens`].join(" · ");
+  const rangeDetail = [plural(current.runs?.total || 0, "run"), `${formatTokens(current.tokens)} tokens`].join(" · ");
+  const perPRDetail = current.prs?.merged ? `${plural(current.prs.merged, "merged PR")} in last ${current.days} days` : "No merged PRs in range";
+  const tokensDetail = current.runs?.total > 0 ? `${plural(current.runs.total, "run")} in last ${current.days} days` : "No runs in range";
 
   return <>
     <div className="stat-tiles stat-tiles-4">
       <StatTile label="Total spend this month" value={formatSpend(mtd)} detail={mtdDetail} />
-      <StatTile label={`Spend (${current.days} days)`} value={formatSpend(rangeSpend)} detail={rangeDetail} trend={current.daily.map(day => day.cost || 0)} />
+      <StatTile label={`Spend (${current.days} days)`} value={formatSpend(rangeSpend)} detail={rangeDetail} trend={current.daily.map(totalSpend)} />
       <StatTile label={tokenOnlyPerPR ? "Tokens per merged PR" : "Cost per merged PR"}
-        value={formatCostPerPR(current.cost_per_merged_pr, { mergedPRs: current.prs?.merged || 0, costUnknown: current.cost_unknown || 0, tokens: current.tokens || 0 })}
+        value={formatCostPerPR(current.cost_per_merged_pr, { mergedPRs: current.prs?.merged || 0, costUnknown: current.cost_unknown || 0, estimated: current.estimated_cost || 0, tokens: current.tokens || 0 })}
         detail={perPRDetail} />
       <StatTile label={`Tokens (${current.days} days)`} value={formatTokens(current.tokens)} detail={tokensDetail} />
     </div>
     <ColumnChart id="spend-chart" title="Daily spend" days={current.daily} series={spendSeries}
       formatTick={tick => formatUSD(tick)}
-      formatValue={(_, day) => formatSpend(day)}
-      note={<p className="chart-note">Total <b>{formatSpend(rangeSpend)}</b>{current.cost_unknown > 0 ? ` · ${unreportedNote(current.cost_unknown)}` : ""}</p>}
+      formatValue={(_, day, key) => key === "estimated_cost" ? (day.estimated_cost > 0 ? `est. ${formatUSD(day.estimated_cost)}` : "None yet") : formatSpend({ ...day, estimated_cost: 0 })}
+      note={<p className="chart-note">Total <b>{formatSpend(rangeSpend)}</b>{current.estimated_cost > 0 ? ` · ${estimateNote}` : ""}</p>}
       tooltipExtra={day => <>
         {day.tokens > 0 && <span>Tokens <b>{formatTokens(day.tokens)}</b></span>}
-        {day.cost_unknown > 0 && <span>Unreported <b>{plural(day.cost_unknown, "run")}</b></span>}
       </>} />
     <section className="panel model-table" aria-labelledby="spend-models-table">
       <h2 id="spend-models-table" className="chart-title">Spend by model</h2>
@@ -444,10 +440,10 @@ function SpendingTab({ current }) {
           <tbody>{modelsBySpend.map(row => <tr key={`${row.harness}:${row.model}`}>
             <th scope="row"><ModelName entry={row} /></th>
             <td>{formatCount(row.steps)}</td>
-            <td><SpendCell entry={row} unit="step" /></td>
+            <td><SpendCell entry={row} /></td>
             <td>{formatMedianCost(row)}</td>
             <td>{formatTokens(row.tokens)}</td>
-            <td><RateBar rate={row.has_cost ? spendShare(row.cost, totalModelCost) : NaN} /></td>
+            <td><RateBar rate={totalSpend(row) > 0 ? spendShare(totalSpend(row), totalModelCost) : NaN} /></td>
           </tr>)}</tbody>
         </table>
       </div> : <p className="page-note">No model spend in this range.</p>}

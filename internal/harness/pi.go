@@ -133,6 +133,10 @@ func (Pi) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usa
 			}
 			usage.Tokens += u.Input + u.Output + u.CacheRead + u.CacheWrite
 			usage.Cost += u.Cost.Total
+			usage.Split.Input += u.Input
+			usage.Split.CacheRead += u.CacheRead
+			usage.Split.CacheWrite += u.CacheWrite
+			usage.Split.Output += u.Output
 			var lines []string
 			for _, block := range message.Content {
 				if text := strings.TrimSpace(block.Text); block.Type == "text" && text != "" {
@@ -146,6 +150,10 @@ func (Pi) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usa
 		}
 		return nil, true
 	})
+	// A provider with no prices configured reports tokens and no cost.
+	if usage != nil && usage.Cost == 0 && usage.Tokens > 0 {
+		usage.CostUnknown = true
+	}
 	return usage, err
 }
 

@@ -50,6 +50,8 @@ type StatsDay struct {
 	Merged    int    `json:"merged"`
 	// Cost is reported USD spend for runs that ended this day.
 	Cost float64 `json:"cost"`
+	// EstimatedCost is list price for tokens with no reported cost.
+	EstimatedCost float64 `json:"estimated_cost"`
 	// HasCost is true when at least one run that ended this day reported a cost.
 	HasCost bool `json:"has_cost"`
 	// Tokens is the token total for runs that ended this day.
@@ -126,21 +128,25 @@ type StatsGroup struct {
 	Name      string `json:"name"`
 	JobCounts `json:"jobs"`
 	// RunMillis is the median length of this group's runs that ended.
-	RunMillis   *int64  `json:"run_millis"`
-	Runs        int     `json:"runs"`
-	Tokens      int64   `json:"tokens"`
-	Cost        float64 `json:"cost"`
-	HasCost     bool    `json:"has_cost"`
-	CostUnknown int     `json:"cost_unknown"`
-	MergedPRs   int     `json:"merged_prs"`
+	RunMillis *int64  `json:"run_millis"`
+	Runs      int     `json:"runs"`
+	Tokens    int64   `json:"tokens"`
+	Cost      float64 `json:"cost"`
+	// EstimatedCost is list price for tokens with no reported cost.
+	EstimatedCost float64 `json:"estimated_cost"`
+	HasCost       bool    `json:"has_cost"`
+	CostUnknown   int     `json:"cost_unknown"`
+	MergedPRs     int     `json:"merged_prs"`
 }
 
 // MonthSpend summarises calendar UTC month-to-date spend, tokens and unknown
 // cost runs.
 type MonthSpend struct {
 	// Month is the UTC calendar month, YYYY-MM.
-	Month           string   `json:"month"`
-	Cost            float64  `json:"cost"`
+	Month string  `json:"month"`
+	Cost  float64 `json:"cost"`
+	// EstimatedCost is list price for tokens with no reported cost.
+	EstimatedCost   float64  `json:"estimated_cost"`
 	HasCost         bool     `json:"has_cost"`
 	Tokens          int64    `json:"tokens"`
 	Runs            int      `json:"runs"`
@@ -167,11 +173,16 @@ type ModelStats struct {
 	DurationMillis Spread   `json:"duration_millis"`
 	Tokens         int64    `json:"tokens"`
 	Cost           float64  `json:"cost"`
+	// EstimatedCost is list price for tokens with no reported cost.
+	EstimatedCost  float64  `json:"estimated_cost"`
 	HasCost        bool     `json:"has_cost"`
 	MedianCost     *float64 `json:"median_cost"`
-	CostUnknown    int      `json:"cost_unknown"`
-	TouchesPerPR   *float64 `json:"touches_per_pr"`
-	ReworkRate     *float64 `json:"rework_rate"`
+	MedianEstimate *float64 `json:"median_estimate"`
+	// NoListPrice counts steps whose model has no list price.
+	NoListPrice  int      `json:"no_list_price"`
+	CostUnknown  int      `json:"cost_unknown"`
+	TouchesPerPR *float64 `json:"touches_per_pr"`
+	ReworkRate   *float64 `json:"rework_rate"`
 }
 
 // Stats is what the dashboard shows for the last Days days, optionally filtered
@@ -187,11 +198,13 @@ type Stats struct {
 	Runs         RunCounts `json:"runs"`
 	// SuccessRate is succeeded over succeeded plus failed runs, from 0 to 1.
 	// Cancelled runs do not count. It is nil when no run finished.
-	SuccessRate     *float64     `json:"success_rate"`
-	RunMillis       Spread       `json:"run_millis"`
-	WaitMillis      Spread       `json:"wait_millis"`
-	Tokens          int64        `json:"tokens"`
-	Cost            float64      `json:"cost"`
+	SuccessRate *float64 `json:"success_rate"`
+	RunMillis   Spread   `json:"run_millis"`
+	WaitMillis  Spread   `json:"wait_millis"`
+	Tokens      int64    `json:"tokens"`
+	Cost        float64  `json:"cost"`
+	// EstimatedCost is list price for tokens with no reported cost.
+	EstimatedCost   float64      `json:"estimated_cost"`
 	HasCost         bool         `json:"has_cost"`
 	CostUnknown     int          `json:"cost_unknown"`
 	CostPerMergedPR *float64     `json:"cost_per_merged_pr"`
@@ -308,6 +321,7 @@ func (s *Store) Stats(ctx context.Context, days int, repo string) (Stats, error)
   COALESCE(r.tokens,(SELECT CAST(SUM(s.tokens) AS BIGINT) FROM run_stages s WHERE s.run=r.id),0),
   COALESCE(r.cost,(SELECT SUM(s.cost) FROM run_stages s WHERE s.run=r.id)),
   EXISTS (SELECT 1 FROM run_stages s WHERE s.run=r.id AND s.cost_unknown<>0),
+  COALESCE((SELECT SUM(s.estimated_cost) FROM run_stages s WHERE s.run=r.id),0),
   t.agent,t.repo,t.origin
   FROM runs r JOIN tickets t ON t.id=r.ticket_id WHERE r.ended_at>=?`+runsWhere, runsArgs...)
 	if err != nil {
@@ -322,10 +336,12 @@ func (s *Store) Stats(ctx context.Context, days int, repo string) (Stats, error)
 		var tokens int64
 		var cost sql.NullFloat64
 		var costUnknown bool
-		if err := runs.Scan(&status, &queued, &started, &ended, &tokens, &cost, &costUnknown, &preset, &repoName, &source); err != nil {
+		var estimated float64
+		if err := runs.Scan(&status, &queued, &started, &ended, &tokens, &cost, &costUnknown, &estimated, &preset, &repoName, &source); err != nil {
 			return Stats{}, err
 		}
 		stats.Tokens += tokens
+		stats.EstimatedCost += estimated
 		if cost.Valid {
 			stats.Cost += cost.Float64
 			stats.HasCost = true
@@ -338,6 +354,7 @@ func (s *Store) Stats(ctx context.Context, days int, repo string) (Stats, error)
 		addGroupRun := func(g *StatsGroup) {
 			g.Runs++
 			g.Tokens += tokens
+			g.EstimatedCost += estimated
 			if cost.Valid {
 				g.Cost += cost.Float64
 				g.HasCost = true
@@ -356,6 +373,7 @@ func (s *Store) Stats(ctx context.Context, days int, repo string) (Stats, error)
 			if i, ok := index[endedAt.Format(time.DateOnly)]; ok {
 				day = i
 				stats.Daily[day].Tokens += tokens
+				stats.Daily[day].EstimatedCost += estimated
 				if cost.Valid {
 					stats.Daily[day].Cost += cost.Float64
 					stats.Daily[day].HasCost = true
@@ -457,7 +475,8 @@ func (s *Store) monthSpendStats(ctx context.Context, stats *Stats, now time.Time
 	rows, err := s.q().QueryContext(ctx, `SELECT
   COALESCE(r.tokens,(SELECT CAST(SUM(s.tokens) AS BIGINT) FROM run_stages s WHERE s.run=r.id),0),
   COALESCE(r.cost,(SELECT SUM(s.cost) FROM run_stages s WHERE s.run=r.id)),
-  EXISTS (SELECT 1 FROM run_stages s WHERE s.run=r.id AND s.cost_unknown<>0)
+  EXISTS (SELECT 1 FROM run_stages s WHERE s.run=r.id AND s.cost_unknown<>0),
+  COALESCE((SELECT SUM(s.estimated_cost) FROM run_stages s WHERE s.run=r.id),0)
   FROM runs r JOIN tickets t ON t.id=r.ticket_id WHERE r.ended_at>=?`+runsWhere, runsArgs...)
 	if err != nil {
 		return err
@@ -467,11 +486,13 @@ func (s *Store) monthSpendStats(ctx context.Context, stats *Stats, now time.Time
 		var tokens int64
 		var cost sql.NullFloat64
 		var costUnknown bool
-		if err := rows.Scan(&tokens, &cost, &costUnknown); err != nil {
+		var estimated float64
+		if err := rows.Scan(&tokens, &cost, &costUnknown, &estimated); err != nil {
 			return err
 		}
 		mtd.Runs++
 		mtd.Tokens += tokens
+		mtd.EstimatedCost += estimated
 		if cost.Valid {
 			mtd.Cost += cost.Float64
 			mtd.HasCost = true
@@ -724,6 +745,9 @@ type ticketOutcome struct {
 }
 
 type modelAccum struct {
+	estimated   float64
+	estimates   []float64
+	noListPrice int
 	key         modelKey
 	runs        map[string]struct{}
 	tickets     map[string]struct{}
@@ -745,7 +769,7 @@ type modelAccum struct {
 // totals across models are never double-counted.
 func (s *Store) modelStats(ctx context.Context, stats *Stats, first time.Time, repo string) error {
 	where, args := repoClause("t.repo", repo, []any{stamp(first), protocol.StageSkipped})
-	rows, err := s.q().QueryContext(ctx, `SELECT r.id,t.id,s.name,s.state,s.tokens,s.cost,s.cost_unknown,s.duration_millis,s.agents,
+	rows, err := s.q().QueryContext(ctx, `SELECT r.id,t.id,s.name,s.state,s.tokens,s.cost,s.cost_unknown,s.duration_millis,s.agents,s.estimated_cost,s.no_list_price,
   t.pr_opened_at IS NOT NULL OR t.merged_at IS NOT NULL,
   t.merged_at IS NOT NULL,
   COALESCE(t.human_reviews,0),
@@ -778,12 +802,12 @@ func (s *Store) modelStats(ctx context.Context, stats *Stats, first time.Time, r
 	for rows.Next() {
 		var runID, ticketID, stepName, state, agentsRaw string
 		var tokens sql.NullInt64
-		var cost sql.NullFloat64
-		var costUnknownInt int
+		var cost, estimated sql.NullFloat64
+		var costUnknownInt, noListPrice int
 		var durationMillis int64
 		var opened, merged bool
 		var humanReviews, replyReruns int
-		if err := rows.Scan(&runID, &ticketID, &stepName, &state, &tokens, &cost, &costUnknownInt, &durationMillis, &agentsRaw, &opened, &merged, &humanReviews, &replyReruns); err != nil {
+		if err := rows.Scan(&runID, &ticketID, &stepName, &state, &tokens, &cost, &costUnknownInt, &durationMillis, &agentsRaw, &estimated, &noListPrice, &opened, &merged, &humanReviews, &replyReruns); err != nil {
 			return err
 		}
 		costUnknown := costUnknownInt != 0
@@ -826,7 +850,16 @@ func (s *Store) modelStats(ctx context.Context, stats *Stats, first time.Time, r
 			costShare = cost.Float64 / float64(share)
 		}
 
+		estimateShare := estimated.Float64 / float64(share)
+
 		record := func(acc *modelAccum) {
+			acc.estimated += estimateShare
+			if estimated.Valid {
+				acc.estimates = append(acc.estimates, estimateShare)
+			}
+			if noListPrice != 0 {
+				acc.noListPrice++
+			}
 			acc.runs[runID] = struct{}{}
 			acc.tickets[ticketID] = struct{}{}
 			acc.steps++
@@ -878,6 +911,9 @@ func (s *Store) modelStats(ctx context.Context, stats *Stats, first time.Time, r
 			DurationMillis: spread(acc.durations),
 			Tokens:         acc.tokens,
 			Cost:           acc.cost,
+			EstimatedCost:  acc.estimated,
+			MedianEstimate: medianFloat(acc.estimates),
+			NoListPrice:    acc.noListPrice,
 			HasCost:        acc.hasCost,
 			MedianCost:     medianFloat(acc.costs),
 			CostUnknown:    acc.costUnknown,

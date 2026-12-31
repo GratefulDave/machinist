@@ -40,33 +40,38 @@ export function formatUSD(value) {
   return `$${value.toFixed(2)}`;
 }
 
-// formatSpend displays reported USD spend while never presenting unmetered or
-// unknown-cost runs as $0.00.
-export function formatSpend({ cost = 0, has_cost: hasCost = false, cost_unknown: unknown = 0, tokens = 0 } = {}) {
-  const reported = hasCost || cost > 0;
-  if (reported && cost > 0) return `${formatUSD(cost)}${unknown > 0 ? "+" : ""}`;
-  if (reported && !unknown) return "$0.00";
-  if (unknown > 0 || tokens > 0) return "Not reported";
-  return "None yet";
+// joinSpend shows reported dollars and list-price estimates apart: agents on a
+// subscription are not charged the estimate.
+function joinSpend(reported, estimated) {
+  return [reported, estimated > 0 ? `est. ${formatUSD(estimated)}` : ""].filter(Boolean).join(" + ");
 }
 
-// formatMedianCost displays median per-step cost, or "Not reported" when a
-// harness does not report USD cost.
-export function formatMedianCost({ median_cost: medianCost, has_cost: hasCost = false, cost_unknown: unknown = 0 } = {}) {
-  if (Number.isFinite(medianCost) && (hasCost || medianCost > 0)) {
-    return `${formatUSD(medianCost)}${unknown > 0 ? "+" : ""}`;
-  }
-  if (unknown > 0) return "Not reported";
-  return "None yet";
+function tokensOnly(tokens) {
+  return tokens > 0 ? `${formatTokens(tokens)} tokens` : "None yet";
 }
 
-// formatCostPerPR formats cost per merged PR without claiming $0.00 when runs
-// had unreported cost. When USD cost is unreported and tokens were recorded,
-// it falls back to tokens per merged PR.
-export function formatCostPerPR(value, { mergedPRs = 0, costUnknown = 0, tokens = 0 } = {}) {
-  if (Number.isFinite(value)) return `${formatUSD(value)}${costUnknown > 0 ? "+" : ""}`;
-  if (mergedPRs > 0 && tokens > 0) return `${formatTokens(Math.round(tokens / mergedPRs))} / PR`;
-  if (mergedPRs > 0 && costUnknown > 0) return "Not reported";
+// formatSpend displays reported and estimated USD spend, never presenting
+// unpriced runs as $0.00.
+export function formatSpend({ cost = 0, has_cost: hasCost = false, cost_unknown: unknown = 0, estimated_cost: estimated = 0, tokens = 0 } = {}) {
+  // A plus marks spend that is neither reported nor estimated.
+  const reported = cost > 0 ? `${formatUSD(cost)}${unknown > 0 && !(estimated > 0) ? "+" : ""}` : hasCost && !unknown ? "$0.00" : "";
+  return joinSpend(reported, estimated) || tokensOnly(tokens);
+}
+
+// formatMedianCost displays median per-step cost: reported, else estimated,
+// else the tokens, saying when the model has no list price.
+export function formatMedianCost({ median_cost: medianCost, median_estimate: medianEstimate, has_cost: hasCost = false, tokens = 0, no_list_price: noPrice = 0 } = {}) {
+  if (Number.isFinite(medianCost) && (hasCost || medianCost > 0)) return formatUSD(medianCost);
+  if (medianEstimate > 0) return `est. ${formatUSD(medianEstimate)}`;
+  return noPrice > 0 ? `${tokensOnly(tokens)}, no list price` : tokensOnly(tokens);
+}
+
+// formatCostPerPR formats cost per merged PR, falling back to tokens per merged
+// PR when no dollars are reported or estimated.
+export function formatCostPerPR(value, { mergedPRs = 0, costUnknown = 0, estimated = 0, tokens = 0 } = {}) {
+  const spent = joinSpend(Number.isFinite(value) ? `${formatUSD(value)}${costUnknown > 0 && !(estimated > 0) ? "+" : ""}` : "", mergedPRs > 0 ? estimated / mergedPRs : 0);
+  if (spent) return spent;
+  if (mergedPRs > 0 && tokens > 0) return `${formatTokens(Math.round(tokens / mergedPRs))} tokens / PR`;
   return "None yet";
 }
 
@@ -136,11 +141,6 @@ export function runsActiveDetail(jobs = {}) {
   return (jobs?.waiting || 0) > 0 ? `${base} · ${formatCount(jobs.waiting)} waiting` : base;
 }
 
-export function unreportedNote(count, unit = "run") {
-  if (!(count > 0)) return "";
-  return `${plural(count, unit)} unreported`;
-}
-
 // monthLabel formats a UTC YYYY-MM string as "Nov 2026".
 export function monthLabel(month) {
   if (!month) return "This month";
@@ -148,10 +148,9 @@ export function monthLabel(month) {
   return Number.isNaN(date.getTime()) ? month : date.toLocaleDateString("en", { month: "short", year: "numeric", timeZone: "UTC" });
 }
 
-// modelLabel names a model, or "<Harness> default" when the agent uses the
-// harness's default model.
+// modelLabel names a model, or "default model" when a step recorded none.
 export function modelLabel(entry) {
-  return entry?.model || `${harnessLabel(entry?.harness || "")} default`;
+  return entry?.model || "default model";
 }
 
 // monthSpendOf reads month_spend from /api/v1/stats, falling back to range
@@ -166,6 +165,7 @@ export function monthSpendOf(stats) {
     tokens: stats?.tokens || 0,
     runs: stats?.runs?.total || 0,
     cost_unknown: stats?.cost_unknown || 0,
+    estimated_cost: stats?.estimated_cost || 0,
     merged_prs: stats?.prs?.merged || 0,
     cost_per_merged_pr: stats?.cost_per_merged_pr ?? null,
   };

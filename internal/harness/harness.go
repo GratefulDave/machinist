@@ -43,6 +43,13 @@ type Usage struct {
 	// CostUnknown is true when an agent spent tokens but its harness reports
 	// no cost, so Cost leaves part of the spend out.
 	CostUnknown bool `json:"cost_unknown,omitempty"`
+	// Estimate is the list price of the tokens of agents that report no cost.
+	// It is not part of Cost, which is only what agents reported.
+	Estimate float64 `json:"estimate,omitempty"`
+	// NoListPrice is true when such an agent's model has no list price.
+	NoListPrice bool `json:"no_list_price,omitempty"`
+	// Split is the tokens by kind, when the harness reports them.
+	Split Split `json:"-"`
 	// Agents are the agents the step ran, in order.
 	Agents []protocol.Agent `json:"agents,omitempty"`
 }
@@ -278,6 +285,8 @@ func addUsage(path string, usage Usage) {
 	earlier.Tokens += usage.Tokens
 	earlier.Cost += usage.Cost
 	earlier.CostUnknown = earlier.CostUnknown || usage.CostUnknown
+	earlier.Estimate += usage.Estimate
+	earlier.NoListPrice = earlier.NoListPrice || usage.NoListPrice
 	writeUsage(path, earlier)
 }
 
@@ -373,6 +382,11 @@ func Run(ctx context.Context, format Formatter, command []string, stdin io.Reade
 		waitErr = nil
 	}
 	if usage != nil && usagePath != "" {
+		// The model running is the last one recorded, by now the reported one.
+		if agents := readUsage(usagePath).Agents; usage.CostUnknown && usage.Split != (Split{}) && len(agents) > 0 {
+			cost, priced := estimate(agents[len(agents)-1].Model, usage.Split)
+			usage.Estimate, usage.NoListPrice = cost, !priced
+		}
 		addUsage(usagePath, *usage)
 	}
 	var exit *exec.ExitError

@@ -169,7 +169,12 @@ type StageResult struct {
 	Cost    *float64 `json:"cost,omitempty"`
 	// CostUnknown is true when an agent in the step reports no cost, so Cost,
 	// when set, is only part of what the step spent.
-	CostUnknown    bool   `json:"cost_unknown,omitempty"`
+	CostUnknown bool `json:"cost_unknown,omitempty"`
+	// EstimatedCost is the list price of tokens whose agent reported no cost.
+	// It is never part of Cost.
+	EstimatedCost *float64 `json:"estimated_cost,omitempty"`
+	// NoListPrice is true when such an agent's model has no list price.
+	NoListPrice    bool   `json:"no_list_price,omitempty"`
 	DurationMillis int64  `json:"duration_millis,omitempty"`
 	Error          string `json:"error,omitempty"`
 	// Agents are the factory agents the step ran, in order.

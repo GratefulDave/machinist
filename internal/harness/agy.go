@@ -67,6 +67,8 @@ type agyEvent struct {
 type agyUsage struct {
 	TotalTokens     int64 `json:"total_tokens"`
 	CacheReadTokens int64 `json:"cache_read_tokens"`
+	InputTokens     int64 `json:"input_tokens"`
+	OutputTokens    int64 `json:"output_tokens"`
 }
 
 var agyEvents = map[string]bool{"init": true, "step_update": true, "result": true}
@@ -136,7 +138,11 @@ func (a Agy) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*
 			return nil, true
 		case "result":
 			if e.Result.Usage != nil {
-				usage = &Usage{Tokens: e.Result.Usage.TotalTokens + e.Result.Usage.CacheReadTokens, CostUnknown: true}
+				u := e.Result.Usage
+				// agy's input count leaves out cache reads, and its output count
+				// includes thinking.
+				usage = &Usage{Tokens: u.TotalTokens + u.CacheReadTokens, CostUnknown: true,
+					Split: Split{Input: u.InputTokens, CacheRead: u.CacheReadTokens, Output: u.OutputTokens}}
 			}
 			if e.Result.Status != "SUCCESS" {
 				return []string{"Stopped: " + firstLine(agyError(e), 200)}, true

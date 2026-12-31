@@ -535,6 +535,10 @@ func stepUsage(control string, entry *protocol.StageResult) {
 		return
 	}
 	entry.Tokens, entry.CostUnknown = &usage.Tokens, usage.CostUnknown
+	entry.NoListPrice = usage.NoListPrice
+	if usage.Estimate > 0 {
+		entry.EstimatedCost = &usage.Estimate
+	}
 	// A harness that reports no cost leaves it unknown, not free.
 	if usage.Cost > 0 || !usage.CostUnknown {
 		entry.Cost = &usage.Cost

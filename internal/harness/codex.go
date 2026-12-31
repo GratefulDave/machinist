@@ -98,6 +98,10 @@ func (Codex) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*
 				usage = &Usage{CostUnknown: true}
 			}
 			usage.Tokens += e.Usage.Input + e.Usage.Output
+			// Codex's input count includes the cached tokens.
+			usage.Split.Input += e.Usage.Input - e.Usage.CachedInput
+			usage.Split.CacheRead += e.Usage.CachedInput
+			usage.Split.Output += e.Usage.Output
 			return []string{fmt.Sprintf("Finished turn %d", turns)}, true
 		case "turn.failed":
 			return []string{"Stopped: " + firstLine(e.Error.Message, 200)}, true

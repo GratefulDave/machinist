@@ -1,0 +1,51 @@
+package harness
+
+import (
+	"bytes"
+	"context"
+	"math"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/owainlewis/machinist/internal/protocol"
+)
+
+func TestEstimateUsesEachTokenKind(t *testing.T) {
+	split := Split{Input: 1e6, CacheRead: 1e6, CacheWrite: 1e6, Output: 1e6}
+	for model, want := range map[string]float64{
+		"openai-codex/gpt-6.3-astra": 8 + 0.40 + 10 + 40,
+		"gemini-4-neon-high":         3 + 0.15 + 3.75 + 15,
+		"Gemini 4 Neon (High)":       3 + 0.15 + 3.75 + 15,
+	} {
+		if got, ok := estimate(model, split); !ok || math.Abs(got-want) > 1e-9 {
+			t.Errorf("%s: %v %v, want %v", model, got, ok, want)
+		}
+	}
+	for _, model := range []string{"", "Gemini Neon (High)", "gemini-pro-orchestrator-neon", "gpt-6.3-astra-mini"} {
+		if _, ok := estimate(model, split); ok {
+			t.Errorf("%q has no list price", model)
+		}
+	}
+}
+
+func TestRunEstimatesTheCostAnAgentLeavesOut(t *testing.T) {
+	for model, priced := range map[string]bool{"gpt-6.2-sol": true, "mystery-model": false} {
+		path := filepath.Join(t.TempDir(), UsageFile)
+		RecordAgent(path, protocol.Agent{Name: "work", Harness: "codex", Model: model})
+		var out bytes.Buffer
+		script := `echo '{"type":"turn.completed","usage":{"input_tokens":1000000,"cached_input_tokens":400000,"output_tokens":100000}}'`
+		if _, err := Run(context.Background(), Codex{}.Format, []string{"sh", "-c", script}, strings.NewReader(""), &out, &out, path); err != nil {
+			t.Fatal(err)
+		}
+		usage := readUsage(path)
+		// 600k input at $2, 400k cached at $0.10 and 100k output at $10.
+		want := 0.0
+		if priced {
+			want = 1.2 + 0.04 + 1.0
+		}
+		if math.Abs(usage.Estimate-want) > 1e-9 || usage.NoListPrice == priced || usage.Cost != 0 || !usage.CostUnknown || usage.Tokens != 1100000 {
+			t.Errorf("%s: %+v", model, usage)
+		}
+	}
+}

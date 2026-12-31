@@ -8,7 +8,7 @@ import {
   formatMedianCost, formatMillis, formatPercent, formatRatio, formatSpend, formatTokens, formatUSD,
   handsFreeDetail, handsFreeMerges, hasDashboardActivity, jobsDetail, linePoints, mergeGateRiskParts, mergedWindow, modelLabel, monthLabel, niceMax,
   runsActiveDetail, runsOn, sortBySpend, sparkPoints, spendShare, statsPath, stepDays, stepSeries,
-  touchParts, unreportedNote,
+  touchParts,
 } from "./dashboard.js";
 
 test("chart tops are round numbers above the data", () => {
@@ -38,27 +38,24 @@ test("spend formatting never presents unknown-cost harnesses as $0.00", () => {
   assert.equal(formatUSD(1234.5), "$1,234.50");
   assert.equal(formatUSD(null), "None yet");
 
-  assert.equal(formatSpend({ cost: 12.5, has_cost: true, cost_unknown: 0 }), "$12.50");
+  assert.equal(formatSpend({ cost: 12.5, has_cost: true }), "$12.50");
   assert.equal(formatSpend({ cost: 12.5, has_cost: true, cost_unknown: 2 }), "$12.50+");
-  assert.equal(formatSpend({ cost: 0, has_cost: false, cost_unknown: 3, tokens: 45_000 }), "Not reported");
-  assert.equal(formatSpend({ cost: 0, has_cost: false, cost_unknown: 0, tokens: 12_000 }), "Not reported");
-  assert.equal(formatSpend({ cost: 0, has_cost: false, cost_unknown: 0, tokens: 0 }), "None yet");
+  assert.equal(formatSpend({ cost: 12.5, has_cost: true, cost_unknown: 2, estimated_cost: 1.23 }), "$12.50 + est. $1.23");
+  assert.equal(formatSpend({ cost_unknown: 3, estimated_cost: 1.23, tokens: 45_000 }), "est. $1.23");
+  assert.equal(formatSpend({ cost_unknown: 3, tokens: 45_000 }), "45k tokens");
+  assert.equal(formatSpend({}), "None yet");
 
-  assert.equal(formatMedianCost({ median_cost: 0.25, has_cost: true, cost_unknown: 0 }), "$0.25");
-  assert.equal(formatMedianCost({ median_cost: 0.25, has_cost: true, cost_unknown: 1 }), "$0.25+");
-  assert.equal(formatMedianCost({ median_cost: null, has_cost: false, cost_unknown: 2 }), "Not reported");
-  assert.equal(formatMedianCost({ median_cost: null, has_cost: false, cost_unknown: 0 }), "None yet");
+  assert.equal(formatMedianCost({ median_cost: 0.25, has_cost: true }), "$0.25");
+  assert.equal(formatMedianCost({ median_estimate: 0.5, cost_unknown: 2, tokens: 9_000 }), "est. $0.50");
+  assert.equal(formatMedianCost({ cost_unknown: 2, tokens: 9_000 }), "9.0k tokens");
+  assert.equal(formatMedianCost({ cost_unknown: 2, tokens: 9_000, no_list_price: 2 }), "9.0k tokens, no list price");
+  assert.equal(formatMedianCost({}), "None yet");
 
-  assert.equal(formatCostPerPR(1.5, { mergedPRs: 2, costUnknown: 0 }), "$1.50");
-  assert.equal(formatCostPerPR(1.5, { mergedPRs: 2, costUnknown: 1 }), "$1.50+");
-  assert.equal(formatCostPerPR(null, { mergedPRs: 2, costUnknown: 2 }), "Not reported");
-  assert.equal(formatCostPerPR(null, { mergedPRs: 3, costUnknown: 3, tokens: 15_300_000 }), "5.1M / PR");
-  assert.equal(formatCostPerPR(null, { mergedPRs: 3, costUnknown: 3, tokens: 1_000 }), "333 / PR");
-  assert.equal(formatCostPerPR(null, { mergedPRs: 0, costUnknown: 2, tokens: 50_000 }), "None yet");
-
-  assert.equal(unreportedNote(0), "");
-  assert.equal(unreportedNote(1), "1 run unreported");
-  assert.equal(unreportedNote(3, "step"), "3 steps unreported");
+  assert.equal(formatCostPerPR(1.5, { mergedPRs: 2 }), "$1.50");
+  assert.equal(formatCostPerPR(1.5, { mergedPRs: 2, estimated: 1 }), "$1.50 + est. $0.50");
+  assert.equal(formatCostPerPR(null, { mergedPRs: 2, estimated: 1 }), "est. $0.50");
+  assert.equal(formatCostPerPR(null, { mergedPRs: 3, tokens: 15_300_000 }), "5.1M tokens / PR");
+  assert.equal(formatCostPerPR(null, { mergedPRs: 0, tokens: 50_000 }), "None yet");
 });
 
 test("overview factory output helpers compute today/7d merges, hands-free detail, and empty states", () => {
@@ -97,7 +94,7 @@ test("model, month, repo and spend helpers handle defaults cleanly", () => {
   assert.equal(monthLabel("2026-11"), "Nov 2026");
   assert.equal(monthLabel(""), "This month");
   assert.equal(modelLabel({ harness: "claude", model: "claude-opus-5-5" }), "claude-opus-5-5");
-  assert.equal(modelLabel({ harness: "agy", model: "" }), "Antigravity default");
+  assert.equal(modelLabel({ harness: "agy", model: "" }), "default model");
   assert.equal(spendShare(2, 8), 0.25);
   assert.ok(Number.isNaN(spendShare(0, 0)));
   assert.deepEqual(
@@ -364,7 +361,7 @@ test("Dashboard tabs show Overview, Models (with By step & cost_unknown), Spendi
   const modelRows = [...document.querySelectorAll("#panel-models tbody tr")];
   assert.equal(modelRows.length, 2);
   assert.match(modelRows[0].textContent, /claude-opus-5-5.*Claude Code.*5 \/ 6.*83%.*75%.*1m 30s.*\$0\.95.*\$6\.00.*120k.*1\.5.*25% rework/);
-  assert.match(modelRows[1].textContent, /gemini-4-neon-high.*Antigravity.*3 \/ 4.*100%.*100%.*45s.*Not reported.*Not reported.*4 steps unreported.*240k.*0\.5/);
+  assert.match(modelRows[1].textContent, /gemini-4-neon-high.*Antigravity.*3 \/ 4.*100%.*100%.*45s.*240k tokens.*240k tokens.*240k.*0\.5/);
   assert.doesNotMatch(modelRows[1].textContent, /\$0\.00/, "unmetered harness must never display $0.00");
 
   // Toggle "By step" and filter to "review".
@@ -391,7 +388,7 @@ test("Dashboard tabs show Overview, Models (with By step & cost_unknown), Spendi
   // Hovering the last column of Daily spend shows reported spend + unreported runs.
   const spendCols = document.querySelectorAll('[aria-labelledby="spend-chart"] .chart-column');
   await act(async () => spendCols[spendCols.length - 1].dispatchEvent(new window.MouseEvent("mouseover", { bubbles: true })));
-  await eventually(() => assert.match(document.querySelector('[aria-labelledby="spend-chart"] .chart-tooltip')?.textContent || "", /\$3\.50\+.*Tokens 20k.*Unreported 1 run/));
+  await eventually(() => assert.match(document.querySelector('[aria-labelledby="spend-chart"] .chart-tooltip')?.textContent || "", /\$3\.50\+.*Tokens 20k/));
 
   // 4. Repository filter sends ?repo= and purely unmetered repo shows token/PR fallback and never displays $0.00.
   const repoSelect = document.querySelector('select[aria-label="Repository"]');
@@ -401,11 +398,11 @@ test("Dashboard tabs show Overview, Models (with By step & cost_unknown), Spendi
     repoSelect.dispatchEvent(new window.Event("change", { bubbles: true }));
   });
   await eventually(() => assert.ok(asked.includes("/api/v1/stats?days=14&repo=owner%2Funmetered")));
-  await eventually(() => assert.match(document.querySelector("#panel-spending .stat-tiles").textContent, /Tokens per merged PR.*80k \/ PR.*Token-only harnesses — USD not reported/));
+  await eventually(() => assert.match(document.querySelector("#panel-spending .stat-tiles").textContent, /Tokens per merged PR.*80k tokens \/ PR/));
   const unmeteredSpendTiles = document.querySelector("#panel-spending .stat-tiles").textContent;
-  assert.match(unmeteredSpendTiles, /Not reported/);
+  assert.match(unmeteredSpendTiles, /tokens/);
+  assert.doesNotMatch(unmeteredSpendTiles, /not reported|unreported/i);
   assert.doesNotMatch(unmeteredSpendTiles, /\$0\.00/);
-  assert.doesNotMatch(unmeteredSpendTiles, /runs unreported/, "token-only summary avoids repeating unreported run notes across tiles");
   assert.deepEqual([...document.querySelector('select[aria-label="Repository"]').options].map(o => o.value), ["", "owner/app", "owner/unmetered"]);
 
   // Switching back to Overview for a repo with zero merge-gate evaluations hides the Merge gate section.

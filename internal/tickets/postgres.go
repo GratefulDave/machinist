@@ -434,6 +434,13 @@ var postgresMigrations = []postgresMigration{
 			`ALTER TABLE runs ADD COLUMN IF NOT EXISTS confidence TEXT NOT NULL DEFAULT ''`,
 		},
 	},
+	{
+		version: 16,
+		statements: []string{
+			`ALTER TABLE run_stages ADD COLUMN IF NOT EXISTS estimated_cost DOUBLE PRECISION`,
+			`ALTER TABLE run_stages ADD COLUMN IF NOT EXISTS no_list_price INTEGER NOT NULL DEFAULT 0`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {
