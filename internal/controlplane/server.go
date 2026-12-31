@@ -532,6 +532,11 @@ func (p pullRequest) ChangelogConflict(ctx context.Context, pr ship.PullRequest)
 	return found, githubAnswer(err)
 }
 
+func (p pullRequest) DefaultBranch(ctx context.Context) (string, error) {
+	found, err := p.client.DefaultBranch(ctx, p.repository)
+	return found, githubAnswer(err)
+}
+
 func (p pullRequest) HadRuns(ctx context.Context, head string) (bool, error) {
 	found, err := p.client.HadRuns(ctx, p.repository, head)
 	return found, githubAnswer(err)

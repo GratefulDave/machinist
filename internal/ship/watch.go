@@ -70,6 +70,8 @@ type GitHub interface {
 	// Checks lists the checks on head, with a workflow run that is not over
 	// or did not succeed as one more check.
 	Checks(ctx context.Context, head string) ([]Check, error)
+	// DefaultBranch names the repository's default branch.
+	DefaultBranch(ctx context.Context) (string, error)
 	// ChangelogConflict says whether pr's conflict can be in CHANGELOG.md,
 	// because both sides changed it.
 	ChangelogConflict(ctx context.Context, pr PullRequest) (bool, error)
@@ -272,9 +274,7 @@ func lookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 	if pr.State != "OPEN" {
 		return Look{Outcome: Settled}, nil
 	}
-	if watch.Base == "" || watch.Head == "" {
-		// An older runner reports no base branch, and as the head whatever the
-		// pull request had then.
+	if watch.Head == "" {
 		reason := "the commit the review saw is not recorded"
 		look := leaveOpen(pr, reason)
 		if watch.Hold != "" {
@@ -282,6 +282,17 @@ func lookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 		}
 		look.Message = fmt.Sprintf("Left open: %s. Merge it with the button on the job page. %s", reason, pr.URL)
 		return look, nil
+	}
+	if watch.Base == "" {
+		// A runner or watch from before Base was recorded. The branch it should
+		// target is known without trusting what it targets now. Head is then the
+		// pull request's head when the merge step ran, so a commit pushed between
+		// the review and that step is not noticed, as in those releases.
+		if watch.Base = watch.BaseBranch; watch.Base == "" {
+			if watch.Base, err = github.DefaultBranch(ctx); err != nil {
+				return Look{}, err
+			}
+		}
 	}
 	if pr.BaseRefName != watch.Base {
 		return leaveOpen(pr, baseChangedMessage(pr, watch)), nil

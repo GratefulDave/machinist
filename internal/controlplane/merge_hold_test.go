@@ -2,6 +2,7 @@ package controlplane
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -512,33 +513,45 @@ func TestTheMergeButtonDoesNotLiftAHoldThePersonDidNotSee(t *testing.T) {
 	})
 }
 
-// The release before this one recorded no base branch for its watches.
-func TestAPullRequestWatchedBeforeTheUpdateNeedsTheButton(t *testing.T) {
+// The release before this one recorded no base branch, neither in its runners
+// nor in its database.
+func TestJobsFromBeforeTheUpdateGoOn(t *testing.T) {
+	t.Run("old runner", func(t *testing.T) {
+		j := newPRJob(t)
+		request := clean
+		request.Base = ""
+		j.work(request)
+		j.check()
+		j.wantMerged(true)
+	})
 	for name, tc := range map[string]struct {
-		request       protocol.Ship
-		message, view string
+		watch  string
+		merges bool
 	}{
-		"held":     {held, confidence, "held: " + confidence},
-		"not held": {clean, "the commit the review saw is not recorded", "held: the commit the review saw is not recorded"},
+		"stored watch":          {`{"since":"2026-12-31T00:00:00Z","head":"` + reviewedSHA + `"}`, true},
+		"stored watch, held":    {`{"hold":"Merge Confidence 2/5","since":"2026-12-31T00:00:00Z","head":"` + reviewedSHA + `"}`, false},
+		"stored watch, no head": {`{"since":"2026-12-31T00:00:00Z"}`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			j := newPRJob(t)
-			tc.request.Base = ""
-			j.work(tc.request)
-			j.forget()
+			j.work(clean)
+			db, err := sql.Open("sqlite", j.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if _, err := db.ExecContext(t.Context(), "UPDATE tickets SET shipping=?, merge_hold='' WHERE id=?", tc.watch, j.id); err != nil {
+				t.Fatal(err)
+			}
 			j.github.SetPRText(7, eligible)
 			j.github.SetBranchPRs(j.ticket().Branch(), []map[string]any{{"number": 7, "state": "OPEN", "headRefOid": reviewedSHA}})
 			j.restart()
 			j.check()
-			j.wantMerged(false)
-			j.wantView(true, tc.view, "")
-			entries, err := j.store.Entries(t.Context(), j.id)
-			if err != nil {
-				t.Fatal(err)
+			j.wantMerged(tc.merges)
+			if tc.merges {
+				return
 			}
-			if last := entries[len(entries)-1].Body; !strings.Contains(last, tc.message) || !strings.Contains(last, "Merge it with the button") {
-				t.Fatalf("message = %q", last)
-			}
+			j.wantView(true, "held: ", "")
 			// The page offers the button only with a head to send back.
 			if head := j.getJob(t, j.id).HeadSHA; head != reviewedSHA {
 				t.Fatalf("head_sha = %q", head)

@@ -318,17 +318,53 @@ func TestDeferredChecksAreNotPassedCI(t *testing.T) {
 }
 
 func TestAPullRequestWithoutARecordedReviewStaysOpen(t *testing.T) {
-	for name, request := range map[string]protocol.Ship{
-		"older runner": {WithoutReview: true, Head: reviewedSHA},
-		"no head":      {WithoutReview: true, Base: "main"},
+	w := watchPull(t)
+	w.watch = ship.NewWatch(true, protocol.Ship{WithoutReview: true, Base: "main"}, w.now.Add(-2*ship.StartGrace))
+	w.github.SetView(7, view(reviewedSHA))
+	w.want(ship.LeftOpen, "the commit the review saw is not recorded")
+}
+
+// Runners and watches of the release before this one name no base branch.
+func TestAMissingBaseIsTheBranchTheJobTargets(t *testing.T) {
+	for name, tc := range map[string]struct{ jobBase, repository, target, want string }{
+		"default branch":               {"", "main", "main", ""},
+		"another default branch":       {"", "trunk", "trunk", ""},
+		"not the default branch":       {"", "main", "other", `from "main" to "other"`},
+		"the job's branch":             {"release/1.2", "main", "release/1.2", ""},
+		"the default instead of job's": {"release/1.2", "main", "main", `from "release/1.2" to "main"`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := watchPull(t)
-			w.watch = ship.NewWatch(true, request, w.now.Add(-2*ship.StartGrace))
-			w.github.SetView(7, view(reviewedSHA))
-			w.want(ship.LeftOpen, "the commit the review saw is not recorded")
+			w.watch.Base, w.watch.BaseBranch = "", tc.jobBase
+			w.github.SetRepository(map[string]any{"default_branch": tc.repository})
+			w.github.SetView(7, view(reviewedSHA, "baseRefName", tc.target))
+			if tc.want != "" {
+				w.want(ship.LeftOpen, tc.want)
+				return
+			}
+			w.want(ship.Merged, "")
 		})
 	}
+	t.Run("stored once", func(t *testing.T) {
+		w := watchPull(t)
+		w.watch.Base = ""
+		w.github.SetView(7, view(reviewedSHA))
+		w.github.SetChecks([]map[string]string{{"name": "test", "bucket": "pending"}})
+		w.want(ship.Waiting, "")
+		w.github.SetChecks([]map[string]string{{"name": "test", "bucket": "pass"}})
+		w.github.SetRepository(map[string]any{"default_branch": "other"})
+		w.github.SetView(7, view(reviewedSHA, "baseRefName", "other"))
+		w.want(ship.LeftOpen, `from "main" to "other"`)
+	})
+	t.Run("default branch unreadable", func(t *testing.T) {
+		w := watchPull(t)
+		w.watch.Base = ""
+		w.github.SetView(7, view(reviewedSHA))
+		w.github.SetRepository(map[string]any{})
+		if look, err := ship.LookOnce(t.Context(), w.pull, w.watch, w.now); err == nil || look.Outcome != "" || len(w.github.Merged()) != 0 {
+			t.Fatalf("look = %+v, %v", look, err)
+		}
+	})
 }
 
 // The queue resolves a conflict in CHANGELOG.md itself, so an agent gets the

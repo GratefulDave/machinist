@@ -628,6 +628,27 @@ func (c *Client) runs(ctx context.Context, repository, head string) ([]workflowR
 	return found.Runs, decode("read checks", output, &found)
 }
 
+// DefaultBranch names the repository's default branch.
+func (c *Client) DefaultBranch(ctx context.Context, repository string) (string, error) {
+	if err := validRepository(repository); err != nil {
+		return "", err
+	}
+	output, err := c.run(ctx, repository, "read repository", nil, "api", "--method", "GET", "repos/"+repository)
+	if err != nil {
+		return "", err
+	}
+	var found struct {
+		DefaultBranch string `json:"default_branch"`
+	}
+	if err := decode("read repository", output, &found); err != nil {
+		return "", err
+	}
+	if found.DefaultBranch == "" {
+		return "", &Error{Kind: ErrorMalformed, Operation: "read repository", Detail: "GitHub did not name the default branch"}
+	}
+	return found.DefaultBranch, nil
+}
+
 // HadRuns says whether any workflow ever ran on head.
 func (c *Client) HadRuns(ctx context.Context, repository, head string) (bool, error) {
 	found, err := c.runs(ctx, repository, head)

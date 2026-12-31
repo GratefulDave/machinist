@@ -56,6 +56,13 @@ func (g *guardedPull) ChangelogConflict(ctx context.Context, pr ship.PullRequest
 	return g.inner.ChangelogConflict(ctx, pr)
 }
 
+func (g *guardedPull) DefaultBranch(ctx context.Context) (string, error) {
+	if g.stopped {
+		return "", errShippingStopped
+	}
+	return g.inner.DefaultBranch(ctx)
+}
+
 func (g *guardedPull) HadRuns(ctx context.Context, head string) (bool, error) {
 	if g.stopped {
 		return false, errShippingStopped
