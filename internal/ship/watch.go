@@ -18,6 +18,10 @@ import (
 // GitHub has to finish computing mergeability when mergeStateStatus is UNKNOWN.
 const StartGrace = 150 * time.Second
 
+// ChangelogGrace is how long a conflict in CHANGELOG.md is left to the merge
+// queue, which resolves it without an agent.
+const ChangelogGrace = 15 * time.Minute
+
 // maxBranchUpdates is how many times the branch is brought up to date before
 // the pull request is left for a person.
 const maxBranchUpdates = 3
@@ -65,6 +69,9 @@ type GitHub interface {
 	// Checks lists the checks on head, with a workflow run that is not over
 	// or did not succeed as one more check.
 	Checks(ctx context.Context, head string) ([]Check, error)
+	// ChangelogConflict says whether pr's conflict can be in CHANGELOG.md,
+	// because both sides changed it.
+	ChangelogConflict(ctx context.Context, pr PullRequest) (bool, error)
 	// HadRuns says whether any workflow ever ran on head.
 	HadRuns(ctx context.Context, head string) (bool, error)
 	// NotBaseUpdate says why pr's head is more than the reviewed commit with
@@ -126,6 +133,9 @@ type Watch struct {
 	// Mergeable is set once GitHub reported the pull request free of conflicts,
 	// so a later conflict comes from a change on the base branch.
 	Mergeable bool `json:"mergeable,omitempty"`
+	// ConflictSince is when the wait began for the merge queue to resolve a
+	// conflict in CHANGELOG.md.
+	ConflictSince time.Time `json:"conflict_since,omitzero"`
 	// Base is the branch the pull request targeted when it was handed over.
 	Base string `json:"base,omitempty"`
 	// Checked is set once any check was seen, so the pull request cannot merge
@@ -251,11 +261,11 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 		watch = moved.Watch
 	}
 	if pr.MergeStateStatus == "DIRTY" {
-		return mergeConflict(pr, watch, baseConflictMessage(watch.BaseBranch)), nil
+		return mergeConflict(ctx, github, pr, watch, baseConflictMessage(watch.BaseBranch), now)
 	}
 	if pr.MergeStateStatus != "UNKNOWN" && pr.MergeStateStatus != "BEHIND" {
 		// GitHub can report a branch as behind before it sees a conflict.
-		watch.Mergeable = true
+		watch.Mergeable, watch.ConflictSince = true, time.Time{}
 	}
 	// Checks for a recent push, label or ready mark may not have registered.
 	settling := now.Sub(pr.UpdatedAt) < StartGrace
@@ -380,7 +390,7 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 			return headMoved(ctx, github, pr, watch, now)
 		}
 		if pr.MergeStateStatus == "DIRTY" {
-			return mergeConflict(pr, watch, baseConflictMessage(watch.BaseBranch)), nil
+			return mergeConflict(ctx, github, pr, watch, baseConflictMessage(watch.BaseBranch), now)
 		}
 		if pr.MergeStateStatus == "UNKNOWN" {
 			return waitForMergeState(pr, watch, now), nil
@@ -411,9 +421,11 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 			if latest.HeadRefOid != watch.Head {
 				return headMoved(ctx, github, latest, watch, now)
 			}
-			result := mergeConflict(latest, watch, updateDetail)
-			result.Steward.Detail = err.Error()
-			return result, nil
+			result, waitErr := mergeConflict(ctx, github, latest, watch, updateDetail, now)
+			if result.Steward != nil {
+				result.Steward.Detail = err.Error()
+			}
+			return result, waitErr
 		}
 		return leaveOpen(pr, updateDetail), nil
 	}
@@ -440,7 +452,7 @@ func headMoved(ctx context.Context, github GitHub, pr PullRequest, watch Watch, 
 	if reason != "" {
 		return leaveOpen(pr, reason), nil
 	}
-	watch.Head, watch.Since, watch.UnknownSince = pr.HeadRefOid, now, time.Time{}
+	watch.Head, watch.Since, watch.UnknownSince, watch.ConflictSince = pr.HeadRefOid, now, time.Time{}, time.Time{}
 	return Look{Outcome: Waiting, Watch: watch, Log: "followed a base branch update"}, nil
 }
 
@@ -497,7 +509,21 @@ func leaveOpen(pr PullRequest, reason string) Look {
 	return Look{Outcome: LeftOpen, Message: fmt.Sprintf("Left open: %s. %s", reason, pr.URL), Log: "left open: " + reason}
 }
 
-func mergeConflict(pr PullRequest, watch Watch, detail string) Look {
+// mergeConflict hands a conflict to PR Steward, once the merge queue had time to
+// resolve one in CHANGELOG.md.
+func mergeConflict(ctx context.Context, github GitHub, pr PullRequest, watch Watch, detail string, now time.Time) (Look, error) {
+	if watch.ConflictSince.IsZero() {
+		changelog, err := github.ChangelogConflict(ctx, pr)
+		if err != nil && isTransient(ctx, err) {
+			return waiting(watch), err
+		}
+		if changelog {
+			watch.ConflictSince = now
+		}
+	}
+	if !watch.ConflictSince.IsZero() && now.Sub(watch.ConflictSince) < ChangelogGrace {
+		return waiting(watch), nil
+	}
 	result := leaveOpen(pr, detail)
 	result.Watch = watch
 	result.Steward = &Steward{
@@ -506,7 +532,7 @@ func mergeConflict(pr PullRequest, watch Watch, detail string) Look {
 		PRURL:       pr.URL,
 		NewConflict: watch.Mergeable,
 	}
-	return result
+	return result, nil
 }
 
 func isConflictError(err error) bool {

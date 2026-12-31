@@ -523,6 +523,11 @@ func (p pullRequest) Checks(ctx context.Context, head string) ([]ship.Check, err
 	return checks, err
 }
 
+func (p pullRequest) ChangelogConflict(ctx context.Context, pr ship.PullRequest) (bool, error) {
+	found, err := p.client.ChangelogConflict(ctx, p.repository, pr.BaseRefName, pr.HeadRefOid)
+	return found, githubAnswer(err)
+}
+
 func (p pullRequest) HadRuns(ctx context.Context, head string) (bool, error) {
 	found, err := p.client.HadRuns(ctx, p.repository, head)
 	return found, githubAnswer(err)

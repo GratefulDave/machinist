@@ -712,25 +712,53 @@ type comparedFile struct {
 
 // change is the file's patch without its line numbers, which move when the base
 // does. The context shows where each line goes. Every pull request adds to the
-// same place in a changelog, so there only the lines themselves count. A file
-// GitHub shows no patch for is known by its content.
+// same place in a changelog, so there only the entries count: resolving a
+// conflict can put them under a heading both sides added. A file GitHub shows no
+// patch for is known by its content.
 func (f comparedFile) change() []string {
 	change := []string{f.Status, f.PreviousFilename}
 	if f.Patch == "" {
 		return append(change, f.SHA)
 	}
-	changelog := path.Base(f.Filename) == "CHANGELOG.md"
 	for line := range strings.SplitSeq(f.Patch, "\n") {
 		if hunk, ok := strings.CutPrefix(line, "@@ "); ok {
 			_, section, _ := strings.Cut(hunk, "@@")
 			line = "@@" + section
 		}
-		if changelog && !strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "-") {
-			continue
+		if isChangelog(f.Filename) {
+			if !strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "-") {
+				continue
+			}
+			if entry := strings.TrimSpace(line[1:]); entry == "" || strings.HasPrefix(entry, "#") {
+				continue
+			}
 		}
 		change = append(change, line)
 	}
 	return change
+}
+
+func isChangelog(name string) bool { return path.Base(name) == "CHANGELOG.md" }
+
+// ChangelogConflict says whether head and base both changed the same
+// CHANGELOG.md since they parted. GitHub does not say which files conflict, but
+// only a file both sides changed can.
+func (c *Client) ChangelogConflict(ctx context.Context, repository, base, head string) (bool, error) {
+	base = url.PathEscape(base)
+	ours, err := c.compare(ctx, repository, base, head)
+	if err != nil {
+		return false, err
+	}
+	theirs, err := c.compare(ctx, repository, head, base)
+	if err != nil {
+		return false, err
+	}
+	for _, file := range ours.Files {
+		if isChangelog(file.Filename) && slices.ContainsFunc(theirs.Files, func(other comparedFile) bool { return other.Filename == file.Filename }) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (c *Client) compare(ctx context.Context, repository, base, head string) (comparison, error) {

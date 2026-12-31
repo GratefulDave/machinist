@@ -40,6 +40,13 @@ func (g *guardedPull) Checks(ctx context.Context, head string) ([]ship.Check, er
 	return g.inner.Checks(ctx, head)
 }
 
+func (g *guardedPull) ChangelogConflict(ctx context.Context, pr ship.PullRequest) (bool, error) {
+	if g.stopped {
+		return false, errShippingStopped
+	}
+	return g.inner.ChangelogConflict(ctx, pr)
+}
+
 func (g *guardedPull) HadRuns(ctx context.Context, head string) (bool, error) {
 	if g.stopped {
 		return false, errShippingStopped

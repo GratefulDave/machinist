@@ -871,6 +871,9 @@ func (f *fakeShipGH) Merge(context.Context, ship.PullRequest) (string, error) {
 	return f.mergeSHA, nil
 }
 
+func (f *fakeShipGH) ChangelogConflict(context.Context, ship.PullRequest) (bool, error) {
+	return false, nil
+}
 func (f *fakeShipGH) HadRuns(context.Context, string) (bool, error) { return false, nil }
 func (f *fakeShipGH) NotBaseUpdate(context.Context, ship.PullRequest, string) (string, error) {
 	return "", nil

@@ -48,6 +48,9 @@ func (f *fakePull) Merge(_ context.Context, pr ship.PullRequest) (string, error)
 	}
 	return f.mergeSHA, nil
 }
+func (f *fakePull) ChangelogConflict(context.Context, ship.PullRequest) (bool, error) {
+	return false, nil
+}
 func (f *fakePull) HadRuns(context.Context, string) (bool, error) { return false, nil }
 func (f *fakePull) NotBaseUpdate(context.Context, ship.PullRequest, string) (string, error) {
 	if f.baseUpdate {

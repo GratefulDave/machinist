@@ -71,6 +71,9 @@ func (f *fakeGitHub) UpdateBranch(context.Context) error {
 	return f.updateErr
 }
 
+func (f *fakeGitHub) ChangelogConflict(context.Context, PullRequest) (bool, error) {
+	return false, nil
+}
 func (f *fakeGitHub) HadRuns(context.Context, string) (bool, error) { return false, nil }
 func (f *fakeGitHub) NotBaseUpdate(context.Context, PullRequest, string) (string, error) {
 	if f.baseUpdate {

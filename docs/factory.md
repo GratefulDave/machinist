@@ -635,8 +635,8 @@ open for a person:
 - The pull request's head is the workspace's commit when the merge step ran, or that commit
   with only its base branch merged in, whoever made the merges. The pull request's own
   change must read the same before and after, context lines included. In a `CHANGELOG.md`
-  only the added and removed lines must match, because every pull request adds to the same
-  place there. Any other commit leaves the pull request open and says why.
+  only the added and removed entries must match, not headings or blank lines, because every
+  pull request adds to the same place there. Any other commit leaves the pull request open and says why.
 - The pull request still targets the branch it targeted when the merge step ran, and no
   reviewer's request for changes stands.
 - The pull request is not a draft. A draft that may merge stays watched until something,
@@ -666,6 +666,8 @@ of immediately failing or abandoning it:
   conflicts comes from another merge, so it starts the count again. A pull request that
   waits in a queue can then meet any number of conflicts, and only one the steward fails to
   resolve uses up its retries.
+- When both sides changed the same `CHANGELOG.md`, the control plane first waits 15 minutes
+  for a merge queue to push the resolved merge, and only then requeues the job.
 - The follow-up prompt tells the agent to fetch `origin`, merge the job's target base ref (`origin/<base_branch>` when `base_branch` is set, or `origin/HEAD` otherwise), resolve any
   conflicts, inspect and fix the failing check, run local checks, and commit on the branch so
   the run pushes the update and re-runs `merge-gate` (and `review`, when configured).

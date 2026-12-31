@@ -130,10 +130,30 @@ func TestOnlyTheReviewedChangeMerges(t *testing.T) {
 			w.change(reviewedSHA, "CHANGELOG.md", patch)
 			w.change(headSHA, "CHANGELOG.md", elsewhere)
 		}, ""},
+		{"changelog entries under one shared heading", func(w *watchedPull) {
+			w.mergeMain(headSHA, reviewedSHA, mainSHA)
+			w.change(reviewedSHA, "CHANGELOG.md", "@@ -1,2 +1,5 @@\n # Changelog\n+\n+### Fixed\n+- mine\n+- mine too")
+			w.change(headSHA, "CHANGELOG.md", "@@ -3,2 +3,4 @@\n ### Fixed\n+- mine\n+- mine too\n - theirs")
+		}, ""},
+		{"changelog entry of the base removed", func(w *watchedPull) {
+			w.mergeMain(headSHA, reviewedSHA, mainSHA)
+			w.change(reviewedSHA, "CHANGELOG.md", patch)
+			w.change(headSHA, "CHANGELOG.md", patch+"\n-- theirs")
+		}, "altered the pull request's change to CHANGELOG.md"},
+		{"changelog resolved along with code", func(w *watchedPull) {
+			w.mergeMain(headSHA, reviewedSHA, mainSHA)
+			files := func(code string) map[string]any {
+				return map[string]any{"status": "ahead", "files": []map[string]any{
+					{"filename": "CHANGELOG.md", "status": "modified", "patch": patch}, {"filename": "a.go", "status": "modified", "patch": code},
+				}}
+			}
+			w.github.SetCompare(mainSHA, reviewedSHA, files(patch))
+			w.github.SetCompare(mainSHA, headSHA, files(moved+"\n+extra"))
+		}, "altered the pull request's change to a.go"},
 		{"changelog entry changed", func(w *watchedPull) {
 			w.mergeMain(headSHA, reviewedSHA, mainSHA)
 			w.change(reviewedSHA, "CHANGELOG.md", patch)
-			w.change(headSHA, "CHANGELOG.md", elsewhere+"\n+extra")
+			w.change(headSHA, "CHANGELOG.md", elsewhere+"\n+- #12 extra")
 		}, "altered the pull request's change to CHANGELOG.md"},
 	} {
 		// The same rule holds for a head someone else pushed and for the one that
@@ -153,6 +173,55 @@ func TestOnlyTheReviewedChangeMerges(t *testing.T) {
 			})
 		}
 	}
+}
+
+// The queue resolves a conflict in CHANGELOG.md itself, so an agent gets the
+// job only when that has not happened in time.
+func TestAChangelogConflictWaitsForTheQueueBeforeAnAgent(t *testing.T) {
+	files := func(names ...string) map[string]any {
+		files := []map[string]any{}
+		for _, name := range names {
+			files = append(files, map[string]any{"filename": name, "status": "modified", "patch": patch})
+		}
+		return map[string]any{"status": "diverged", "files": files}
+	}
+	conflict := func(t *testing.T, theirs string) *watchedPull {
+		w := watchPull(t)
+		w.github.SetView(7, view(reviewedSHA, "isDraft", true, "mergeStateStatus", "DIRTY"))
+		w.github.SetCompare("main", reviewedSHA, files("CHANGELOG.md", "a.go"))
+		w.github.SetCompare(reviewedSHA, "main", files(theirs, "b.go"))
+		return w
+	}
+	t.Run("not resolved", func(t *testing.T) {
+		w := conflict(t, "CHANGELOG.md")
+		w.want(ship.Waiting, "")
+		w.now = w.now.Add(ship.ChangelogGrace - time.Second)
+		w.want(ship.Waiting, "")
+		w.now = w.now.Add(time.Second)
+		if got := w.look(); got.Steward == nil || got.Steward.Reason != ship.StewardMergeConflict {
+			t.Fatalf("look = %+v", got)
+		}
+	})
+	t.Run("resolved, then in conflict again", func(t *testing.T) {
+		w := conflict(t, "CHANGELOG.md")
+		w.want(ship.Waiting, "")
+		w.now = w.now.Add(ship.ChangelogGrace)
+		w.mergeMain(headSHA, reviewedSHA, mainSHA)
+		w.change(reviewedSHA, "CHANGELOG.md", patch)
+		w.change(headSHA, "CHANGELOG.md", patch)
+		w.github.SetCompare("main", headSHA, files("CHANGELOG.md"))
+		w.github.SetCompare(headSHA, "main", files("CHANGELOG.md"))
+		w.github.SetView(7, view(headSHA, "isDraft", true, "mergeStateStatus", "DIRTY"))
+		w.want(ship.Waiting, "")
+		w.github.SetView(7, view(headSHA))
+		w.want(ship.Merged, "")
+	})
+	t.Run("conflict elsewhere", func(t *testing.T) {
+		w := conflict(t, "a.go")
+		if got := w.look(); got.Steward == nil {
+			t.Fatalf("look = %+v", got)
+		}
+	})
 }
 
 func workflowRun(status, conclusion string) map[string]any {
