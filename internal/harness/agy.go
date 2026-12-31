@@ -234,5 +234,5 @@ func agyAction(tool string, parameters map[string]any, cwd string) string {
 	case "read_url_content", "open_browser_url":
 		return "Open " + firstLine(text("Url", "url"), 120)
 	}
-	return "Use " + tool
+	return toolUse(tool, text("description", "Description"), text("code", "Code"), text("CommandLine", "command"))
 }

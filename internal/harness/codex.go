@@ -52,6 +52,12 @@ type codexEvent struct {
 		} `json:"changes"`
 		Server string `json:"server"`
 		Tool   string `json:"tool"`
+		// Arguments are an MCP tool call's.
+		Arguments struct {
+			Description string `json:"description"`
+			Code        string `json:"code"`
+			Command     string `json:"command"`
+		} `json:"arguments"`
 	} `json:"item"`
 	Usage struct {
 		Input       int64 `json:"input_tokens"`
@@ -138,7 +144,8 @@ func (Codex) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*
 				if e.Item.Status == "failed" {
 					label = "Tool failed: "
 				}
-				return []string{ActionPrefix + label + e.Item.Server + " " + e.Item.Tool}, true
+				what := toolUse(e.Item.Tool, e.Item.Arguments.Description, e.Item.Arguments.Code, e.Item.Arguments.Command)
+				return []string{ActionPrefix + label + e.Item.Server + " " + strings.TrimPrefix(what, "Use ")}, true
 			case "error":
 				return []string{"Error: " + firstLine(e.Item.Text, 200)}, true
 			}

@@ -240,7 +240,21 @@ func action(b block, cwd string) string {
 	case "TodoWrite":
 		return "Update the plan"
 	}
-	return "Use " + b.Name
+	return toolUse(b.Name, text("description"), text("code"), text("command"))
+}
+
+// toolUse names another tool by the last part of its name, with the first of
+// its details that is set, shortened as a command is.
+func toolUse(name string, details ...string) string {
+	if at := strings.LastIndex(name, "__"); at >= 0 {
+		name = name[at+2:]
+	}
+	for _, detail := range details {
+		if line := firstLine(detail, 160); line != "" {
+			return "Use " + name + ": " + line
+		}
+	}
+	return "Use " + name
 }
 
 // resultText reads a tool result, which is a string or a list of text blocks.

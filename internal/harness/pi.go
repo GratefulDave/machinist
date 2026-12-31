@@ -137,5 +137,5 @@ func piAction(e piEvent, cwd string) string {
 	case "find", "ls":
 		return "Find " + firstLine(text("pattern")+text("path"), 120)
 	}
-	return "Use " + e.ToolName
+	return toolUse(e.ToolName, text("description"), text("code"), text("command"))
 }

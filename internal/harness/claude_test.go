@@ -35,7 +35,7 @@ func TestFormatTurnsStreamJSONIntoLines(t *testing.T) {
 		"  failed: FAIL src/upload.test.ts",
 		"▸ Edit src/upload.ts",
 		"▸ Search for retry",
-		"▸ Use mcp__linear__get_issue",
+		"▸ Use get_issue",
 		"plain output from a hook",
 		"Finished after 7 turns in 3m12s, $0.42",
 		"",

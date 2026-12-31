@@ -51,6 +51,23 @@ func TestKnownEventsAreNotPrintedRaw(t *testing.T) {
 	}
 }
 
+func TestToolActionsNameTheToolAndWhatItDoes(t *testing.T) {
+	line := func(input string) string {
+		return `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__plugin_context-mode_context-mode__ctx_execute","input":` + input + `}]}}` + "\n"
+	}
+	for input, want := range map[string]string{
+		`{"description":"Count failures","code":"print(1)"}`: ActionPrefix + "Use ctx_execute: Count failures\n",
+		`{"code":"print(1)\nprint(2)"}`:                      ActionPrefix + "Use ctx_execute: print(1)\n",
+		`{"command":"ls -la"}`:                               ActionPrefix + "Use ctx_execute: ls -la\n",
+		`{}`:                                                 ActionPrefix + "Use ctx_execute\n",
+		`{"code":"` + strings.Repeat("x", 500) + `"}`:        ActionPrefix + "Use ctx_execute: " + strings.Repeat("x", 159) + "…\n",
+	} {
+		if got := formatted(t, Format, line(input)); got != want {
+			t.Errorf("%s: got %q, want %q", input, got, want)
+		}
+	}
+}
+
 func TestRunMarksActivityForSwallowedOutput(t *testing.T) {
 	directory := t.TempDir()
 	var out bytes.Buffer
