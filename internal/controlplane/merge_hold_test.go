@@ -84,9 +84,9 @@ func (j *prJob) start() string {
 	return run.Prompt
 }
 
-func (j *prJob) finish(state string, request *protocol.Ship) {
+func (j *prJob) finish(state string, request *protocol.Ship, summary ...string) {
 	j.t.Helper()
-	completion := protocol.Completion{State: state, Report: &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Done."}, Ship: request}
+	completion := protocol.Completion{State: state, Report: &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: strings.Join(append(summary, "Done."), " ")}, Ship: request}
 	if state != tickets.RunSucceeded {
 		completion.Report = nil
 	}
@@ -726,4 +726,25 @@ func TestPRTextAndAnswerNameThePullRequest(t *testing.T) {
 	if resp, body := j.call(t, http.MethodPost, path+"/rerun", j.token, map[string]any{"comment": "Yes.", "pr_number": 7}); resp.StatusCode != http.StatusConflict {
 		t.Fatalf("rerun = %d: %s", resp.StatusCode, body)
 	}
+}
+
+// A later clean run does not know the earlier hold, so its result must not say
+// that the pull request merges by itself.
+func TestResultOfAHeldPullRequestSaysItStaysOpen(t *testing.T) {
+	j := newPRJob(t)
+	gate := clean
+	gate.MergeGateDecision, gate.MergeGateRisk, gate.MergeGateReason = ship.GateHumanReview, ship.RiskHigh, "Migration."
+	j.work(gate)
+	j.check()
+	j.rerun()
+	j.start()
+	again := clean
+	j.finish(tickets.RunSucceeded, &again, "Merges once its checks pass: https://github.com/o/r/pull/7")
+	path := "/api/v1/tickets/" + j.id
+	_, body := j.call(t, http.MethodGet, path, j.token, nil)
+	if !strings.Contains(string(body), "Stays open until you approve it: https://github.com/o/r/pull/7") || strings.Contains(string(body), "Merges once its checks pass: ") {
+		t.Fatalf("job = %s", body)
+	}
+	j.check()
+	j.wantMerged(false)
 }

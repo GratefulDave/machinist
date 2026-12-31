@@ -791,6 +791,19 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 			return err
 		}
 	}
+	// The runner says what it saw; it does not know a hold kept from an earlier
+	// run, which only an approval lifts.
+	const merges = "Merges once its checks pass: "
+	if pr != nil && !pr.Merged && !pr.Closed && report != nil && strings.Contains(report.Summary, merges) {
+		if err := loadRunAndTicket(); err != nil {
+			return err
+		}
+		if hold := holdAfterRun(loadedTicket, pr.Number, completion.Ship); hold.Held() || hold.OnHold != "" {
+			held := *report
+			held.Summary = strings.Replace(held.Summary, merges, "Stays open until you approve it: ", 1)
+			report = &held
+		}
+	}
 	runReport := report
 	if runStatus == tickets.RunSucceeded {
 		runReport = reached(report, pr)
