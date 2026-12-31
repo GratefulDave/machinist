@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
 )
 
@@ -105,6 +106,61 @@ func TestPresetTimeoutIsOptional(t *testing.T) {
 	}
 	if preset := factory.Presets["quick"]; preset.Timeout != 0 || preset.Steps[0].TimeoutMillis != 0 {
 		t.Fatalf("preset = %+v", preset)
+	}
+}
+
+func TestLoadReadsNoLimits(t *testing.T) {
+	files := validFactory()
+	files["presets/long.yaml"] = `description: Runs for days.
+timeout: none
+idle_timeout: none
+steps:
+  - name: checkout
+    run: "true"
+    timeout: 5m
+    idle_timeout: 1m
+  - name: work
+    run: "true"
+`
+	files["presets/child.yaml"] = `extends: long
+idle_timeout: 20m
+steps:
+  - name: checkout
+    timeout: none
+    idle_timeout: none
+`
+	files["presets/short.yaml"] = "extends: long\ntimeout: 2h\n"
+	loaded, err := Load(writeFiles(t, files))
+	if err != nil {
+		t.Fatal(err)
+	}
+	none := protocol.NoLimit.Milliseconds()
+	for _, want := range []struct {
+		preset  string
+		timeout time.Duration
+		limits  [4]int64 // timeout and idle timeout of checkout, then of work
+	}{
+		{"long", protocol.NoLimit, [4]int64{300_000, 60_000, 0, none}},
+		{"child", protocol.NoLimit, [4]int64{none, none, 0, 1_200_000}},
+		{"short", 2 * time.Hour, [4]int64{300_000, 60_000, 0, none}},
+		{"default", 30 * time.Minute, [4]int64{300_000, 0, 0, 1_200_000}},
+	} {
+		preset := loaded.Presets[want.preset]
+		checkout, work := preset.Steps[0], preset.Steps[1]
+		got := [4]int64{checkout.TimeoutMillis, checkout.IdleTimeoutMillis, work.TimeoutMillis, work.IdleTimeoutMillis}
+		if preset.Timeout != want.timeout || got != want.limits {
+			t.Errorf("%s: timeout = %s, limits = %v, want %s, %v", want.preset, preset.Timeout, got, want.timeout, want.limits)
+		}
+	}
+	for body, want := range map[string]string{
+		"timeout: never\n":     "or none",
+		"idle_timeout: 0s\n":   "idle_timeout must be a positive duration",
+		"idle_timeout: None\n": "or none",
+	} {
+		files["presets/long.yaml"] = "description: Bad.\n" + body + "steps:\n  - name: work\n    run: \"true\"\n"
+		if _, err := Load(writeFiles(t, files)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: error = %v, want %q", body, err, want)
+		}
 	}
 }
 

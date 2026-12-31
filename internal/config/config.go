@@ -138,7 +138,7 @@ func (s Server) EffectiveDefaultPipeline() string {
 	return defaultPreset
 }
 
-// RunDeadline is the longest one run may last.
+// RunDeadline is the longest one run may last, or protocol.NoLimit.
 func (s Server) RunDeadline() time.Duration { return s.runTimeout }
 
 // EffectiveRetentionDays returns the configured retention period in days for
@@ -605,13 +605,17 @@ func applyServerDefaults(server Server, getenv func(string) string) (Server, err
 	server.DefaultPipeline = effectiveDefault
 	server.DefaultPreset = effectiveDefault
 	server.runTimeout = defaultRunTimeout
-	if server.RunTimeout != "" {
+	switch server.RunTimeout {
+	case "":
+	case protocol.NoLimitName:
+		server.runTimeout = protocol.NoLimit
+	default:
 		timeout, err := time.ParseDuration(server.RunTimeout)
 		if err != nil {
-			return Server{}, fmt.Errorf("server.run_timeout: %w (for example, 60m)", err)
+			return Server{}, fmt.Errorf("server.run_timeout: %w (for example, 60m, or none)", err)
 		}
 		if timeout <= 0 {
-			return Server{}, errors.New("server.run_timeout must be positive (for example, 60m)")
+			return Server{}, errors.New("server.run_timeout must be positive (for example, 60m) or none")
 		}
 		server.runTimeout = timeout
 	}

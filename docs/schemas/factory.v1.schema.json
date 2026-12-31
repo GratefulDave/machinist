@@ -204,10 +204,12 @@
           ]
         },
         "timeout": {
-          "type": "string"
+          "type": "string",
+          "description": "A duration such as 30m, or none for the rest of the run"
         },
         "idle_timeout": {
-          "type": "string"
+          "type": "string",
+          "description": "A duration such as 30m, or none to never stop a quiet step"
         },
         "harness": {
           "$ref": "#/$defs/harness"
@@ -228,7 +230,12 @@
           "$ref": "#/$defs/name"
         },
         "timeout": {
-          "type": "string"
+          "type": "string",
+          "description": "A duration such as 30m, or none for no time limit"
+        },
+        "idle_timeout": {
+          "type": "string",
+          "description": "The idle_timeout of every step that sets none of its own: a duration such as 30m, or none"
         },
         "harness": {
           "$ref": "#/$defs/harness"

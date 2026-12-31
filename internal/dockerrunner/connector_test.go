@@ -466,6 +466,10 @@ func TestExecuteRejectsLongGitHubAppRunAndInvalidRunID(t *testing.T) {
 	if res.State != runner.StateFailed || !strings.Contains(res.Error, "1h30m0s") || !strings.Contains(res.Error, "1h0m0s") || started {
 		t.Fatalf("long app run result = %+v, started = %v", res, started)
 	}
+	longApp.TimeoutMillis = protocol.NoLimit.Milliseconds()
+	if res := c.Execute(t.Context(), longApp, t.TempDir()); res.State != runner.StateFailed || !strings.Contains(res.Error, "run timeout of none") || started {
+		t.Fatalf("app run with no limit = %+v, started = %v", res, started)
+	}
 }
 
 func TestSandboxRunsStepsAndWritesResult(t *testing.T) {

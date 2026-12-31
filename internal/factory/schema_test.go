@@ -134,6 +134,22 @@ pipelines:
 			wantValid: true,
 		},
 		{
+			name: "valid with no limits",
+			yaml: `schema_version: "1"
+pipelines:
+  default:
+    description: Runs for days.
+    timeout: none
+    idle_timeout: none
+    steps:
+      - name: work
+        timeout: none
+        idle_timeout: none
+        run: echo ok
+`,
+			wantValid: true,
+		},
+		{
 			name: "invalid schema_version integer",
 			yaml: `schema_version: 1
 pipelines:

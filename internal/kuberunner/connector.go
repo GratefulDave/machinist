@@ -115,7 +115,7 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 	// The pod cannot ask for a new GitHub token, unlike a local runner between
 	// steps, so the token it starts with must last the whole run.
 	if request.GitHubToken != "" && timeout > githubapp.TokenLifetime {
-		return failure(fmt.Errorf("the run timeout of %s is longer than the one GitHub App token a Kubernetes run keeps, which lasts %s; set the preset's timeout or run_timeout to %s or less", timeout, githubapp.TokenLifetime, githubapp.TokenLifetime))
+		return failure(fmt.Errorf("the run timeout of %s is longer than the one GitHub App token a Kubernetes run keeps, which lasts %s; set the preset's timeout or run_timeout to %s or less", protocol.LimitText(timeout), githubapp.TokenLifetime, githubapp.TokenLifetime))
 	}
 	runContext, cancel := context.WithTimeout(ctx, timeout+setupAllowance)
 	defer cancel()

@@ -394,6 +394,10 @@ func TestARunLongerThanItsAppTokenStartsNothing(t *testing.T) {
 	if result.State != runner.StateFailed || !strings.Contains(result.Error, "run timeout of 1h30m0s") || !strings.Contains(result.Error, "1h0m0s") {
 		t.Fatalf("result = %+v", result)
 	}
+	request.TimeoutMillis = protocol.NoLimit.Milliseconds()
+	if result := c.Execute(t.Context(), request, t.TempDir()); result.State != runner.StateFailed || !strings.Contains(result.Error, "run timeout of none") {
+		t.Fatalf("result = %+v", result)
+	}
 	if created {
 		t.Fatal("a Job was created")
 	}

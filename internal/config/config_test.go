@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/owainlewis/machinist/internal/protocol"
 )
 
 func writeTestFile(t *testing.T, path, body string) {
@@ -109,6 +111,18 @@ notify:
 	}
 	if loaded.Notify.Webhook != "https://hooks.slack.com/services/T000/B000/secret" {
 		t.Fatalf("notify = %+v", loaded.Notify)
+	}
+}
+
+func TestLoadConfigReadsNoRunTimeout(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	writeTestFile(t, path, "server:\n  run_timeout: none\n")
+	loaded, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := loaded.Server.RunDeadline(); got != protocol.NoLimit {
+		t.Fatalf("run deadline = %s", got)
 	}
 }
 

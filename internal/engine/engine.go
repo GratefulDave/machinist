@@ -1140,6 +1140,9 @@ func (e *Engine) remainingBudgetMillisFor(run tickets.Run, ticket tickets.Ticket
 			return nil
 		}
 	}
+	if budget >= protocol.NoLimit.Milliseconds() {
+		return &budget
+	}
 	elapsed := max(e.now().Sub(*run.StartedAt).Milliseconds(), 0)
 	remaining := max(budget-elapsed, 0)
 	return &remaining

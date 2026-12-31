@@ -271,9 +271,14 @@ export function sortedEntries(map) {
   return Object.entries(map).sort(([a], [b]) => a.localeCompare(b));
 }
 
+// noLimitMillis is what the API sends for a time limit set to none
+// (protocol.NoLimit).
+const noLimitMillis = 100 * 365 * 24 * 60 * 60 * 1000;
+
 // durationShort formats milliseconds as a compact duration such as "5m" or "1h 30m".
 export function durationShort(millis) {
   if (!millis || millis <= 0) return "";
+  if (millis >= noLimitMillis) return "no limit";
   const totalSeconds = Math.round(millis / 1000);
   const hours = Math.floor(totalSeconds / 3600);
   const minutes = Math.floor((totalSeconds % 3600) / 60);

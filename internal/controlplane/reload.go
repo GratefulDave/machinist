@@ -17,6 +17,7 @@ import (
 	"github.com/owainlewis/machinist/internal/engine"
 	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/githubapp"
+	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
 	"github.com/owainlewis/machinist/internal/sources"
 	"github.com/owainlewis/machinist/internal/tickets"
@@ -276,7 +277,7 @@ func diffReload(prevCfg config.Config, prevKeyHash [32]byte, prevFac *factory.Fa
 		changed = append(changed, fmt.Sprintf("server.default_pipeline: %s -> %s", prevCfg.Server.EffectiveDefaultPipeline(), nextCfg.Server.EffectiveDefaultPipeline()))
 	}
 	if nextCfg.Server.RunDeadline() != prevCfg.Server.RunDeadline() {
-		changed = append(changed, fmt.Sprintf("server.run_timeout: %s -> %s", prevCfg.Server.RunDeadline(), nextCfg.Server.RunDeadline()))
+		changed = append(changed, fmt.Sprintf("server.run_timeout: %s -> %s", protocol.LimitText(prevCfg.Server.RunDeadline()), protocol.LimitText(nextCfg.Server.RunDeadline())))
 	}
 	if nextCfg.Server.EffectiveRetentionDays() != prevCfg.Server.EffectiveRetentionDays() {
 		changed = append(changed, fmt.Sprintf("server.retention_days: %d -> %d", prevCfg.Server.EffectiveRetentionDays(), nextCfg.Server.EffectiveRetentionDays()))

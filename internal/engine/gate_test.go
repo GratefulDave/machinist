@@ -267,6 +267,42 @@ func TestPostGateRunSucceededWithQueuedInputGetsFullTimeout(t *testing.T) {
 		}
 	})
 
+	t.Run("no timeout", func(t *testing.T) {
+		e := newEngine(t)
+		e.RunTimeout = protocol.NoLimit
+		e.Factory = &factory.Factory{Presets: map[string]factory.Preset{
+			"default": {
+				Name: "default",
+				Steps: []runner.Step{
+					{Name: "checkout", Run: "checkout.sh"},
+					{Name: "approve-spec", Gate: &runner.Gate{Message: "Build?"}},
+					{Name: "implement", Run: "implement.sh"},
+				},
+			},
+		}}
+		now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+		e.now = func() time.Time { return now }
+		e.Store.SetClock(func() time.Time { return now })
+		ticket := newTicket(t, e, "api")
+		for range 2 {
+			request := assignRun(t, e)
+			if request.TimeoutMillis != protocol.NoLimit.Milliseconds() {
+				t.Fatalf("TimeoutMillis = %d, want no limit", request.TimeoutMillis)
+			}
+			now = now.Add(72 * time.Hour)
+			if err := e.Complete(t.Context(), request.RunID, protocol.Completion{
+				State:      tickets.RunWaiting,
+				GateStep:   "approve-spec",
+				Checkpoint: &protocol.Checkpoint{FailedStep: "approve-spec", HeadSHA: "abc123"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.Store.ApproveGate(t.Context(), ticket.ID, "alice", "", "implement"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+
 	t.Run("control-plane default timeout", func(t *testing.T) {
 		e := newEngine(t)
 		e.RunTimeout = 40 * time.Minute

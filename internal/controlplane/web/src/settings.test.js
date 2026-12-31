@@ -149,6 +149,7 @@ test("durations, front matter, and override detection format cleanly", () => {
   assert.equal(durationShort(5 * 60 * 1000), "5m");
   assert.equal(durationShort(90 * 60 * 1000), "1h 30m");
   assert.equal(durationShort(60 * 60 * 1000), "1h");
+  assert.equal(durationShort(3153600000000), "no limit");
   assert.equal(agentFrontMatter({ harness: "codex", model: "gpt-5", command: "/opt/codex" }), "harness: codex\nmodel: gpt-5\ncommand: /opt/codex");
   assert.equal(agentFrontMatter({ harness: "claude" }), "harness: claude");
   assert.equal(agentOverridden({ harness: "claude", model: "" }, { harness: "claude", model: "" }), false);

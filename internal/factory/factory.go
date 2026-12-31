@@ -122,7 +122,8 @@ type Preset struct {
 	Description string
 	// Extends is the base preset this preset inherited from, if any.
 	Extends string
-	// Timeout covers all steps together. Zero means the server's run deadline.
+	// Timeout covers all steps together. Zero means the server's run deadline,
+	// and protocol.NoLimit means none.
 	Timeout time.Duration
 	// Harness and Model override every agent invoked in this preset unless a
 	// step sets its own override.
@@ -707,11 +708,24 @@ func parseDuration(field, value string) (time.Duration, error) {
 	return duration, nil
 }
 
+// parseLimit reads the time limit of a pipeline or a step, which can be none.
+func parseLimit(field, value string) (time.Duration, error) {
+	if value == protocol.NoLimitName {
+		return protocol.NoLimit, nil
+	}
+	limit, err := parseDuration(field, value)
+	if err != nil {
+		return 0, fmt.Errorf("%w, or none", err)
+	}
+	return limit, nil
+}
+
 type rawPreset struct {
 	name        string
 	extends     string
 	description string
 	timeout     time.Duration
+	idleTimeout time.Duration
 	harness     string
 	model       string
 	runsOn      []string
@@ -1026,6 +1040,7 @@ type presetYAML struct {
 	Description string                     `yaml:"description"`
 	Extends     string                     `yaml:"extends"`
 	Timeout     string                     `yaml:"timeout"`
+	IdleTimeout string                     `yaml:"idle_timeout"`
 	Harness     string                     `yaml:"harness"`
 	Model       string                     `yaml:"model"`
 	RunsOn      *[]string                  `yaml:"runs_on"`
@@ -1044,7 +1059,11 @@ func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset,
 }
 
 func buildRawPreset(name string, settings presetYAML, agents map[string]harness.Agent, availableScorers map[string]Scorer, consolidated bool) (rawPreset, error) {
-	timeout, err := parseDuration("timeout", settings.Timeout)
+	timeout, err := parseLimit("timeout", settings.Timeout)
+	if err != nil {
+		return rawPreset{}, err
+	}
+	idleTimeout, err := parseLimit("idle_timeout", settings.IdleTimeout)
 	if err != nil {
 		return rawPreset{}, err
 	}
@@ -1105,6 +1124,7 @@ func buildRawPreset(name string, settings presetYAML, agents map[string]harness.
 		extends:     settings.Extends,
 		description: strings.Join(strings.Fields(settings.Description), " "),
 		timeout:     timeout,
+		idleTimeout: idleTimeout,
 		harness:     settings.Harness,
 		model:       strings.TrimSpace(settings.Model),
 		runsOn:      runsOn,
@@ -1200,11 +1220,11 @@ func buildRawPreset(name string, settings presetYAML, agents map[string]harness.
 				return rawPreset{}, fmt.Errorf("step %s: give it agent or run", step.Name)
 			}
 		}
-		stepTimeout, err := parseDuration("step "+step.Name+": timeout", step.Timeout)
+		stepTimeout, err := parseLimit("step "+step.Name+": timeout", step.Timeout)
 		if err != nil {
 			return rawPreset{}, err
 		}
-		idleTimeout, err := parseDuration("step "+step.Name+": idle_timeout", step.IdleTimeout)
+		idleTimeout, err := parseLimit("step "+step.Name+": idle_timeout", step.IdleTimeout)
 		if err != nil {
 			return rawPreset{}, err
 		}
@@ -1258,6 +1278,7 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 			extends:     current.extends,
 			description: base.description,
 			timeout:     base.timeout,
+			idleTimeout: base.idleTimeout,
 			runsOn:      slices.Clone(base.runsOn),
 			hasRunsOn:   base.hasRunsOn,
 			inputs:      cloneInputs(base.inputs),
@@ -1272,6 +1293,9 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 		}
 		if current.timeout > 0 {
 			merged.timeout = current.timeout
+		}
+		if current.idleTimeout > 0 {
+			merged.idleTimeout = current.idleTimeout
 		}
 		if current.hasRunsOn {
 			merged.runsOn = slices.Clone(current.runsOn)
@@ -1539,11 +1563,15 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 				continue
 			}
 			effHarness, effModel := harness.MergeOverride(done.harness, done.model, step.harness, step.model)
+			idleTimeoutMillis := step.idleTimeoutMillis
+			if idleTimeoutMillis == 0 {
+				idleTimeoutMillis = done.idleTimeout.Milliseconds()
+			}
 			steps[i] = runner.Step{
 				Name:              step.name,
 				Run:               step.run,
 				TimeoutMillis:     step.timeoutMillis,
-				IdleTimeoutMillis: step.idleTimeoutMillis,
+				IdleTimeoutMillis: idleTimeoutMillis,
 				Harness:           effHarness,
 				Model:             effModel,
 			}

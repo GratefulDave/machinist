@@ -6,7 +6,7 @@ server:
   database: .machinist/tickets.db
   factory: factory
   default_pipeline: default
-  run_timeout: 60m
+  run_timeout: 60m # or none
   # tls_cert: /etc/machinist/tls.crt
   # tls_key: /etc/machinist/tls.key
 
