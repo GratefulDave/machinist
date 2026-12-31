@@ -34,9 +34,23 @@ export function agentSummary(agent) {
   return agent.model || `${harnessLabel(agent.harness)} default`;
 }
 
+// runsOn names the program that runs an agent: the command its file sets, such
+// as omp-astra.sh, else its harness.
+export function runsOn(agent) {
+  return agent.command ? agent.command.split("/").pop() : harnessLabel(agent.harness);
+}
+
+// modelNote says where an agent's model came from, when the harness named it
+// or its settings file did.
+function modelNote(agent) {
+  if (agent.model_source === "reported") return `. Model reported by ${runsOn(agent)}`;
+  if (agent.model_source === "settings") return `. Model read from the ${harnessLabel(agent.harness)} settings file, not reported by its output`;
+  return "";
+}
+
 // agentTitle is the full description, for a tooltip or a screen reader.
 export function agentTitle(agent) {
-  return `Agent ${agent.name}, on ${harnessLabel(agent.harness)}, model ${agent.model || "the harness default"}`;
+  return `Agent ${agent.name}, on ${runsOn(agent)}, model ${agent.model || "the harness default"}${modelNote(agent)}`;
 }
 
 // pipelineAgents lists each agent a pipeline runs once, in the order its steps

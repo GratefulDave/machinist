@@ -8,6 +8,7 @@ import { harnessList, labelList, waitingForRunner } from "./agents.js";
 import { State, relativeTime, useNow } from "./display.jsx";
 import { failureReason, formatDuration, isFinished, jobState, linkParts, mergeGate, noPullRequest, prLink, prState, sourceLink, sourceLinkText, stateLabels } from "./jobs.js";
 import { RiskBadge } from "./risk-badge.jsx";
+import { MarkdownText } from "./markdown.jsx";
 import { jobHref } from "./routes.js";
 import { Source } from "./source-mark.jsx";
 import { executionDuration, gateDecisionNote, groupExecutions, latestAction, noStepsNote, pipeline, pollEvents, runSpend, spend, spendTitle, stepTime, steps, stitchExecution } from "./step-log.js";
@@ -155,18 +156,18 @@ function stepStatusText(step, now, fallbackToWord = false) {
 function StepExecutionDetails({ step, pipeline = false }) {
   const recorded = step.agentSource === "recorded" || (!step.agentSource && Array.isArray(step.agents));
   const hasAgents = Array.isArray(step.agents) && step.agents.length > 0;
-  if (!step.executionRecorded && !hasAgents) return null;
+  if (!step.executionRecorded && !hasAgents && !step.shell) return null;
+  const shell = step.shell || (recorded && (step.kind === "step" || step.kind === "script"));
   const executor = hasAgents
     ? recorded ? "Recorded · model" : "Planned · requested model"
     : step.kind === "gate" ? "Approval gate"
     : step.kind === "trigger" ? "Trigger"
-    : recorded && (step.kind === "step" || step.kind === "script") ? "Shell · no agent recorded"
-    : "Executor not recorded";
+    : shell ? ["Shell script", step.shell, recorded && step.plannedAgents > 0 && step.state !== "running" && "no agent ran"].filter(Boolean).join(" · ")
+    : "";
   return <span className={pipeline ? "step-executor pipeline-executor" : "step-executor"}>
-    <span className="step-executor-label" title={hasAgents ? (recorded ? "Recorded requested or harness-reported model; not independently provider-confirmed." : "Planned harness and requested model; execution not yet recorded.") : undefined}>{executor}</span>
+    {executor && <span className="step-executor-label" title={hasAgents ? (recorded ? "What ran in this step. Hover an agent to see where its model came from." : "Planned harness and requested model; execution not yet recorded.") : undefined}>{executor}</span>}
     {hasAgents && <AgentBadges agents={step.agents} step={step.name} compact={pipeline} showHarness />}
-    {hasAgents && step.agents.some(agent => !agent.model) && <span className="step-executor-label">Default model not reported</span>}
-    {step.executionRecorded && <span className="step-executor-runner">{step.runner ? `Runner: ${step.runner}` : "Runner not recorded"}</span>}
+    {step.executionRecorded && step.runner && <span className="step-executor-runner">Runner: {step.runner}</span>}
   </span>;
 }
 
@@ -360,10 +361,15 @@ function markMergeHandoff(list, held, awaitingCI) {
     : step);
 }
 
-function Run({ runs, number, presetSteps, waitingFor, waitingForLabels = [], held = false, awaitingCI = false, ticket = null, entries = [], isLatest = false, nextExecutionStartedAt = "", onSignedOut }) {
+function Run({ runs, number, presetSteps, knownSteps = [], waitingFor, waitingForLabels = [], held = false, awaitingCI = false, ticket = null, entries = [], isLatest = false, nextExecutionStartedAt = "", onSignedOut }) {
   const { eventsByRun, error, loaded } = useRunsEvents(runs, onSignedOut);
   const stitched = stitchExecution(runs, eventsByRun, { ticket, entries, isLatest, nextExecutionStartedAt });
-  const list = markMergeHandoff(stitched.list, held, awaitingCI);
+  // Each row takes its planned agents and shell script from the preset.
+  const described = new Map(pipeline(knownSteps, stitched.list, stitched.status).map(step => [step.name, step]));
+  const list = markMergeHandoff(stitched.list.map(step => {
+    const { agents, agentSource, shell, plannedAgents } = described.get(step.name) || step;
+    return { ...step, agents, agentSource, shell, plannedAgents };
+  }), held, awaitingCI);
   const firstRun = runs[0];
   const lastRun = runs[runs.length - 1];
   const now = useNow(stitched.status === "running");
@@ -418,6 +424,30 @@ function Linked({ text }) {
     : <Fragment key={index}>{part.text}</Fragment>);
 }
 
+// Prompt is the job's prompt, rendered or as written.
+function Prompt({ text }) {
+  const [raw, setRaw] = useState(false);
+  const [copied, setCopied] = useState("");
+  async function copy() {
+    try {
+      await copyText(text);
+      setCopied("Copied");
+    } catch {
+      setCopied("Could not copy");
+    }
+  }
+  return <details className="panel prompt">
+    <summary className="label">Prompt</summary>
+    <div className="prompt-tools">
+      <Button type="button" variant="ghost" size="sm" aria-pressed={raw} onClick={() => setRaw(value => !value)}>Raw</Button>
+      <Button type="button" variant="ghost" size="sm" onClick={copy}><Copy className="size-3.5" aria-hidden="true" />{copied || "Copy"}</Button>
+    </div>
+    <div className="prompt-body" tabIndex={0}>
+      {raw ? <pre className="prompt-raw">{text}</pre> : <MarkdownText text={text} className="prose" />}
+    </div>
+  </details>;
+}
+
 function History({ entries }) {
   const shown = entries.filter(entry => entry.kind !== "request");
   if (!shown.length) return null;
@@ -425,7 +455,7 @@ function History({ entries }) {
     <h2 id="job-history" className="label">History</h2>
     <ol>{shown.map(entry => <li key={entry.id}>
       <div className="history-meta"><strong>{entry.author}</strong><time dateTime={entry.created_at}>{relativeTime(entry.created_at)}</time></div>
-      <p>{entry.body}</p>
+      <MarkdownText text={entry.body} />
     </li>)}</ol>
   </section>;
 }
@@ -611,7 +641,7 @@ function GatePanel({ ticket, canRun, onDone, onSignedOut }) {
       </div>}
     </div>
     {gate.message && <p className="prose gate-panel-message">{gate.message}</p>}
-    {gate.details && <pre className="gate-details">{gate.details}</pre>}
+    {gate.details && <MarkdownText text={gate.details} className="gate-details" />}
     {canRun && <div className="gate-panel-controls">
       <input
         type="text"
@@ -645,11 +675,11 @@ function ReviewFeedback({ review }) {
       <ShieldAlert className="size-4" aria-hidden="true" />
       {needsDecision ? "Review needs your decision" : "Review requested changes"}
     </h2>
-    {review.summary && <p className="prose">{review.summary}</p>}
+    {review.summary && <MarkdownText text={review.summary} className="prose" />}
     {findings.length > 0 && <ol role="list" aria-label="Open findings">
       {findings.map((finding, index) => <li key={index}>
         {finding.file && <code>{finding.file}{finding.line > 0 && `:${finding.line}`}</code>}
-        <p className="prose">{finding.text}</p>
+        <MarkdownText text={finding.text} className="prose" />
       </li>)}
     </ol>}
     {!review.summary && !findings.length && <p className="prose">The reviewer left no further details.</p>}
@@ -721,7 +751,7 @@ function ChainedPipelines({ children = [], parentTitle = "" }) {
           </span>
           <a className="chained-gate-link" href={jobHref(child.id)}>Review gate</a>
         </div>}
-        {!waitingAtGate && child.summary && <p className={`chained-summary${childState === "failed" ? " chained-summary-failed" : ""}`}>{child.summary}</p>}
+        {!waitingAtGate && child.summary && <MarkdownText text={child.summary} className={`chained-summary${childState === "failed" ? " chained-summary-failed" : ""}`} />}
       </li>;
     })}</ol>
   </section>;
@@ -847,14 +877,15 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
     </section>}
     <MergeGatePanel ticket={ticket} />
     {state === "waiting_for_ci" && <p className="page-note" role="status">Merge handoff complete. Awaiting CI and GitHub merge confirmation.</p>}
-    {result && !failure && isFinished(state) && <section className="panel" aria-labelledby="job-result"><h2 id="job-result" className="label">Result</h2><p className="prose"><Linked text={result} /></p></section>}
-    {prompt && <details className="panel prompt"><summary className="label">Prompt</summary><p className="prose">{prompt}</p></details>}
+    {result && !failure && isFinished(state) && <section className="panel" aria-labelledby="job-result"><h2 id="job-result" className="label">Result</h2><MarkdownText text={result} className="prose" /></section>}
+    {prompt && <Prompt text={prompt} />}
     {executions.length ? executions.map(({ runs: execRuns, number, nextExecutionStartedAt }, index) => (
       <Fragment key={execRuns[0].id}>
         <Run
           runs={execRuns}
           number={number}
           presetSteps={index === 0 ? presetSteps : null}
+          knownSteps={presetSteps}
           waitingFor={index === 0 ? waitingFor : []}
           waitingForLabels={index === 0 ? waitingForLabels : []}
           held={index === 0 && state === "needs_you"}

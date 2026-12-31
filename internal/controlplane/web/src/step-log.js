@@ -27,6 +27,11 @@ export function steps(events = [], stages = [], runStatus = "") {
       decoders.clear();
       continue;
     }
+    // The runner names the agents of the step that is running.
+    if (current && event.type === "step.agents") {
+      try { current.agents = JSON.parse(event.message); } catch { /* The planned agents still show. */ }
+      continue;
+    }
     if (!current || event.type !== "process.output" || event.encoding !== "base64") continue;
     try {
       const stream = event.stream || "stdout";
@@ -74,16 +79,18 @@ export function pollEvents(run) {
 // older preset shows its own steps.
 //
 // Each step names its agents: the ones the run recorded for it, even none, and
-// otherwise the ones the preset says it runs.
+// otherwise the ones the preset says it runs. A shell step also names its
+// script, and plannedAgents counts the agents the preset expected.
 export function pipeline(presetSteps = [], ran = [], runStatus = "") {
   const going = !runStatus || runStatus === "running" || runStatus === "queued" || runStatus === "waiting";
-  const preset = presetSteps.map(step => typeof step === "string" ? { name: step, agents: [] } : { name: step.name, agents: step.agents || [] });
-  const planned = new Map(preset.map(step => [step.name, step.agents]));
+  const preset = presetSteps.map(step => typeof step === "string" ? { name: step, agents: [] } : { name: step.name, agents: step.agents || [], shell: step.shell || "" });
+  const planned = new Map(preset.map(step => [step.name, step]));
   const seen = new Map(ran.map(step => [step.name, step]));
   const names = ran.length && ran.some(step => !planned.has(step.name)) ? ran.map(step => step.name) : preset.length ? preset.map(step => step.name) : ran.map(step => step.name);
   return names.map(name => {
     const step = seen.get(name) || { name, output: "", error: "", state: going ? "pending" : "skipped" };
-    return { ...step, agentSource: Array.isArray(step.agents) ? "recorded" : "planned", agents: Array.isArray(step.agents) ? step.agents : planned.get(name) || [] };
+    const expected = planned.get(name);
+    return { ...step, agentSource: Array.isArray(step.agents) ? "recorded" : "planned", agents: Array.isArray(step.agents) ? step.agents : expected?.agents || [], shell: expected?.shell || "", plannedAgents: expected?.agents.length || 0 };
   });
 }
 

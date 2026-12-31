@@ -42,7 +42,7 @@ test("a failed job says why at the top, and a result's links can be clicked", { 
     ticket: { ...ticket, state: "done" },
     runs: [{ id: "run_1", status: "succeeded", started_at: now, ended_at: now, report: { summary: "Merged: https://github.com/owner/repo/pull/642" } }],
   });
-  assert.match(done, /Merged: <a href="https:\/\/github.com\/owner\/repo\/pull\/642" target="_blank" rel="noreferrer">https:\/\/github.com\/owner\/repo\/pull\/642<\/a>/);
+  assert.match(done, /Merged: <a href="https:\/\/github.com\/owner\/repo\/pull\/642" target="_blank" rel="noopener noreferrer">https:\/\/github.com\/owner\/repo\/pull\/642<\/a>/);
   assert.doesNotMatch(done, /job-failure/, "a job that passed shows no failure");
 });
 
@@ -670,7 +670,7 @@ test("waiting job renders Gate panel with escaped <pre> details, timing, waiting
   assert.match(asAdmin, /<section class="panel gate-panel" aria-labelledby="job-gate">/);
   assert.match(asAdmin, /<code class="gate-panel-step">approve-spec<\/code>/);
   assert.match(asAdmin, /Build this spec\?/);
-  assert.match(asAdmin, /<pre class="gate-details"># Spec\n&lt;script&gt;alert\(&#x27;xss&#x27;\)&lt;\/script&gt;&lt;img src=x onerror=alert\(1\)&gt;<\/pre>/);
+  assert.match(asAdmin, /<div class="markdown gate-details"><h1>Spec<\/h1>\s*&lt;script&gt;alert\(&#x27;xss&#x27;\)&lt;\/script&gt;&lt;img src=x onerror=alert\(1\)&gt;<\/div>/);
   assert.doesNotMatch(asAdmin, /<script>/, "gate details must never render raw HTML");
   assert.match(asAdmin, /Paused <time dateTime=/);
   assert.match(asAdmin, /Times out in <time dateTime=/);
@@ -1364,7 +1364,7 @@ test("step execution shows recorded shell, runner and requested agent model sepa
   context.after(() => server.close());
   const { JobView } = await server.ssrLoadModule("/src/job-page.jsx");
   const steps = [
-    { name: "checkout", agents: [] },
+    { name: "checkout", agents: [], shell: "checkout.sh" },
     { name: "implement", agents: [{ name: "implement", harness: "claude", model: "planned-only" }] },
     { name: "review", agents: [{ name: "review", harness: "codex" }] },
     { name: "future", agents: [{ name: "future", harness: "agy", model: "planned-next" }] },
@@ -1380,22 +1380,22 @@ test("step execution shows recorded shell, runner and requested agent model sepa
     ] }],
   });
   const nodes = [...doc.querySelectorAll(".pipeline-node")];
-  assert.match(nodes[0].textContent, /Shell · no agent recorded.*Runner: staging-worker/);
+  assert.match(nodes[0].textContent, /Shell script · checkout\.sh.*Runner: staging-worker/);
   assert.match(nodes[1].textContent, /Recorded · model.*Codex · recorded-request.*Runner: staging-worker/);
   assert.doesNotMatch(nodes[1].textContent, /planned-only/);
   assert.match(nodes[2].textContent, /Recorded · model.*Codex · default/);
-  assert.match(nodes[2].textContent, /Default model not reported/);
   assert.match(nodes[3].textContent, /Planned · requested model.*Antigravity · planned-next/);
   assert.doesNotMatch(nodes[3].textContent, /Runner:/);
   const rows = [...doc.querySelectorAll(".step-row")];
-  assert.match(rows[0].textContent, /Shell · no agent recorded.*Runner: staging-worker/);
+  assert.match(rows[0].textContent, /Shell script · checkout\.sh.*Runner: staging-worker/);
   assert.match(rows[1].textContent, /Recorded · model.*Codex · recorded-request.*Runner: staging-worker/);
   assert.doesNotMatch(rows[3].textContent, /Runner:/);
   const legacy = render({
     ticket: { ...ticket, state: "done" }, steps: [{ name: "legacy", agents: [] }],
     runs: [{ id: "run_legacy", status: "succeeded", stages: [{ name: "legacy", state: "succeeded" }] }],
   });
-  assert.match(legacy.querySelector(".pipeline-node").textContent, /Executor not recorded.*Runner not recorded/);
+  assert.match(legacy.querySelector(".pipeline-node").textContent, /legacy/);
+  assert.doesNotMatch(legacy.body.textContent, /not recorded|not reported/i);
 });
 
 test("a failed job shows open review findings above the failure and never on a rerun", async context => {
@@ -1420,4 +1420,48 @@ test("a failed job shows open review findings above the failure and never on a r
   assert.match(page("failed", "viewer"), /Review needs your decision/);
   review.verdict = "revision_needed";
   assert.match(page("failed"), /Review requested changes/);
+});
+
+test("the prompt shows as Markdown that cannot run anything, or raw", { timeout: 30000 }, async context => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  context.after(() => server.close());
+  const { JobView } = await server.ssrLoadModule("/src/job-page.jsx");
+  const body = [
+    "# Task", "", "- [x] done", "- [ ] open", "", "```sh", "just check", "```", "", "| a | b |", "| - | - |", "| 1 | 2 |", "",
+    "[docs](https://example.com/docs) [bad](javascript:alert(1)) ![pixel](https://example.com/p.png)", "",
+    "<script>alert(1)</script>", "", "<img src=x onerror=alert(2)>",
+  ].join("\n");
+  const doc = new JSDOM(renderToStaticMarkup(React.createElement(JobView, { detail: {
+    ticket: { ...ticket, state: "done" }, runs: [], entries: [{ id: 1, kind: "request", author: "alice", body, created_at: now }],
+  } }))).window.document;
+  const prompt = doc.querySelector(".prompt-body");
+  assert.equal(prompt.querySelector("h1").textContent, "Task");
+  assert.equal(prompt.querySelectorAll("input[type=checkbox]").length, 2);
+  assert.equal(prompt.querySelector("pre code").textContent, "just check\n");
+  assert.equal(prompt.querySelectorAll("td").length, 2);
+  assert.equal(prompt.querySelector("script, img"), null);
+  assert.equal([...prompt.querySelectorAll("*")].some(node => [...node.attributes].some(attribute => attribute.name.startsWith("on") || /javascript:/i.test(attribute.value))), false);
+  const link = prompt.querySelector('a[href="https://example.com/docs"]');
+  assert.equal(link.getAttribute("target"), "_blank");
+  assert.equal(link.getAttribute("rel"), "noopener noreferrer");
+  const buttons = [...doc.querySelectorAll(".prompt-tools button")].map(button => button.textContent);
+  assert.deepEqual(buttons, ["Raw", "Copy"]);
+});
+
+test("a running step shows the agents the runner named, with their command and model", { timeout: 30000 }, async context => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  context.after(() => server.close());
+  const { steps, pipeline } = await server.ssrLoadModule("/src/step-log.js");
+  const { agentTitle, runsOn } = await server.ssrLoadModule("/src/agents.js");
+  const agent = { name: "review", harness: "pi", command: "omp-astra.sh", model: "openai-codex/gpt-6.3-astra", model_source: "reported" };
+  const running = steps([
+    { type: "step.started", message: "name=review" },
+    { type: "step.agents", message: JSON.stringify([agent]) },
+  ], [], "running");
+  const [node] = pipeline([{ name: "review", agents: [{ name: "planned", harness: "pi" }] }], running, "running");
+  assert.equal(node.agentSource, "recorded");
+  assert.deepEqual(node.agents, [agent]);
+  assert.equal(runsOn(agent), "omp-astra.sh");
+  assert.match(agentTitle(agent), /Model reported by omp-astra\.sh/);
+  assert.match(agentTitle({ ...agent, model_source: "settings" }), /settings file, not reported/);
 });
