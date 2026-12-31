@@ -12,7 +12,7 @@ import { MergePanel, readableConfidence, withoutConfidenceReport } from "./merge
 import { MarkdownText } from "./markdown.jsx";
 import { jobHref } from "./routes.js";
 import { Source } from "./source-mark.jsx";
-import { executionDuration, gateDecisionNote, groupExecutions, latestAction, noStepsNote, pipeline, pollEvents, runSpend, spend, spendTitle, stepTime, steps, stitchExecution } from "./step-log.js";
+import { executionDuration, gateDecisionNote, groupExecutions, latestAction, noStepsNote, pipeline, pollEvents, runSpend, spend, stepTime, steps, stitchExecution } from "./step-log.js";
 import { Button } from "@/components/ui/button";
 import { CILine } from "./ci-line.jsx";
 import { MergeAction } from "./merge-action.jsx";
@@ -346,7 +346,7 @@ function Step({ step, chosen, now, eventsLoaded = true }) {
         : gateNote
           ? <span className="step-note" title={gateNote}>{gateNote}</span>
           : <span className="step-error" />}
-      <span className="step-spend" title={spendTitle(step.cost_unknown)}>{spend(step)}</span>
+      <span className="step-spend">{spend(step)}</span>
       <span className="step-time">{stepStatusText(step, now, false)}</span>
       <ChevronRight className="step-chevron size-4" aria-hidden="true" />
     </button>
@@ -402,7 +402,7 @@ function Run({ runs, number, presetSteps, knownSteps = [], waitingFor, waitingFo
       <span>{statusText}</span>
       {firstRun.resume_from_step && <span>resumed from {firstRun.resume_from_step}</span>}
       {duration && <span>{duration}</span>}
-      {runSpend(allStages) && <span title={spendTitle(allStages.some(stage => stage.cost_unknown))}>{runSpend(allStages)}</span>}
+      {runSpend(allStages) && <span>{runSpend(allStages)}</span>}
     </div>
     {patchRun && <p className="run-patch">
       <a href={`/api/v1/runs/${encodeURIComponent(patchRun.id)}/patch`} download><Download className="size-3.5" aria-hidden="true" />Download the change as a patch</a>
@@ -846,7 +846,6 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
   const retryStep = resumableStep(state, runs[runs.length - 1], presetSteps);
   const elapsedMillis = typeof figures?.elapsed === "number" && figures.elapsed > 0 ? figures.elapsed / 1e6 : 0;
   const totalElapsed = elapsedMillis > 0 ? formatDuration(elapsedMillis) : "";
-  const totalCostUnknown = runs.some(run => (run.stages || []).some(stage => stage.cost_unknown));
   // The tokens and reported cost are the server's totals; the rest adds up here.
   const totalSpend = figures ? runSpend(runs.flatMap(run => run.stages || []), figures) : "";
   const waitingWarning = waitingFor.length > 0 && waitingForLabels.length > 0
@@ -899,7 +898,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       <div><dt>Pull request</dt><dd>{pr ? <PullRequest ticket={ticket} link={pr} /> : noPullRequest(state)}</dd></div>
       {totalElapsed && <div><dt>Run time</dt><dd title="Combined run time across attempts, excluding wait time">{totalElapsed}</dd></div>}
       {ticket.merged_at && <div><dt>Start to merge</dt><dd>{formatDuration(Date.parse(ticket.merged_at) - Date.parse(ticket.created_at))}</dd></div>}
-      {totalSpend && <div><dt>Spend</dt><dd title={spendTitle(totalCostUnknown)}>{totalSpend}</dd></div>}
+      {totalSpend && <div><dt>Spend</dt><dd>{totalSpend}</dd></div>}
       <div><dt>Started by</dt><dd>{ticket.created_by}</dd></div>
       <div><dt>Created</dt><dd><time dateTime={ticket.created_at}>{relativeTime(ticket.created_at)}</time></dd></div>
     </dl>

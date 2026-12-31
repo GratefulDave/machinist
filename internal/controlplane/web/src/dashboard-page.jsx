@@ -27,10 +27,7 @@ const prSeries = [
   { key: "merged", label: "Merged", color: "var(--chart-2)" },
 ];
 
-const spendSeries = [
-  { key: "cost", label: "Reported spend", color: "var(--chart-1)" },
-  { key: "estimated_cost", label: "Estimated (list price)", color: "var(--chart-2)" },
-];
+const spendSeries = [{ key: "spend", label: "Spend", color: "var(--chart-1)" }];
 
 // Sparkline is a subtle Grafana-style daily trend layer anchored along the
 // bottom edge behind a tile's text. The exact numbers live in the charts and
@@ -177,7 +174,7 @@ function MergedJobs({ jobs = [], days }) {
             <td>{job.merged_in ? `Merged in #${job.merged_in}` : `#${job.pr_number}`}</td>
             <td>{new Date(job.merged_at).toLocaleString()}</td>
             <td>{formatDuration(job.millis)}</td>
-            <td>{job.priced ? formatSpend({ cost: job.cost, has_cost: job.cost > 0 || !job.estimated_cost, estimated_cost: job.estimated_cost }) : "Price not known"}</td>
+            <td>{job.priced ? formatSpend({ cost: job.cost, has_cost: true, estimated_cost: job.estimated_cost }) : "Price not known"}</td>
           </tr>)}</tbody>
         </table></div>
     </div>
@@ -266,13 +263,11 @@ function ModelName({ entry }) {
   </span>;
 }
 
-const estimateNote = "Estimates are list prices for agents that report no cost, not what was charged";
-
-// totalSpend is reported plus estimated dollars, for ordering and shares only.
+// totalSpend is reported plus list-price dollars.
 const totalSpend = entry => (entry?.cost || 0) + (entry?.estimated_cost || 0);
 
 function SpendCell({ entry }) {
-  return <span className="spend-cell" title={entry?.estimated_cost > 0 ? estimateNote : undefined}>
+  return <span className="spend-cell">
     <span>{formatSpend(entry)}</span>
   </span>;
 }
@@ -356,7 +351,6 @@ function ModelsTab({ current }) {
   const stepNames = [...new Set((current.model_steps || []).map(row => row.step).filter(Boolean))];
   const activeStep = stepNames.includes(stepFilter) ? stepFilter : "";
   const rows = byStep && activeStep ? allRows.filter(row => row.step === activeStep) : allRows;
-  const hasEstimate = rows.some(row => row.estimated_cost > 0);
 
   return <section className="panel model-table" aria-labelledby="models-heading">
     <div className="chart-head">
@@ -410,7 +404,6 @@ function ModelsTab({ current }) {
         </tbody>
       </table>
     </div> : <p className="page-note">No model steps ran in the last {current.days} days.</p>}
-    {hasEstimate && <p className="spend-note">{estimateNote}.</p>}
   </section>;
 }
 
@@ -428,7 +421,7 @@ function SpendGroupTable({ id, title, groups = [] }) {
             <td>{formatCount(group.runs)}</td>
             <td>{formatCount(group.merged_prs)}</td>
             <td><SpendCell entry={group} /></td>
-            <td>{formatCostPerPR(perPR, { mergedPRs: group.merged_prs, costUnknown: group.cost_unknown, estimated: group.estimated_cost, tokens: group.tokens })}</td>
+            <td>{formatCostPerPR(perPR, { mergedPRs: group.merged_prs, estimated: group.estimated_cost, tokens: group.tokens })}</td>
             <td>{formatTokens(group.tokens)}</td>
           </tr>;
         })}</tbody>
@@ -452,16 +445,16 @@ function SpendingTab({ current }) {
   return <>
     <div className="stat-tiles stat-tiles-4">
       <StatTile label="Total spend this month" value={formatSpend(mtd)} detail={mtdDetail} />
-      <StatTile label={`Spend (${current.days} days)`} value={formatSpend(rangeSpend)} detail={current.estimated_cost > 0 ? `${rangeDetail} · trend includes estimates` : rangeDetail} trend={current.daily.map(totalSpend)} />
+      <StatTile label={`Spend (${current.days} days)`} value={formatSpend(rangeSpend)} detail={rangeDetail} trend={current.daily.map(totalSpend)} />
       <StatTile label={tokenOnlyPerPR ? "Tokens per merged PR" : "Cost per merged PR"}
-        value={formatCostPerPR(current.cost_per_merged_pr, { mergedPRs: current.prs?.merged || 0, costUnknown: current.cost_unknown || 0, estimated: current.estimated_cost || 0, tokens: current.tokens || 0 })}
+        value={formatCostPerPR(current.cost_per_merged_pr, { mergedPRs: current.prs?.merged || 0, estimated: current.estimated_cost || 0, tokens: current.tokens || 0 })}
         detail={perPRDetail} />
       <StatTile label={`Tokens (${current.days} days)`} value={formatTokens(current.tokens)} detail={tokensDetail} />
     </div>
-    <ColumnChart id="spend-chart" title="Daily spend" days={current.daily} series={spendSeries}
+    <ColumnChart id="spend-chart" title="Daily spend" days={current.daily.map(day => ({ ...day, spend: totalSpend(day) }))} series={spendSeries}
       formatTick={tick => formatUSD(tick)}
-      formatValue={(_, day, key) => key === "estimated_cost" ? (day.estimated_cost > 0 ? `est. ${formatUSD(day.estimated_cost)}` : "None yet") : formatSpend({ ...day, estimated_cost: 0 })}
-      note={<p className="chart-note">Total <b>{formatSpend(rangeSpend)}</b>{current.estimated_cost > 0 ? ` · ${estimateNote}` : ""}</p>}
+      formatValue={(_, day) => formatSpend(day)}
+      note={<p className="chart-note">Total <b>{formatSpend(rangeSpend)}</b></p>}
       tooltipExtra={day => <>
         {day.tokens > 0 && <span>Tokens <b>{formatTokens(day.tokens)}</b></span>}
       </>} />
@@ -469,7 +462,7 @@ function SpendingTab({ current }) {
       <h2 id="spend-models-table" className="chart-title">Spend by model</h2>
       {modelsBySpend.length ? <div className="table-scroll">
         <table>
-          <thead><tr><th scope="col">Harness &amp; model</th><th scope="col">Steps</th><th scope="col">Total spend</th><th scope="col">Median cost</th><th scope="col">Tokens</th><th scope="col">{current.estimated_cost > 0 ? "Share of spend and estimates" : "Share of spend"}</th></tr></thead>
+          <thead><tr><th scope="col">Harness &amp; model</th><th scope="col">Steps</th><th scope="col">Total spend</th><th scope="col">Median cost</th><th scope="col">Tokens</th><th scope="col">Share of spend</th></tr></thead>
           <tbody>{modelsBySpend.map(row => <tr key={`${row.harness}:${row.model}:${row.command || ""}`}>
             <th scope="row"><ModelName entry={row} /></th>
             <td>{formatCount(row.steps)}</td>

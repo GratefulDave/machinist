@@ -1,4 +1,4 @@
-import { formatTokens } from "./dashboard.js";
+import { formatTokens, formatUSD } from "./dashboard.js";
 import { formatDuration } from "./jobs.js";
 
 // A step keeps the end of its output, which is where a failure shows.
@@ -388,51 +388,28 @@ export function stitchExecution(runs = [], eventsByRun = {}, { ticket = null, en
   return { list, restores, orphanRestores, activeRestore, status };
 }
 
-// unpriced is whether a step spent money that is in neither its reported cost
-// nor its estimate, in part or whole.
-export function unpriced({ cost_unknown: unknown, estimated_cost: estimated, no_list_price: noPrice } = {}) {
-  return !!unknown && (!(estimated > 0) || !!noPrice);
-}
-
-// unlisted names the models of steps that have no list price.
-function unlisted(stages) {
-  const names = stages.filter(stage => stage.no_list_price).flatMap(stage => (stage.agents || []).map(agent => agent.model || agent.name));
-  return [...new Set(names)].join(", ");
-}
-
-// spend says what a step or a run spent: its tokens, the reported cost and,
-// for agents that report none, the list price as an estimate.
-export function spend(figures = {}) {
-  const { tokens, cost, estimated_cost: estimated, no_list_price: noPrice } = figures;
-  const models = figures.unlisted ?? unlisted([figures]);
-  const plus = (figures.unpriced ?? unpriced(figures)) ? "+" : "";
+// spend says what a step or a run spent: its tokens and one dollar figure, the
+// reported cost plus the list price for agents that report none.
+export function spend({ tokens, cost, estimated_cost: estimated, cost_unknown: unknown } = {}) {
+  const spent = (cost || 0) + (estimated || 0);
   const parts = [];
   if (tokens) parts.push(`${formatTokens(tokens)} tokens`);
-  if (cost != null) parts.push(`$${cost.toFixed(2)}${plus}`);
-  if (estimated > 0) parts.push(`est. $${estimated.toFixed(2)}${cost == null ? plus : ""}`);
-  if (noPrice) parts.push(models ? `no list price for ${models}` : "no list price");
-  // Spend with no price and no listed cause was stored as a token total only.
-  else if (plus) parts.push("price not known: no token counts were kept");
+  if (spent > 0 || (cost != null && !unknown)) parts.push(formatUSD(spent));
+  else if (unknown) parts.push("Price not known");
   return parts.join(" · ");
 }
 
-// runSpend adds up the spend of a run's steps.
+// runSpend adds up the spend of a run's steps. A step with no price is left out.
 export function runSpend(stages = [], totals) {
-  let tokens = 0, cost = null, estimated = 0, noPrice = false, missing = false;
+  let tokens = 0, cost = null, estimated = 0;
   for (const stage of stages) {
     tokens += stage.tokens || 0;
     if (stage.cost != null) cost = (cost || 0) + stage.cost;
     estimated += stage.estimated_cost || 0;
-    noPrice ||= !!stage.no_list_price;
-    missing ||= unpriced(stage);
   }
   if (totals) ({ tokens, cost } = totals);
-  return spend({ tokens, cost, estimated_cost: estimated, no_list_price: noPrice, unpriced: missing, unlisted: unlisted(stages) });
-}
-
-// spendTitle explains a cost that leaves part of the spend out.
-export function spendTitle(unknown) {
-  return unknown ? "An agent here reports no cost. An estimate is its list price, not a charge" : undefined;
+  if (!((cost || 0) + estimated > 0) && stages.some(stage => stage.cost_unknown)) cost = null;
+  return spend({ tokens, cost, estimated_cost: estimated });
 }
 
 // noStepsNote is what a run with no steps to show says. Its events may still

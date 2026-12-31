@@ -39,30 +39,26 @@ test("an Oh My Pi row without a reported model is named by its profile", () => {
 });
 
 test("spend formatting never presents unknown-cost harnesses as $0.00", () => {
-  assert.equal(formatUSD(0.004), "$0.004");
+  assert.equal(formatUSD(0.004), "$0.00");
   assert.equal(formatUSD(0.42), "$0.42");
   assert.equal(formatUSD(1234.5), "$1,234.50");
   assert.equal(formatUSD(null), "None yet");
 
   assert.equal(formatSpend({ cost: 12.5, has_cost: true }), "$12.50");
-  assert.equal(formatSpend({ cost: 12.5, has_cost: true, cost_unknown: 2 }), "$12.50+");
-  assert.equal(formatSpend({ cost: 12.5, has_cost: true, estimated_cost: 1.23 }), "$12.50 + est. $1.23");
-  assert.equal(formatSpend({ cost: 5, has_cost: true, cost_unknown: 40, estimated_cost: 0.02 }), "$5.00+ + est. $0.02");
-  assert.equal(formatSpend({ estimated_cost: 1.23, tokens: 45_000 }), "est. $1.23");
-  assert.equal(formatSpend({ cost_unknown: 3, estimated_cost: 1.23, tokens: 45_000 }), "est. $1.23+");
-  assert.equal(formatSpend({ cost_unknown: 3, tokens: 45_000 }), "45k tokens");
+  assert.equal(formatSpend({ cost: 12.5, has_cost: true, cost_unknown: 2 }), "$12.50");
+  assert.equal(formatSpend({ cost: 202.25, has_cost: true, cost_unknown: 40, estimated_cost: 6.61 }), "$208.86");
+  assert.equal(formatSpend({ cost_unknown: 3, estimated_cost: 1.23, tokens: 45_000 }), "$1.23");
+  assert.equal(formatSpend({ cost_unknown: 3, tokens: 45_000 }), "Price not known");
   assert.equal(formatSpend({}), "None yet");
 
   assert.equal(formatMedianCost({ median_cost: 0.25, has_cost: true }), "$0.25");
-  assert.equal(formatMedianCost({ median_estimate: 0.5, cost_unknown: 2, tokens: 9_000 }), "est. $0.50");
-  assert.equal(formatMedianCost({ cost_unknown: 2, tokens: 9_000 }), "9.0k tokens");
-  assert.equal(formatMedianCost({ cost_unknown: 2, tokens: 9_000, no_list_price: 2 }), "9.0k tokens, no list price");
+  assert.equal(formatMedianCost({ median_estimate: 0.5, cost_unknown: 2, tokens: 9_000 }), "$0.50");
+  assert.equal(formatMedianCost({ cost_unknown: 2, tokens: 9_000 }), "Price not known");
   assert.equal(formatMedianCost({}), "None yet");
 
   assert.equal(formatCostPerPR(1.5, { mergedPRs: 2 }), "$1.50");
-  assert.equal(formatCostPerPR(1.5, { mergedPRs: 2, estimated: 1 }), "$1.50 + est. $0.50");
-  assert.equal(formatCostPerPR(1.5, { mergedPRs: 2, estimated: 1, costUnknown: 4 }), "$1.50+ + est. $0.50");
-  assert.equal(formatCostPerPR(null, { mergedPRs: 2, estimated: 1 }), "est. $0.50");
+  assert.equal(formatCostPerPR(1.5, { mergedPRs: 2, estimated: 1 }), "$2.00");
+  assert.equal(formatCostPerPR(null, { mergedPRs: 2, estimated: 1 }), "$0.50");
   assert.equal(formatCostPerPR(null, { mergedPRs: 3, tokens: 15_300_000 }), "5.1M tokens / PR");
   assert.equal(formatCostPerPR(null, { mergedPRs: 0, tokens: 50_000 }), "None yet");
 });
@@ -370,7 +366,7 @@ test("Dashboard tabs show Overview, Models (with By step & cost_unknown), Spendi
   const modelRows = [...document.querySelectorAll("#panel-models tbody tr")];
   assert.equal(modelRows.length, 2);
   assert.match(modelRows[0].textContent, /claude-opus-5-5.*Claude Code.*5 \/ 6.*83%.*75%.*1m 30s.*\$0\.95.*\$6\.00.*120k.*1\.5.*25% rework/);
-  assert.match(modelRows[1].textContent, /gemini-4-neon-high.*Antigravity.*3 \/ 4.*100%.*100%.*45s.*240k tokens.*240k tokens.*240k.*0\.5/);
+  assert.match(modelRows[1].textContent, /gemini-4-neon-high.*Antigravity.*3 \/ 4.*100%.*100%.*45s.*Price not known.*Price not known.*240k.*0\.5/);
   assert.doesNotMatch(modelRows[1].textContent, /\$0\.00/, "unmetered harness must never display $0.00");
 
   // Toggle "By step" and filter to "review".
@@ -385,19 +381,19 @@ test("Dashboard tabs show Overview, Models (with By step & cost_unknown), Spendi
   await act(async () => document.querySelector("#tab-spending").click());
   await eventually(() => assert.ok(document.querySelector('[role="tabpanel"]#panel-spending')));
   const spendText = document.querySelector("#panel-spending").textContent;
-  assert.match(spendText, /Total spend this month.*\$18\.50\+.*Nov 2026/);
-  assert.match(spendText, /Spend \(14 days\).*\$6\.00\+/);
-  assert.match(spendText, /Cost per merged PR.*\$2\.00\+/);
+  assert.match(spendText, /Total spend this month.*\$18\.50Nov 2026/);
+  assert.match(spendText, /Spend \(14 days\).*\$6\.00\d/);
+  assert.match(spendText, /Cost per merged PR.*\$2\.00\d/);
   assert.ok(document.querySelector('[aria-labelledby="spend-chart"]'));
   assert.ok(document.querySelector('[aria-labelledby="spend-models-table"]'));
   assert.ok(document.querySelector('[aria-labelledby="spend-repos-table"]')?.classList.contains("spend-group-table"));
   assert.ok(document.querySelector('[aria-labelledby="spend-pipelines-table"]')?.classList.contains("spend-group-table"));
   assert.equal(document.querySelector("#spend-pipelines-table")?.textContent, "Spend by pipeline");
 
-  // Hovering the last column of Daily spend shows reported spend + unreported runs.
+  // Hovering the last column of Daily spend shows one figure.
   const spendCols = document.querySelectorAll('[aria-labelledby="spend-chart"] .chart-column');
   await act(async () => spendCols[spendCols.length - 1].dispatchEvent(new window.MouseEvent("mouseover", { bubbles: true })));
-  await eventually(() => assert.match(document.querySelector('[aria-labelledby="spend-chart"] .chart-tooltip')?.textContent || "", /\$3\.50\+.*Tokens 20k/));
+  await eventually(() => assert.match(document.querySelector('[aria-labelledby="spend-chart"] .chart-tooltip')?.textContent || "", /\$3\.50.*Tokens 20k/));
 
   // 4. Repository filter sends ?repo= and purely unmetered repo shows token/PR fallback and never displays $0.00.
   const repoSelect = document.querySelector('select[aria-label="Repository"]');

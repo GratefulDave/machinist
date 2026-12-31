@@ -30,49 +30,42 @@ export function formatTokens(value) {
   return `${(count / 1_000_000).toFixed(1)}M`;
 }
 
-// formatUSD formats a reported dollar amount: $0.004, $0.42, $12.50, $1,234.50.
+// formatUSD formats a dollar amount: $0.42, $12.50, $1,234.50.
 export function formatUSD(value) {
   if (!Number.isFinite(value)) return "None yet";
   if (value >= 1000) {
     return `$${new Intl.NumberFormat("en", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)}`;
   }
-  if (value > 0 && value < 0.01) return `$${value.toFixed(3)}`;
   return `$${value.toFixed(2)}`;
-}
-
-// joinSpend shows reported dollars and list-price estimates apart: agents on a
-// subscription are not charged the estimate.
-function joinSpend(reported, estimated, plus) {
-  return [reported, estimated > 0 ? `est. ${formatUSD(estimated)}${reported ? "" : plus}` : ""].filter(Boolean).join(" + ");
 }
 
 function tokensOnly(tokens) {
   return tokens > 0 ? `${formatTokens(tokens)} tokens` : "None yet";
 }
 
-// formatSpend displays reported and estimated USD spend, never presenting
-// unpriced runs as $0.00.
+// formatSpend displays spend as one dollar figure: the cost agents reported
+// plus the list price for those that report none. Spend with neither is left
+// out, never shown as $0.00.
 export function formatSpend({ cost = 0, has_cost: hasCost = false, cost_unknown: unknown = 0, estimated_cost: estimated = 0, tokens = 0 } = {}) {
-  // A plus marks a total that leaves out spend with no cost and no estimate.
-  const plus = unknown > 0 ? "+" : "";
-  const reported = cost > 0 ? `${formatUSD(cost)}${plus}` : hasCost && !unknown ? "$0.00" : "";
-  return joinSpend(reported, estimated, plus) || tokensOnly(tokens);
+  const spent = (cost || 0) + (estimated || 0);
+  if (spent > 0 || (hasCost && !unknown)) return formatUSD(spent);
+  return unknown > 0 || tokens > 0 ? "Price not known" : "None yet";
 }
 
-// formatMedianCost displays median per-step cost: reported, else estimated,
-// else the tokens, saying when the model has no list price.
-export function formatMedianCost({ median_cost: medianCost, median_estimate: medianEstimate, has_cost: hasCost = false, tokens = 0, no_list_price: noPrice = 0 } = {}) {
-  if (Number.isFinite(medianCost) && (hasCost || medianCost > 0)) return formatUSD(medianCost);
-  if (medianEstimate > 0) return `est. ${formatUSD(medianEstimate)}`;
-  return noPrice > 0 ? `${tokensOnly(tokens)}, no list price` : tokensOnly(tokens);
+// formatMedianCost displays the median per-step cost, from reported cost or
+// else list price.
+export function formatMedianCost({ median_cost: medianCost, median_estimate: medianEstimate, has_cost: hasCost = false, tokens = 0 } = {}) {
+  if (medianCost > 0) return formatUSD(medianCost);
+  if (medianEstimate > 0) return formatUSD(medianEstimate);
+  if (hasCost && Number.isFinite(medianCost)) return formatUSD(medianCost);
+  return tokens > 0 ? "Price not known" : "None yet";
 }
 
 // formatCostPerPR formats cost per merged PR, falling back to tokens per merged
-// PR when no dollars are reported or estimated.
-export function formatCostPerPR(value, { mergedPRs = 0, costUnknown = 0, estimated = 0, tokens = 0 } = {}) {
-  const plus = costUnknown > 0 ? "+" : "";
-  const spent = joinSpend(Number.isFinite(value) ? `${formatUSD(value)}${plus}` : "", mergedPRs > 0 ? estimated / mergedPRs : 0, plus);
-  if (spent) return spent;
+// PR when there are no dollars.
+export function formatCostPerPR(value, { mergedPRs = 0, estimated = 0, tokens = 0 } = {}) {
+  const listed = mergedPRs > 0 && estimated > 0 ? estimated / mergedPRs : 0;
+  if (Number.isFinite(value) || listed > 0) return formatUSD((Number.isFinite(value) ? value : 0) + listed);
   if (mergedPRs > 0 && tokens > 0) return `${formatTokens(Math.round(tokens / mergedPRs))} tokens / PR`;
   return "None yet";
 }
