@@ -1008,7 +1008,10 @@ func (s *Store) modelStats(ctx context.Context, stats *Stats, first time.Time, r
 		if stats.Models[a].Harness != stats.Models[b].Harness {
 			return stats.Models[a].Harness < stats.Models[b].Harness
 		}
-		return stats.Models[a].Model < stats.Models[b].Model
+		if stats.Models[a].Model != stats.Models[b].Model {
+			return stats.Models[a].Model < stats.Models[b].Model
+		}
+		return stats.Models[a].Command < stats.Models[b].Command
 	})
 
 	stats.ModelSteps = make([]ModelStats, 0, len(byStep))
@@ -1029,7 +1032,10 @@ func (s *Store) modelStats(ctx context.Context, stats *Stats, first time.Time, r
 		if stats.ModelSteps[a].Harness != stats.ModelSteps[b].Harness {
 			return stats.ModelSteps[a].Harness < stats.ModelSteps[b].Harness
 		}
-		return stats.ModelSteps[a].Model < stats.ModelSteps[b].Model
+		if stats.ModelSteps[a].Model != stats.ModelSteps[b].Model {
+			return stats.ModelSteps[a].Model < stats.ModelSteps[b].Model
+		}
+		return stats.ModelSteps[a].Command < stats.ModelSteps[b].Command
 	})
 	return nil
 }

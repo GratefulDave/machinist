@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/owainlewis/machinist/internal/prices"
@@ -115,12 +116,21 @@ func (s *Store) PriceStages(ctx context.Context) error {
 	return nil
 }
 
+func negative(use protocol.TokenUse) bool {
+	return min(use.Input, use.CacheRead, use.CacheWrite, use.Output) < 0
+}
+
 // priceStage estimates what a step spent and did not report. With tokens by
 // kind it is one figure. With only the total it is a range, from every token
 // read from cache to every token written as output. A step whose model has no
 // price says so and is never counted as free.
 func priceStage(stage *protocol.StageResult, list prices.List) {
 	stage.EstimatedCostHigh = nil
+	// Counts below zero are not tokens: neither they nor what a runner made
+	// of them is kept.
+	if slices.ContainsFunc(stage.Unpriced, negative) {
+		stage.Unpriced, stage.EstimatedCost = nil, nil
+	}
 	if !stage.CostUnknown {
 		return
 	}
@@ -156,10 +166,11 @@ func priceStage(stage *protocol.StageResult, list prices.List) {
 		}
 		low, high = min(low, price.CacheRead), max(high, price.Output)
 	}
-	// Part of the total may already be in a reported cost.
-	if stage.Cost != nil {
-		low = 0
-	}
 	low, high = low*float64(*stage.Tokens)/1e6, high*float64(*stage.Tokens)/1e6
+	// Part of the total may already be in a reported cost, which the range
+	// then leaves out.
+	if stage.Cost != nil {
+		low, high = 0, max(high-*stage.Cost, 0)
+	}
 	stage.EstimatedCost, stage.EstimatedCostHigh, stage.NoListPrice = &low, &high, false
 }

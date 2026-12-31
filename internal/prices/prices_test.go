@@ -10,7 +10,7 @@ import (
 // providers is a small models.dev file with every provider Parse requires.
 const providers = `{
  "openai":{"models":{"gpt-6.2-sol":{"cost":{"input":2,"output":10,"cache_read":0.1,"cache_write":2.5}},
-   "bad":{"cost":{"input":-1,"output":10}},"text":{"cost":{"input":"2","output":10}},"huge":{"cost":{"input":1e9,"output":1}},"free":{}}},
+   "bad":{"cost":{"input":-1,"output":10}},"text":{"cost":{"input":"2","output":10}},"huge":{"cost":{"input":1e9,"output":1}},"free":{},"zero":{"cost":{"input":0,"output":0}}}},
  "google":{"models":{"gemini-4-neon":{"cost":{"input":3,"output":15,"cache_read":0.15}}}},
  "anthropic":{"models":{"claude-opus-5-6":{"cost":{"input":4,"output":20}}}},
  "xai":{"models":{"grok-4.7":{"cost":{"input":2,"output":6}}}},
@@ -34,8 +34,16 @@ func TestParseKeepsOnlySensiblePrices(t *testing.T) {
 			t.Errorf("%s: %v %v, want input %v", model, price, ok, want)
 		}
 	}
-	// A cache price that is not listed is the input price.
-	if price, _ := list.Find("gemini-4-neon"); price.CacheWrite != 3 || price.CacheRead != 0.15 {
+	// A cache write price that is not listed is the built-in one, else the
+	// input price.
+	if price, _ := list.Find("claude-opus-5-6"); price.CacheWrite != 4 || price.CacheRead != 4 {
+		t.Errorf("opus = %+v", price)
+	}
+	// A model listed at nothing has no list price.
+	if _, ok := list.Find("openai/zero"); ok {
+		t.Error("a model listed at 0 has a price")
+	}
+	if price, _ := list.Find("gemini-4-neon"); price.CacheWrite != 3.75 || price.CacheRead != 0.15 {
 		t.Errorf("neon = %+v", price)
 	}
 	for _, model := range []string{"Gemini Neon (High)", "openrouter/gpt-6.2-sol", ""} {

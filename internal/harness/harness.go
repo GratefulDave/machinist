@@ -388,9 +388,22 @@ func Run(ctx context.Context, format Formatter, command []string, stdin io.Reade
 		// The model running is the last one recorded, by now the reported one.
 		if agents := readUsage(usagePath).Agents; usage.CostUnknown && usage.Split != (Split{}) && len(agents) > 0 {
 			model := agents[len(agents)-1].Model
-			cost, priced := estimate(model, usage.Split)
-			usage.Estimate, usage.NoListPrice = cost, !priced
-			usage.Unpriced = []protocol.TokenUse{usage.Split.use(model)}
+			// A harness that names no model per message ran on one.
+			if len(usage.Unpriced) == 0 {
+				usage.Unpriced = []protocol.TokenUse{usage.Split.use(model)}
+			}
+			for i := range usage.Unpriced {
+				use := &usage.Unpriced[i]
+				if use.Model == "" {
+					use.Model = model
+				}
+				cost, priced := estimate(*use)
+				usage.Estimate += cost
+				usage.NoListPrice = usage.NoListPrice || !priced
+			}
+		} else {
+			// Reported as cost, so not to be priced again.
+			usage.Unpriced = nil
 		}
 		addUsage(usagePath, *usage)
 	}

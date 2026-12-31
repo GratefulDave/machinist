@@ -2684,6 +2684,7 @@ func (s *Store) CompleteRun(ctx context.Context, completion RunCompletion, decid
 				}
 				agents = string(body)
 			}
+			priceStage(&stage, list)
 			split := ""
 			if len(stage.Unpriced) > 0 {
 				body, err := json.Marshal(stage.Unpriced)
@@ -2692,7 +2693,6 @@ func (s *Store) CompleteRun(ctx context.Context, completion RunCompletion, decid
 				}
 				split = string(body)
 			}
-			priceStage(&stage, list)
 			if _, err = tx.ExecContext(ctx, `INSERT INTO run_stages(run,position,name,kind,state,outcome,tokens,cost,cost_unknown,duration_millis,error,agents,estimated_cost,no_list_price,estimated_cost_high,token_split) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				run.ID, position, stage.Name, stage.Kind, stage.State, stage.Outcome, stage.Tokens, stage.Cost, boolToInt(stage.CostUnknown), stage.DurationMillis, stage.Error, agents, stage.EstimatedCost, boolToInt(stage.NoListPrice), stage.EstimatedCostHigh, split); err != nil {
 				return err

@@ -12,12 +12,12 @@ func (s Split) use(model string) protocol.TokenUse {
 	return protocol.TokenUse{Model: model, Input: s.Input, CacheRead: s.CacheRead, CacheWrite: s.CacheWrite, Output: s.Output}
 }
 
-// estimate is what split costs at model's list price, if it has one. The
+// estimate is what use costs at its model's list price, if it has one. The
 // control plane prices it again with the current list.
-func estimate(model string, split Split) (float64, bool) {
-	price, ok := prices.Builtin().Find(model)
+func estimate(use protocol.TokenUse) (float64, bool) {
+	price, ok := prices.Builtin().Find(use.Model)
 	if !ok {
 		return 0, false
 	}
-	return price.Cost(split.use(model)), true
+	return price.Cost(use), true
 }

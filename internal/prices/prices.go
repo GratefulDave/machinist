@@ -70,7 +70,7 @@ func Parse(body []byte) (List, error) {
 	if err := json.Unmarshal(body, &providers); err != nil {
 		return nil, fmt.Errorf("price file is not valid: %w", err)
 	}
-	list := List{}
+	list, builtin := List{}, Builtin()
 	found := map[string]bool{}
 	for provider, entry := range providers {
 		for model, described := range entry.Models {
@@ -83,8 +83,13 @@ func Parse(body []byte) (List, error) {
 			if json.Unmarshal(described.Cost, &cost) != nil || cost.Input == nil || cost.Output == nil {
 				continue
 			}
-			// A cache price a provider does not list is the input price.
+			key := strings.ToLower(provider + "/" + model)
+			// A cache price a provider does not list is the input price, or
+			// for writes the built-in one when there is one.
 			price := Price{Input: *cost.Input, Output: *cost.Output, CacheRead: *cost.Input, CacheWrite: *cost.Input}
+			if known, ok := builtin[key]; ok {
+				price.CacheWrite = known.CacheWrite
+			}
 			if cost.CacheRead != nil {
 				price.CacheRead = *cost.CacheRead
 			}
@@ -94,7 +99,7 @@ func Parse(body []byte) (List, error) {
 			if !sensible(price.Input) || !sensible(price.Output) || !sensible(price.CacheRead) || !sensible(price.CacheWrite) {
 				continue
 			}
-			list[strings.ToLower(provider+"/"+model)] = price
+			list[key] = price
 			found[provider] = true
 		}
 	}
@@ -136,9 +141,10 @@ func (l List) Find(model string) (Price, bool) {
 	if alias, ok := providerNames[provider]; ok {
 		provider = alias
 	}
-	if price, ok := l[provider+"/"+rest]; ok {
-		return price, true
+	price, ok := l[provider+"/"+rest]
+	if !ok {
+		price, ok = l[provider+"/"+thinkingLevel.ReplaceAllString(rest, "")]
 	}
-	price, ok := l[provider+"/"+thinkingLevel.ReplaceAllString(rest, "")]
-	return price, ok
+	// A model listed at nothing has no list price.
+	return price, ok && (price.Input > 0 || price.Output > 0)
 }

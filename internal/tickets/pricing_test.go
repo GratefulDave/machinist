@@ -63,6 +63,31 @@ func TestStepsWithOnlyATokenTotalGetARange(t *testing.T) {
 	}
 }
 
+func TestARangeLeavesOutWhatWasReported(t *testing.T) {
+	store := openStore(t)
+	id := createTicket(t, store, "api:mixed")
+	runTo(t, store, id, Transition{State: StateDone}, protocol.StageResult{Name: "implement", State: RunSucceeded,
+		Tokens: int64Ptr(1_000_000), Cost: float64Ptr(4), CostUnknown: true,
+		Agents: []protocol.Agent{{Name: "implement", Harness: "pi", Model: "openai-codex/gpt-6.2-sol"}}})
+	got := onlyStage(t, store, id)
+	if got.EstimatedCost == nil || got.EstimatedCostHigh == nil || *got.EstimatedCost != 0 || math.Abs(*got.EstimatedCostHigh-6) > 1e-9 {
+		t.Fatalf("stage = %+v", got)
+	}
+}
+
+func TestNegativeTokenCountsAreRejected(t *testing.T) {
+	store := openStore(t)
+	id := createTicket(t, store, "api:negative")
+	runTo(t, store, id, Transition{State: StateDone}, protocol.StageResult{Name: "implement", State: RunSucceeded,
+		Tokens: int64Ptr(1_000_000), CostUnknown: true, EstimatedCost: float64Ptr(-3),
+		Unpriced: []protocol.TokenUse{{Model: "gpt-6.2-sol", Input: 10}, {Model: "gpt-6.2-sol", Output: -5_000_000}},
+		Agents:   []protocol.Agent{{Name: "implement", Harness: "pi", Model: "openai-codex/gpt-6.2-sol"}}})
+	got := onlyStage(t, store, id)
+	if got.EstimatedCost == nil || math.Abs(*got.EstimatedCost-0.1) > 1e-9 || got.EstimatedCostHigh == nil {
+		t.Fatalf("stage = %+v", got)
+	}
+}
+
 func onlyStage(t *testing.T, store *Store, ticket Ticket) protocol.StageResult {
 	t.Helper()
 	runs, err := store.Runs(t.Context(), ticket.ID)
