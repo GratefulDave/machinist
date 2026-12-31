@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { GitMerge, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { api, SignedOutError } from "./api.js";
@@ -23,6 +23,15 @@ export function MergeAction({ ticket, canRun, onDone, onSignedOut }) {
   const [confirming, setConfirming] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const confirmation = useRef(null);
+  const trigger = useRef(null);
+  const cancelled = useRef(false);
+  // Focus follows the question in, and back to the button after Cancel.
+  useEffect(() => {
+    if (confirming) confirmation.current?.focus();
+    else if (cancelled.current) trigger.current?.focus();
+    cancelled.current = false;
+  }, [confirming]);
   // Newer job data replaces what the last request answered, and withdraws a
   // confirmation asked about what it no longer shows.
   useEffect(() => { setSent(null); setConfirming(""); }, [ticket.can_merge, ticket.merge_state, ticket.head_sha, ticket.approved_by]);
@@ -46,12 +55,16 @@ export function MergeAction({ ticket, canRun, onDone, onSignedOut }) {
         onSignedOut?.();
         return;
       }
-      setError(failure.message);
-      // A refusal often means the pull request moved, so read it again.
+      // api throws a plain Error for the server's refusal. Anything else means
+      // no answer arrived, so the request may have been accepted.
+      const lost = failure.name !== "Error";
+      const unanswered = "The connection was lost, so the merge may already have been accepted.";
+      setError(lost ? unanswered : failure.message);
+      // Either way the pull request may have moved, so read it again.
       try {
         setSent(fields((await api(`/api/v1/tickets/${encodeURIComponent(ticket.id)}`)).ticket));
       } catch {
-        // The refusal above is already shown.
+        if (lost) setError(`${unanswered} Reload the page to see where it stands.`);
       }
       onDone?.();
     } finally {
@@ -62,14 +75,14 @@ export function MergeAction({ ticket, canRun, onDone, onSignedOut }) {
 
   return <div className="merge-action">
     {note && <span className="merge-note" role="status">{note}</span>}
-    {offered && !confirming && <Button size="sm" onClick={() => { setError(""); setConfirming(job.head_sha); }}><GitMerge className="size-3.5" aria-hidden="true" />{label}</Button>}
-    {confirming && <div className="merge-confirm" role="group" aria-label={`Merge pull request #${ticket.pr_number}?`}>
+    {offered && !confirming && <Button ref={trigger} size="sm" onClick={() => { setError(""); setConfirming(job.head_sha); }}><GitMerge className="size-3.5" aria-hidden="true" />{label}</Button>}
+    {confirming && <div ref={confirmation} tabIndex={-1} className="merge-confirm" role="group" aria-label={`Merge pull request #${ticket.pr_number}?`}>
       <p>Merge pull request #{ticket.pr_number} <strong>{ticket.title || ticket.id}</strong> into {ticket.base_branch ? <code>{ticket.base_branch}</code> : "the default branch"}?</p>
       <Button size="sm" onClick={merge} disabled={busy} aria-busy={busy || undefined}>
         {busy && <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />}
         {busy ? "Sending" : `Confirm: ${label.toLowerCase()}`}
       </Button>
-      <Button variant="outline" size="sm" onClick={() => setConfirming("")} disabled={busy}>Cancel</Button>
+      <Button variant="outline" size="sm" onClick={() => { cancelled.current = true; setConfirming(""); }} disabled={busy}>Cancel</Button>
     </div>}
     {error && <p className="form-error" role="alert">{error}</p>}
   </div>;

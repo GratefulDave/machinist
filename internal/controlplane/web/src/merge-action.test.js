@@ -18,6 +18,7 @@ test("the Merge button says what it will do, confirms in the page and shows the 
   let answer;
   globalThis.fetch = async (url, init = {}) => {
     calls.push({ url, method: init.method || "GET", body: init.body });
+    if (!answer) throw new TypeError("Failed to fetch");
     if (init.method !== "POST") return { ok: true, status: 200, json: async () => ({ ticket: { ...job, head_sha: "def" } }) };
     return answer;
   };
@@ -68,8 +69,10 @@ test("the Merge button says what it will do, confirms in the page and shows the 
   await click("Merge");
   assert.match(text(), /Merge pull request #7 Fix the toasts into release\?/);
   assert.equal(calls.length, 0, "nothing is sent before confirming");
+  assert.equal(document.activeElement, document.querySelector(".merge-confirm"), "focus moves into the confirmation");
   await click("Cancel");
   assert.deepEqual(buttons(), ["Merge"]);
+  assert.equal(document.activeElement.textContent, "Merge", "focus returns to the button");
   await click("Merge");
   await click("Confirm: merge");
   assert.deepEqual(calls[0], { url: "/machinist/jobs/t_1/merge", method: "POST", body: JSON.stringify({ head_sha: "abc" }) });
@@ -86,4 +89,20 @@ test("the Merge button says what it will do, confirms in the page and shows the 
   await click("Merge");
   await click("Confirm: merge");
   assert.equal(calls[0].body, JSON.stringify({ head_sha: "def" }), "a refusal reads the job again");
+
+  const unanswered = "The connection was lost, so the merge may already have been accepted.";
+  const alert = () => document.querySelector('[role="alert"]').textContent;
+  answer = { ok: true, status: 200, json: async () => { throw new SyntaxError("Unexpected end of JSON input"); } };
+  calls.length = 0;
+  await show({});
+  await click("Merge");
+  await click("Confirm: merge");
+  assert.equal(alert(), unanswered);
+  assert.deepEqual(calls.map(call => call.method), ["POST", "GET"], "the job is read again");
+
+  answer = null;
+  await show({});
+  await click("Merge");
+  await click("Confirm: merge");
+  assert.equal(alert(), `${unanswered} Reload the page to see where it stands.`);
 });
