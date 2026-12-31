@@ -30,6 +30,9 @@ type Agent struct {
 	// approval disabled. Empty preserves the existing harness behavior.
 	CodexSandbox string
 	Prompt       string
+	// LogFile is set by the caller, not the agent file, for a harness that
+	// writes a log.
+	LogFile string
 }
 
 // AgentDefaults provides optional fallback harness and model settings for
@@ -212,7 +215,7 @@ func (a Agent) Override(harnessName, model string) (Agent, error) {
 // Command builds the agent's argv and stdin for one turn.
 func (a Agent) Command(system, prompt string) ([]string, string) {
 	found, _ := Find(a.Harness)
-	args, stdin := found.Command(Request{System: system, Prompt: prompt, Model: a.Model, CodexWorkspaceWrite: a.CodexSandbox == codexWorkspaceWrite})
+	args, stdin := found.Command(Request{System: system, Prompt: prompt, Model: a.Model, LogFile: a.LogFile, CodexWorkspaceWrite: a.CodexSandbox == codexWorkspaceWrite})
 	if a.Program != "" {
 		args[0] = a.Program
 	}
@@ -221,6 +224,9 @@ func (a Agent) Command(system, prompt string) ([]string, string) {
 
 // Format is the agent's harness's formatter.
 func (a Agent) Format() Formatter {
+	if a.Harness == "agy" {
+		return Agy{LogFile: a.LogFile}.Format
+	}
 	found, _ := Find(a.Harness)
 	return found.Format
 }

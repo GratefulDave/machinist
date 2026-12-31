@@ -83,7 +83,7 @@ not json at all
 
 func TestCodexFormatTurnsEventsIntoLines(t *testing.T) {
 	var out bytes.Buffer
-	usage, err := Codex{}.Format(strings.NewReader(codexStream), &out, "/work")
+	usage, err := Codex{}.Format(strings.NewReader(codexStream), &out, "/work", noReport)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestCodexReportsFailedActionsAndContinues(t *testing.T) {
 {"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}
 `
 	var out bytes.Buffer
-	usage, err := Codex{}.Format(strings.NewReader(stream), &out, "/work")
+	usage, err := Codex{}.Format(strings.NewReader(stream), &out, "/work", noReport)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ const piStream = `{"type":"agent_start"}
 
 func TestPiFormatTurnsEventsIntoLines(t *testing.T) {
 	var out bytes.Buffer
-	usage, err := Pi{}.Format(strings.NewReader(piStream), &out, "/work")
+	usage, err := Pi{}.Format(strings.NewReader(piStream), &out, "/work", noReport)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ not json at all
 
 func TestAgyFormatTurnsEventsIntoLines(t *testing.T) {
 	var out bytes.Buffer
-	usage, err := Agy{}.Format(strings.NewReader(agyStream), &out, "/work")
+	usage, err := Agy{}.Format(strings.NewReader(agyStream), &out, "/work", noReport)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestAgyFormatTurnsEventsIntoLines(t *testing.T) {
 	if out.String() != want {
 		t.Fatalf("output =\n%s\nwant\n%s", out.String(), want)
 	}
-	if usage == nil || usage.Tokens != 10933+6579 || usage.Cost != 0 || !usage.CostUnknown || usage.Model != "gemini-4-neon-high" {
+	if usage == nil || usage.Tokens != 10933+6579 || usage.Cost != 0 || !usage.CostUnknown {
 		t.Fatalf("usage = %+v", usage)
 	}
 }
@@ -212,7 +212,7 @@ a warning line
 {"event":"step_update","step_update":{"state":"ACTIVE","step_type":"agent_response","text_delta":" answer"}}
 {"event":"result","result":{"status":"ERROR","error":{"message":"authentication required"},"usage":{"total_tokens":10}}}
 `
-	usage, err := Agy{}.Format(strings.NewReader(stream), &out, "/work")
+	usage, err := Agy{}.Format(strings.NewReader(stream), &out, "/work", noReport)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,11 +257,12 @@ func TestInstalledListsTheHarnessesOnPath(t *testing.T) {
 func TestAStepShowsTheModelItsHarnessChoseAndAnUnknownCost(t *testing.T) {
 	path := filepath.Join(t.TempDir(), UsageFile)
 	RecordAgent(path, protocol.Agent{Name: "implement", Harness: "claude"})
-	addUsage(path, Usage{Tokens: 10, Cost: 0.5, Model: "claude-opus-5-5"})
+	recordModel(path, "claude-opus-5-5", protocol.ModelReported)
+	addUsage(path, Usage{Tokens: 10, Cost: 0.5})
 	RecordAgent(path, protocol.Agent{Name: "review", Harness: "agy", Model: "gemini-4-neon-high"})
-	addUsage(path, Usage{Tokens: 5, CostUnknown: true, Model: "gemini-4-neon"})
+	addUsage(path, Usage{Tokens: 5, CostUnknown: true})
 	usage := readUsage(path)
-	want := []protocol.Agent{{Name: "implement", Harness: "claude", Model: "claude-opus-5-5"}, {Name: "review", Harness: "agy", Model: "gemini-4-neon-high"}}
+	want := []protocol.Agent{{Name: "implement", Harness: "claude", Model: "claude-opus-5-5", ModelSource: protocol.ModelReported}, {Name: "review", Harness: "agy", Model: "gemini-4-neon-high"}}
 	if !slices.Equal(usage.Agents, want) || usage.Tokens != 15 || usage.Cost != 0.5 || !usage.CostUnknown {
 		t.Fatalf("usage = %+v", usage)
 	}
@@ -428,3 +429,5 @@ func TestParseAgentWithDefaultsAndRender(t *testing.T) {
 		})
 	}
 }
+
+func noReport(string, string) {}

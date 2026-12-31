@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/owainlewis/machinist/internal/protocol"
 )
 
 // Pi runs the Pi coding agent in print mode and reads its --mode json events.
@@ -28,8 +30,10 @@ type piEvent struct {
 	Args     map[string]any `json:"args"`
 	IsError  bool           `json:"isError"`
 	Message  struct {
-		Role    string `json:"role"`
-		Content []struct {
+		Role     string `json:"role"`
+		Provider string `json:"provider"`
+		Model    string `json:"model"`
+		Content  []struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
 		} `json:"content"`
@@ -50,13 +54,22 @@ type piEvent struct {
 var piEvents = map[string]bool{"agent_start": true, "agent_end": true, "turn_start": true, "turn_end": true, "message_start": true, "message_update": true, "message_end": true, "tool_execution_start": true, "tool_execution_update": true, "tool_execution_end": true}
 
 // Format copies Pi's JSON events from r to w as readable lines.
-func (Pi) Format(r io.Reader, w io.Writer, cwd string) (*Usage, error) {
+func (Pi) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usage, error) {
 	var usage *Usage
 	turns := 0
 	err := eachLine(r, w, cwd, func(line string) ([]string, bool) {
 		var e piEvent
 		if !strings.HasPrefix(line, "{") || json.Unmarshal([]byte(line), &e) != nil || !piEvents[e.Type] {
 			return nil, false
+		}
+		// Assistant messages name the provider and model that answered. omp,
+		// run as a command, writes the same events.
+		if e.Message.Role == "assistant" && e.Message.Model != "" {
+			model := e.Message.Model
+			if e.Message.Provider != "" {
+				model = e.Message.Provider + "/" + model
+			}
+			report(model, protocol.ModelReported)
 		}
 		switch e.Type {
 		case "agent_start":

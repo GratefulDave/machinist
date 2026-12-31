@@ -1,10 +1,16 @@
 package harness
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
+
+	"github.com/owainlewis/machinist/internal/protocol"
 )
 
 // Codex runs OpenAI's Codex CLI with codex exec and reads its --json events.
@@ -29,9 +35,10 @@ func (Codex) Command(request Request) ([]string, string) {
 }
 
 type codexEvent struct {
-	Type    string `json:"type"`
-	Message string `json:"message"`
-	Item    struct {
+	Type     string `json:"type"`
+	ThreadID string `json:"thread_id"`
+	Message  string `json:"message"`
+	Item     struct {
 		Type     string `json:"type"`
 		Text     string `json:"text"`
 		Command  string `json:"command"`
@@ -59,16 +66,26 @@ var codexEvents = map[string]bool{"thread.started": true, "turn.started": true, 
 
 // Format copies Codex's JSON events from r to w as readable lines. Codex
 // reports tokens but not cost, so the usage has no cost.
-func (Codex) Format(r io.Reader, w io.Writer, cwd string) (*Usage, error) {
+func (Codex) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usage, error) {
 	var usage *Usage
 	turns := 0
+	var thread, model string
+	findModel := func() {
+		if model == "" && thread != "" {
+			if model = codexSessionModel(thread); model != "" {
+				report(model, protocol.ModelReported)
+			}
+		}
+	}
 	err := eachLine(r, w, cwd, func(line string) ([]string, bool) {
 		var e codexEvent
 		if !strings.HasPrefix(line, "{") || json.Unmarshal([]byte(line), &e) != nil || !codexEvents[e.Type] {
 			return nil, false
 		}
+		findModel()
 		switch e.Type {
 		case "thread.started":
+			thread = e.ThreadID
 			return []string{"Codex started"}, true
 		case "turn.completed":
 			turns++
@@ -125,5 +142,74 @@ func (Codex) Format(r io.Reader, w io.Writer, cwd string) (*Usage, error) {
 		}
 		return nil, true
 	})
+	findModel()
+	if model == "" && thread != "" {
+		report(codexConfiguredModel(), protocol.ModelFromSettings)
+	}
 	return usage, err
+}
+
+// codexHome is where Codex keeps its config and session records.
+func codexHome() string {
+	if home := os.Getenv("CODEX_HOME"); home != "" {
+		return home
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".codex")
+}
+
+// codexSessionModel is the model in the last turn_context of a thread's
+// session record. Codex's --json events name no model, but its record of the
+// session does.
+func codexSessionModel(thread string) string {
+	// The id is part of a glob pattern, so it must be a plain one.
+	if codexHome() == "" || !codexThreadID.MatchString(thread) {
+		return ""
+	}
+	matches, _ := filepath.Glob(filepath.Join(codexHome(), "sessions", "*", "*", "*", "rollout-*-"+thread+".jsonl"))
+	if len(matches) == 0 {
+		return ""
+	}
+	file, err := os.Open(matches[0])
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	var model string
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 64<<10), maxLine)
+	for scanner.Scan() {
+		var line struct {
+			Type    string `json:"type"`
+			Payload struct {
+				Model string `json:"model"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &line) == nil && line.Type == "turn_context" && line.Payload.Model != "" {
+			model = line.Payload.Model
+		}
+	}
+	return model
+}
+
+var (
+	codexThreadID = regexp.MustCompile(`^[0-9a-zA-Z-]+$`)
+	codexModel    = regexp.MustCompile(`(?m)^model\s*=\s*"([^"]+)"`)
+)
+
+// codexConfiguredModel is the top-level model in Codex's config.toml.
+func codexConfiguredModel() string {
+	data, err := os.ReadFile(filepath.Join(codexHome(), "config.toml"))
+	if err != nil {
+		return ""
+	}
+	// Keys after the first table header belong to that table.
+	top, _, _ := strings.Cut("\n"+string(data), "\n[")
+	if match := codexModel.FindStringSubmatch(top); match != nil {
+		return match[1]
+	}
+	return ""
 }

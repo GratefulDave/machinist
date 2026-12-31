@@ -238,7 +238,7 @@ pipelines:
 			{Name: "implement", Harness: "codex", Model: "gpt-5-codex"},
 			{Name: "review", Harness: "claude", Model: ""},
 		},
-		{{Name: "custom", Harness: "codex", Model: "gpt-5-codex"}},
+		{{Name: "custom", Harness: "codex", Model: "gpt-5-codex", Command: customCodex}},
 		{{Name: "custom", Harness: "agy", Model: ""}},
 	}
 	if len(ticketView1.Steps) != len(wantStageAgents1) || len(run1.Stages) != len(wantStageAgents1) {

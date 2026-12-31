@@ -6,6 +6,8 @@ import (
 	"io"
 	"strings"
 	"time"
+
+	"github.com/owainlewis/machinist/internal/protocol"
 )
 
 // Claude runs Claude Code headless and reads its stream-json output.
@@ -21,7 +23,9 @@ func (Claude) Command(request Request) ([]string, string) {
 	return args, request.Prompt
 }
 
-func (Claude) Format(r io.Reader, w io.Writer, cwd string) (*Usage, error) { return Format(r, w, cwd) }
+func (Claude) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usage, error) {
+	return Format(r, w, cwd, report)
+}
 
 // claudeEvents are the event types Claude Code's stream-json writes. A JSON
 // line of any other type is not Claude Code's, so it passes through.
@@ -63,16 +67,15 @@ type block struct {
 
 // Format copies Claude Code's stream-json output from r to w as readable
 // lines. cwd shortens file paths in actions.
-func Format(r io.Reader, w io.Writer, cwd string) (*Usage, error) {
+func Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usage, error) {
 	var usage *Usage
-	var model string
 	err := eachLine(r, w, cwd, func(line string) ([]string, bool) {
 		var parsed event
 		if json.Unmarshal([]byte(line), &parsed) != nil || !claudeEvents[parsed.Type] {
 			return nil, false
 		}
 		if parsed.Type == "system" && parsed.Subtype == "init" && parsed.Model != "" {
-			model = parsed.Model
+			report(parsed.Model, protocol.ModelReported)
 		}
 		if parsed.Type == "result" {
 			u := parsed.Usage
@@ -85,7 +88,7 @@ func Format(r io.Reader, w io.Writer, cwd string) (*Usage, error) {
 		}
 		return describe(parsed, cwd), true
 	})
-	return withModel(usage, model), err
+	return usage, err
 }
 
 func describe(e event, cwd string) []string {

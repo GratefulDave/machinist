@@ -4,14 +4,20 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/owainlewis/machinist/internal/protocol"
 )
 
 // Agy runs Google's Antigravity CLI in print mode and reads its stream-json
 // events. agy has no system prompt flag, so the instructions come first in the
 // prompt, then the task, as with Codex. The prompt is the value of --print.
-type Agy struct{}
+// LogFile, when set, is where agy writes its log, which names the model it
+// chose; its events do not.
+type Agy struct{ LogFile string }
 
 func (Agy) Name() string { return "agy" }
 
@@ -19,6 +25,9 @@ func (Agy) Command(request Request) ([]string, string) {
 	args := []string{"agy", "--print", request.System + "\n\n# The task\n\n" + request.Prompt, "--output-format", "stream-json", "--dangerously-skip-permissions"}
 	if request.Model != "" {
 		args = append(args, "--model", request.Model)
+	}
+	if request.LogFile != "" {
+		args = append(args, "--log-file", request.LogFile)
 	}
 	return args, ""
 }
@@ -68,10 +77,16 @@ var agyExit = regexp.MustCompile(`exited with code (-?\d+)`)
 // Format copies agy's stream-json events from r to w as readable lines. The
 // agent's text arrives in pieces across a step's updates, so it is written
 // when the step is done.
-func (Agy) Format(r io.Reader, w io.Writer, cwd string) (*Usage, error) {
+func (a Agy) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usage, error) {
 	var usage *Usage
 	var model string
 	var text strings.Builder
+	found := func(name string) {
+		if name != "" && name != model {
+			model = name
+			report(name, protocol.ModelReported)
+		}
+	}
 	err := eachLine(r, w, cwd, func(line string) ([]string, bool) {
 		var e agyEvent
 		if !strings.HasPrefix(line, "{") || json.Unmarshal([]byte(line), &e) != nil || !agyEvents[e.Event] {
@@ -79,12 +94,15 @@ func (Agy) Format(r io.Reader, w io.Writer, cwd string) (*Usage, error) {
 		}
 		switch e.Event {
 		case "init":
-			model = e.Init.Model
+			found(e.Init.Model)
 			if e.Init.Model != "" {
 				return []string{"Antigravity started with " + e.Init.Model}, true
 			}
 			return []string{"Antigravity started"}, true
 		case "step_update":
+			if model == "" {
+				found(a.loggedModel())
+			}
 			step := e.Step
 			switch step.Type {
 			case "agent_response":
@@ -128,7 +146,47 @@ func (Agy) Format(r io.Reader, w io.Writer, cwd string) (*Usage, error) {
 	if said := strings.TrimSpace(text.String()); err == nil && said != "" {
 		_, err = fmt.Fprintln(w, unlinkFiles(cwd, said))
 	}
-	return withModel(usage, model), err
+	// The log names the model in use last, after any fallback.
+	found(a.loggedModel())
+	if model == "" {
+		report(agyConfiguredModel(), protocol.ModelFromSettings)
+	}
+	return usage, err
+}
+
+var agyLogModel = regexp.MustCompile(`Propagating selected model override to backend: label="([^"]+)"`)
+
+// loggedModel is the last model agy's log says it selected.
+func (a Agy) loggedModel() string {
+	if a.LogFile == "" {
+		return ""
+	}
+	data, err := os.ReadFile(a.LogFile)
+	if err != nil {
+		return ""
+	}
+	matches := agyLogModel.FindAllSubmatch(data, -1)
+	if len(matches) == 0 {
+		return ""
+	}
+	return string(matches[len(matches)-1][1])
+}
+
+// agyConfiguredModel is the model in agy's settings file.
+func agyConfiguredModel() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	data, err := os.ReadFile(filepath.Join(home, ".gemini", "antigravity-cli", "settings.json"))
+	if err != nil {
+		return ""
+	}
+	var settings struct {
+		Model string `json:"model"`
+	}
+	_ = json.Unmarshal(data, &settings)
+	return settings.Model
 }
 
 // agyError finds the words of a failed result, which may be a string or an

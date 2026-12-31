@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/owainlewis/machinist/internal/harness"
@@ -40,7 +41,82 @@ func (f *Factory) Needs(preset Preset) []string {
 	return needs
 }
 
-var agentCall = regexp.MustCompile(`machinist\s+agent\s+([A-Za-z0-9][A-Za-z0-9_-]*)`)
+// agentCall finds "machinist agent" followed by a name, or by the variable
+// that holds it.
+var agentCall = regexp.MustCompile(`machinist\s+agent\s+"?(\$\{[^}\n]*\}|\$[A-Za-z0-9_]+|[A-Za-z0-9][A-Za-z0-9_-]*)`)
+
+// assignment is a shell script giving a variable one of its arguments.
+var assignment = regexp.MustCompile(`(?m)^\s*([A-Za-z_][A-Za-z0-9_]*)="?(\$\{?[0-9]\}?)"?\s*$`)
+
+// variable is a shell variable with an optional default.
+var variable = regexp.MustCompile(`^\$\{?([A-Za-z0-9_]+)(?::?-([^}]*))?\}?$`)
+
+// expand resolves a word that is a shell variable: from values, else its
+// default. A word that is not one is returned as it is.
+func expand(word string, values map[string]string) string {
+	match := variable.FindStringSubmatch(word)
+	if match == nil {
+		return word
+	}
+	if value := values[match[1]]; value != "" {
+		return value
+	}
+	return match[2]
+}
+
+// commands splits a shell command line into its simple commands' words. A
+// quoted word that holds several words, such as the script of sh -ec, is split
+// too and follows as commands of its own.
+func commands(text string) [][]string {
+	var all, nested [][]string
+	var words []string
+	var word strings.Builder
+	var quote rune
+	depth := 0 // of ${...}, whose text is one word
+	endWord := func() {
+		if word.Len() == 0 {
+			return
+		}
+		words = append(words, word.String())
+		if strings.ContainsAny(word.String(), " \t\n") {
+			nested = append(nested, commands(word.String())...)
+		}
+		word.Reset()
+	}
+	endCommand := func() {
+		endWord()
+		if len(words) > 0 {
+			all = append(all, words)
+			words = nil
+		}
+	}
+	for _, char := range text {
+		switch {
+		case quote != 0:
+			if char == quote {
+				quote = 0
+			} else {
+				word.WriteRune(char)
+			}
+		case char == '\'' || char == '"':
+			quote = char
+		case char == '{' && strings.HasSuffix(word.String(), "$"):
+			depth++
+			word.WriteRune(char)
+		case char == '}' && depth > 0:
+			depth--
+			word.WriteRune(char)
+		case depth == 0 && strings.ContainsRune(";&|()\n", char):
+			endCommand()
+		case depth == 0 && (char == ' ' || char == '\t'):
+			endWord()
+		default:
+			word.WriteRune(char)
+		}
+	}
+	endCommand()
+	return append(all, nested...)
+}
 
 // StepScript is one file from factory/scripts/ referenced by a step's command.
 type StepScript struct {
@@ -67,41 +143,111 @@ func (f *Factory) StepScripts(step runner.Step) []StepScript {
 	return scripts
 }
 
+// StepShell names what a shell step runs: the factory scripts its command
+// names, else the start of the command itself. It is empty for a step that is
+// not shell.
+func (f *Factory) StepShell(step runner.Step) string {
+	if f == nil || step.Gate != nil || step.Trigger != nil {
+		return ""
+	}
+	var scripts, command []string
+	for _, words := range commands(withoutComments(step.Run)) {
+		if len(command) == 0 && words[0] != "set" {
+			for _, word := range words[:min(len(words), 3)] {
+				if strings.HasPrefix(word, "-") {
+					break
+				}
+				command = append(command, word)
+			}
+		}
+		for _, word := range words {
+			name := strings.TrimPrefix(word, "./")
+			if _, ok := f.Files["scripts/"+name]; ok && !slices.Contains(scripts, name) {
+				scripts = append(scripts, name)
+			}
+		}
+	}
+	// hc-wrap.sh only runs what follows it in a terminal of its own.
+	if len(scripts) > 1 {
+		scripts = slices.DeleteFunc(scripts, func(name string) bool { return name == "hc-wrap.sh" })
+	}
+	if len(scripts) > 0 {
+		return strings.Join(scripts, ", ")
+	}
+	return strings.Join(command, " ")
+}
+
 // StepAgents names the agents a step runs, in order, with any harness or model
 // override applied, so a job can show them before it starts. It reads the
 // step's command and any script from scripts/ that the command names for
-// "machinist agent <name>", leaving out shell comments. A step that runs no
-// agent, or one Machinist cannot see into, has none.
-func (f *Factory) StepAgents(step runner.Step) []protocol.Agent {
-	resolved := f.stepResolvedAgents(step)
+// "machinist agent <name>", leaving out shell comments. A name passed to a
+// script as an argument, or held in a variable, is resolved too: from the job's
+// inputs, which steps see as MACHINIST_INPUT_<NAME>, else the variable's
+// default. A step that runs no agent, or one Machinist cannot see into, has
+// none.
+func (f *Factory) StepAgents(step runner.Step, inputs ...map[string]string) []protocol.Agent {
+	resolved := f.stepResolvedAgents(step, inputs...)
 	agents := make([]protocol.Agent, 0, len(resolved))
 	for _, agent := range resolved {
-		agents = append(agents, protocol.Agent{Name: agent.Name, Harness: agent.Harness, Model: agent.Model})
+		agents = append(agents, protocol.Agent{Name: agent.Name, Harness: agent.Harness, Model: agent.Model, Command: agent.Program})
 	}
 	return agents
 }
 
-func (f *Factory) stepReferencedAgents(step runner.Step) []harness.Agent {
+func (f *Factory) stepReferencedAgents(step runner.Step, inputs ...map[string]string) []harness.Agent {
 	if f == nil || step.Gate != nil || step.Trigger != nil {
 		return nil
 	}
-	text := withoutComments(step.Run)
-	for _, word := range strings.Fields(text) {
-		if script, ok := f.Files["scripts/"+strings.TrimPrefix(word, "./")]; ok {
-			text += "\n" + withoutComments(script)
+	environment := map[string]string{}
+	for _, values := range inputs {
+		for name, value := range values {
+			environment["MACHINIST_INPUT_"+strings.ToUpper(name)] = value
+		}
+	}
+	run := withoutComments(step.Run)
+	var names []string
+	call := func(text string, values map[string]string, arguments []string) {
+		for _, match := range agentCall.FindAllStringSubmatch(text, -1) {
+			word := match[1]
+			if variable := variable.FindStringSubmatch(word); variable != nil {
+				if source, ok := values[variable[1]]; ok {
+					word = source
+				}
+			}
+			if position := variable.FindStringSubmatch(word); position != nil {
+				if index, err := strconv.Atoi(position[1]); err == nil && index >= 1 && index <= len(arguments) {
+					word = arguments[index-1]
+				}
+			}
+			names = append(names, expand(word, environment))
+		}
+	}
+	call(run, nil, nil)
+	for _, words := range commands(run) {
+		for index, word := range words {
+			script, ok := f.Files["scripts/"+strings.TrimPrefix(word, "./")]
+			if !ok {
+				continue
+			}
+			script = withoutComments(script)
+			values := map[string]string{}
+			for _, match := range assignment.FindAllStringSubmatch(script, -1) {
+				values[match[1]] = match[2]
+			}
+			call(script, values, words[index+1:])
 		}
 	}
 	agents := []harness.Agent{}
-	for _, match := range agentCall.FindAllStringSubmatch(text, -1) {
-		if agent, ok := f.Agents[match[1]]; ok {
+	for _, name := range names {
+		if agent, ok := f.Agents[name]; ok {
 			agents = append(agents, agent)
 		}
 	}
 	return agents
 }
 
-func (f *Factory) stepResolvedAgents(step runner.Step) []harness.Agent {
-	referenced := f.stepReferencedAgents(step)
+func (f *Factory) stepResolvedAgents(step runner.Step, inputs ...map[string]string) []harness.Agent {
+	referenced := f.stepReferencedAgents(step, inputs...)
 	agents := make([]harness.Agent, 0, len(referenced))
 	for _, agent := range referenced {
 		overridden, err := agent.Override(step.Harness, step.Model)

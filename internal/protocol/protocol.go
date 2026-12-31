@@ -180,7 +180,23 @@ type Agent struct {
 	Name    string `json:"name"`
 	Harness string `json:"harness"`
 	Model   string `json:"model,omitempty"`
+	// ModelSource says where Model came from: ModelReported, ModelFromSettings,
+	// or empty for the model Machinist asked for.
+	ModelSource string `json:"model_source,omitempty"`
+	// Command is the agent file's command, the program run instead of the
+	// harness's own.
+	Command string `json:"command,omitempty"`
 }
+
+// EventStepAgents is the run event that names the running step's agents. Its
+// message is the JSON of a list of Agent.
+const EventStepAgents = "step.agents"
+
+// Where an agent's model came from, when it is not the one asked for.
+const (
+	ModelReported     = "reported"
+	ModelFromSettings = "settings"
+)
 
 // Totals adds up the tokens and cost the stages reported. It returns nil for
 // each that no stage reported.

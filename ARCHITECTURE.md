@@ -205,7 +205,8 @@ choice to its image and takes any run. Settings flags pipelines that no online r
 
 Step output streams to the control plane about once a second across local, Docker, and
 Kubernetes runners. Inside a step, `machinist agent` turns the harness stream into readable
-lines and writes tokens and cost to `usage.json`. The control plane tracks each running run's
+lines and writes tokens and cost to `usage.json`, with the agent it runs and the model that
+agent reports. While the step runs, the runner sends those as `step.agents` events. The control plane tracks each running run's
 current step, start time, and latest action line so the Jobs board can show live progress.
 
 | Runner | Where steps run | Limits |

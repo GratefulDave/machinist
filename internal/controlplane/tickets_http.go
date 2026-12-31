@@ -171,7 +171,7 @@ func (s *Server) getTicket(w http.ResponseWriter, r *http.Request, _ string) {
 		return
 	}
 	loaded := s.factoryForTicket(ticket)
-	detail := map[string]any{"ticket": ticket, "entries": entries, "runs": runs, "figures": figures, "steps": presetStepsFrom(loaded, ticket.Agent, ticket.Harness, ticket.Model)}
+	detail := map[string]any{"ticket": ticket, "entries": entries, "runs": runs, "figures": figures, "steps": presetStepsFrom(loaded, ticket.Agent, ticket.Harness, ticket.Model, ticket.Vars)}
 	if ticket.State == tickets.StateFailed && len(runs) > 0 {
 		if review := s.reviewFeedback(r.Context(), runs[len(runs)-1]); review != nil {
 			detail["review"] = review
@@ -560,10 +560,10 @@ func (s *Server) factoryForTicket(ticket tickets.Ticket) *factory.Factory {
 // A queued ticket pinned before a reload uses the factory it started with. A
 // preset that is gone has none.
 func (s *Server) presetStepsForTicket(ticket tickets.Ticket) []stepView {
-	return presetStepsFrom(s.factoryForTicket(ticket), ticket.Agent, ticket.Harness, ticket.Model)
+	return presetStepsFrom(s.factoryForTicket(ticket), ticket.Agent, ticket.Harness, ticket.Model, ticket.Vars)
 }
 
-func presetStepsFrom(loaded *factory.Factory, name, harnessName, model string) []stepView {
+func presetStepsFrom(loaded *factory.Factory, name, harnessName, model string, vars map[string]string) []stepView {
 	if loaded == nil {
 		return []stepView{}
 	}
@@ -571,7 +571,7 @@ func presetStepsFrom(loaded *factory.Factory, name, harnessName, model string) [
 	if !ok {
 		return []stepView{}
 	}
-	return stepViews(loaded, preset.WithOverride(harnessName, model))
+	return stepViews(loaded, preset.WithOverride(harnessName, model), vars)
 }
 
 func presetStepIndex(preset factory.Preset, name string) int {
@@ -1284,15 +1284,17 @@ type presetStepView struct {
 }
 
 // stepView is one step and the agents it runs, with their harness and model.
+// Shell names the script or command of a shell step.
 type stepView struct {
 	Name   string           `json:"name"`
 	Agents []protocol.Agent `json:"agents"`
+	Shell  string           `json:"shell,omitempty"`
 }
 
-func stepViews(loaded *factory.Factory, preset factory.Preset) []stepView {
+func stepViews(loaded *factory.Factory, preset factory.Preset, vars map[string]string) []stepView {
 	steps := make([]stepView, 0, len(preset.Steps))
 	for _, step := range preset.Steps {
-		steps = append(steps, stepView{Name: step.Name, Agents: loaded.StepAgents(preset.EffectiveStep(step))})
+		steps = append(steps, stepView{Name: step.Name, Agents: loaded.StepAgents(preset.EffectiveStep(step), vars), Shell: loaded.StepShell(preset.EffectiveStep(step))})
 	}
 	return steps
 }

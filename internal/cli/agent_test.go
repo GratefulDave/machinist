@@ -233,12 +233,13 @@ printf '{"type":"result","num_turns":1,"total_cost_usd":0.42,"usage":{"input_tok
 		t.Fatalf("result = %+v", result)
 	}
 
-	wantReview := []protocol.Agent{{Name: "review", Harness: "agy", Model: "gemini-4-neon-high"}}
+	wantReview := []protocol.Agent{{Name: "review", Harness: "agy", Model: "gemini-4-neon-high", ModelSource: protocol.ModelReported}}
 	wantRevise := []protocol.Agent{
-		{Name: "revise", Harness: "agy", Model: "gemini-4-neon-high"},
-		{Name: "review", Harness: "agy", Model: "gemini-4-neon-high"},
+		{Name: "revise", Harness: "agy", Model: "gemini-4-neon-high", ModelSource: protocol.ModelReported},
+		{Name: "review", Harness: "agy", Model: "gemini-4-neon-high", ModelSource: protocol.ModelReported},
 	}
-	wantPublish := []protocol.Agent{{Name: "publish", Harness: "claude", Model: "opus"}}
+	// The model claude says it ran replaces the alias asked for.
+	wantPublish := []protocol.Agent{{Name: "publish", Harness: "claude", Model: "claude-opus-5-5", ModelSource: protocol.ModelReported}}
 	if !slices.Equal(result.Stages[0].Agents, wantReview) {
 		t.Fatalf("review stage agents = %+v, want %+v", result.Stages[0].Agents, wantReview)
 	}

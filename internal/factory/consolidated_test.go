@@ -1444,7 +1444,7 @@ pipelines:
 	if got := loaded.StepAgents(def.EffectiveStep(def.Steps[0])); !slices.Equal(got, []protocol.Agent{{Name: "implement", Harness: "codex", Model: "gpt-5-codex"}}) {
 		t.Fatalf("default implement StepAgents = %+v", got)
 	}
-	if got := loaded.StepAgents(def.EffectiveStep(def.Steps[4])); !slices.Equal(got, []protocol.Agent{{Name: "custom-bin", Harness: "codex", Model: "gpt-5-codex"}}) {
+	if got := loaded.StepAgents(def.EffectiveStep(def.Steps[4])); !slices.Equal(got, []protocol.Agent{{Name: "custom-bin", Harness: "codex", Model: "gpt-5-codex", Command: "/opt/codex"}}) {
 		t.Fatalf("default custom StepAgents = %+v", got)
 	}
 	if got := loaded.StepAgents(def.EffectiveStep(def.Steps[5])); !slices.Equal(got, []protocol.Agent{
@@ -1497,7 +1497,7 @@ pipelines:
 	if got := loaded.StepAgents(stepOver.EffectiveStep(stepOver.Steps[0])); !slices.Equal(got, []protocol.Agent{{Name: "implement", Harness: "codex", Model: "gpt-5-codex"}}) {
 		t.Fatalf("step-overrides implement = %+v, want codex/gpt-5-codex", got)
 	}
-	if got := loaded.StepAgents(stepOver.EffectiveStep(stepOver.Steps[6])); !slices.Equal(got, []protocol.Agent{{Name: "review-pinned", Harness: "claude", Model: "opus"}}) {
+	if got := loaded.StepAgents(stepOver.EffectiveStep(stepOver.Steps[6])); !slices.Equal(got, []protocol.Agent{{Name: "review-pinned", Harness: "claude", Model: "opus", Command: "/opt/claude"}}) {
 		t.Fatalf("step-overrides review-pinned = %+v, want claude/opus", got)
 	}
 	if got := loaded.StepAgents(stepOver.EffectiveStep(stepOver.Steps[5])); !slices.Equal(got, []protocol.Agent{
@@ -1517,7 +1517,7 @@ pipelines:
 		t.Fatalf("jobOver implement = %+v, want claude with cleared model", got)
 	}
 	// review-pinned (resolved claude/opus) with job harness=claude -> keeps opus & /opt/claude.
-	if got := loaded.StepAgents(jobOver.EffectiveStep(jobOver.Steps[6])); !slices.Equal(got, []protocol.Agent{{Name: "review-pinned", Harness: "claude", Model: "opus"}}) {
+	if got := loaded.StepAgents(jobOver.EffectiveStep(jobOver.Steps[6])); !slices.Equal(got, []protocol.Agent{{Name: "review-pinned", Harness: "claude", Model: "opus", Command: "/opt/claude"}}) {
 		t.Fatalf("jobOver review-pinned = %+v, want claude/opus", got)
 	}
 	// multi (step override pi/pi-fast) switched by job to claude -> model cleared!

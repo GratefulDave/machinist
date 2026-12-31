@@ -369,8 +369,10 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 		stopReplacing := keepTokenFresh(ctx, request, workspace, replacedAt)
 		beforeResult, _ := readControlFile(workspace.Control, "result.md")
 		stderr := &lastLine{}
+		stopWatching := watchAgents(workspace.Control, log)
 		result, err := runStep(ctx, request, step, workspace, dataDirectory, log, time.Until(deadline), stderr)
 		stopReplacing()
+		stopWatching()
 		if result.State == "" {
 			result.State = StateFailed
 		}
@@ -459,6 +461,44 @@ func savedPatch(control string) []byte {
 		return nil
 	}
 	return body
+}
+
+// agentsPoll is how often a running step's agents are read.
+const agentsPoll = 500 * time.Millisecond
+
+// watchAgents records a step.agents event whenever the agents the running step
+// recorded, or their models, change, so a job shows what is running before the
+// step ends. Calling the returned function ends the watch.
+func watchAgents(control string, log *eventLog) func() {
+	done := make(chan struct{})
+	var wait sync.WaitGroup
+	wait.Add(1)
+	go func() {
+		defer wait.Done()
+		ticker := time.NewTicker(agentsPoll)
+		defer ticker.Stop()
+		var last string
+		for {
+			// A file caught half written does not parse; the next tick reads it.
+			var usage harness.Usage
+			body, err := readControlFile(control, harness.UsageFile)
+			if err == nil && json.Unmarshal([]byte(body), &usage) == nil && len(usage.Agents) > 0 {
+				if agents, err := json.Marshal(usage.Agents); err == nil && string(agents) != last {
+					last = string(agents)
+					_ = log.append(protocol.EventStepAgents, "", last)
+				}
+			}
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		wait.Wait()
+	}
 }
 
 // stepUsage reads what the step's agent reported, which machinist agent

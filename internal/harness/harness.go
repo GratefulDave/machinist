@@ -37,9 +37,6 @@ type Usage struct {
 	// CostUnknown is true when an agent spent tokens but its harness reports
 	// no cost, so Cost leaves part of the spend out.
 	CostUnknown bool `json:"cost_unknown,omitempty"`
-	// Model is the model the harness said it started with. It fills in the
-	// model of an agent that left the choice to its harness.
-	Model string `json:"-"`
 	// Agents are the agents the step ran, in order.
 	Agents []protocol.Agent `json:"agents,omitempty"`
 }
@@ -53,6 +50,8 @@ type Request struct {
 	Prompt string
 	// Model is the model to ask for. Empty means the harness's default.
 	Model string
+	// LogFile is where a harness that keeps its own log may write it.
+	LogFile string
 	// CodexWorkspaceWrite opts into the native Codex sandbox, with no approvals.
 	CodexWorkspaceWrite bool
 }
@@ -63,8 +62,9 @@ type Harness interface {
 	// Command is the agent's argv and what to send on its stdin.
 	Command(Request) (args []string, stdin string)
 	// Format copies the agent's output from r to w as readable lines, and
-	// returns the usage it reported, if any.
-	Format(r io.Reader, w io.Writer, cwd string) (*Usage, error)
+	// returns the usage it reported, if any. It calls report as soon as it
+	// learns which model is running.
+	Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usage, error)
 }
 
 var harnesses = map[string]Harness{"agy": Agy{}, "claude": Claude{}, "codex": Codex{}, "pi": Pi{}}
@@ -198,9 +198,6 @@ func addUsage(path string, usage Usage) {
 	earlier.Tokens += usage.Tokens
 	earlier.Cost += usage.Cost
 	earlier.CostUnknown = earlier.CostUnknown || usage.CostUnknown
-	if last := len(earlier.Agents) - 1; usage.Model != "" && last >= 0 && earlier.Agents[last].Model == "" {
-		earlier.Agents[last].Model = usage.Model
-	}
 	writeUsage(path, earlier)
 }
 
@@ -213,17 +210,28 @@ func RecordAgent(path string, agent protocol.Agent) {
 	writeUsage(path, usage)
 }
 
-// withModel notes the model a harness started with on its usage, making the
-// usage when the agent stopped before reporting any.
-func withModel(usage *Usage, model string) *Usage {
-	if model == "" {
-		return usage
+// ModelReport tells which model is running. source is protocol.ModelReported,
+// or protocol.ModelFromSettings for a model read from the harness's settings.
+type ModelReport func(model, source string)
+
+// recordModel notes the model of the agent running now, the last one recorded
+// at path. A model the harness reported replaces the one asked for, since it is
+// what ran; one from the harness's settings only fills a gap.
+func recordModel(path, model, source string) {
+	usage := readUsage(path)
+	last := len(usage.Agents) - 1
+	if model == "" || last < 0 {
+		return
 	}
-	if usage == nil {
-		usage = &Usage{}
+	agent := &usage.Agents[last]
+	if source == protocol.ModelFromSettings && agent.Model != "" {
+		return
 	}
-	usage.Model = model
-	return usage
+	if agent.Model == model && agent.ModelSource == source {
+		return
+	}
+	agent.Model, agent.ModelSource = model, source
+	writeUsage(path, usage)
 }
 
 func readUsage(path string) Usage {
@@ -241,7 +249,7 @@ func writeUsage(path string, usage Usage) {
 }
 
 // Formatter turns an agent's output into readable lines.
-type Formatter func(r io.Reader, w io.Writer, cwd string) (*Usage, error)
+type Formatter func(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usage, error)
 
 // Run starts command with stdin, formats its stdout onto stdout, and passes
 // its stderr through. It adds the reported usage to usagePath, when the agent
@@ -264,7 +272,11 @@ func Run(ctx context.Context, format Formatter, command []string, stdin io.Reade
 		return 127, err
 	}
 	cwd, _ := os.Getwd()
-	usage, formatErr := format(output, stdout, cwd)
+	usage, formatErr := format(output, stdout, cwd, func(model, source string) {
+		if usagePath != "" {
+			recordModel(usagePath, model, source)
+		}
+	})
 	if formatErr != nil {
 		_, _ = io.Copy(io.Discard, output)
 	}

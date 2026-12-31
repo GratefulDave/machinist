@@ -34,9 +34,14 @@ func newAgentCommand(options *commandOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if agent.Harness == "agy" {
+				agent.LogFile = filepath.Join(control, "agy-cli.log")
+				// An earlier agent's log would name its model, not this one's.
+				_ = os.Remove(agent.LogFile)
+			}
 			argv, stdin := agent.Command(system, task)
 			usagePath := filepath.Join(control, harness.UsageFile)
-			harness.RecordAgent(usagePath, protocol.Agent{Name: agent.Name, Harness: agent.Harness, Model: agent.Model})
+			harness.RecordAgent(usagePath, protocol.Agent{Name: agent.Name, Harness: agent.Harness, Model: agent.Model, Command: agent.Program})
 			// Claude can stop background work after ten minutes and still exit
 			// successfully. Leave the deadline to the runner unless overridden.
 			var env []string

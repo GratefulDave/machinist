@@ -732,8 +732,11 @@ the latest action and step log for progress.
 
 If Claude reports tokens without a price, the step shows “cost not reported”, just
 as it does for Codex and agy. An explicit zero price counts as a known cost. A
-partial total ends in `+`. An agent
-with no `model:` shows the model its harness said it started with. To run some other command from
+partial total ends in `+`. A step
+shows the model its harness said it ran, even when the agent names another. Claude Code
+and Pi name it in their output, agy in its log and Codex in its session record. When
+agy or Codex name none, an agent with no `model:` shows the one in that harness's
+settings file. To run some other command from
 a `run` step with the same live lines, wrap it: `machinist agent-log -- <command>`. Output
 that is not Claude Code's stream passes through unchanged.
 
