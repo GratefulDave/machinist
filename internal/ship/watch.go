@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -129,7 +130,7 @@ type Watch struct {
 	// Head is the only head commit that may merge: the one the review saw,
 	// or one that only merged the base branch into it. A commit pushed after that
 	// leaves the pull request for a person. It is empty for a watch an older
-	// Machinist started.
+	// Machinist started, which never merges.
 	Head string `json:"head,omitempty"`
 	// BaseBranch is the pull request's custom target base branch, or empty
 	// when targeting the repository's default branch.
@@ -241,8 +242,10 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 	if pr.State != "OPEN" {
 		return Look{Outcome: Settled}, nil
 	}
-	if watch.Base == "" {
-		watch.Base = pr.BaseRefName
+	if watch.Base == "" || watch.Head == "" {
+		// An older runner reports no base branch, and as the head whatever the
+		// pull request had then.
+		return leaveOpen(pr, "the commit the review saw is not recorded"), nil
 	}
 	if pr.BaseRefName != watch.Base {
 		return leaveOpen(pr, baseChangedMessage(pr, watch)), nil
@@ -254,13 +257,7 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 			}
 			return waiting(watch), nil
 		}
-		if watch.Head == "" {
-			watch.Head = watch.OldHead
-		}
 		watch.OldHead = ""
-	}
-	if watch.Head == "" {
-		watch.Head = pr.HeadRefOid
 	}
 	if pr.HeadRefOid != watch.Head {
 		moved, err := headMoved(ctx, github, pr, watch, now)
@@ -324,9 +321,9 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 			passed++
 		}
 	}
-	if pr.IsDraft && watch.Hold == "" && pr.ReviewDecision != changesRequested {
-		// GitHub refuses to merge a draft, and its checks may be deferred until
-		// it is marked ready.
+	if (pr.IsDraft || deferred(checks)) && watch.Hold == "" && pr.ReviewDecision != changesRequested {
+		// GitHub refuses to merge a draft, and the merge queue may defer the
+		// checks of any head until its turn.
 		return waitingForChecks(watch, approval), nil
 	}
 	missing := absent(watch.Seen, names)
@@ -448,6 +445,28 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 	watch.Updates++
 	watch.OnHold = ""
 	return Look{Outcome: Waiting, Watch: watch, Log: "updated the branch"}, nil
+}
+
+// deferredCheck finds the real name of a check that a merge queue defers. GitHub
+// names a skipped job by its unevaluated expression, such as
+// mode == 'deferred' && 'Deferred / tests' || 'tests'.
+var deferredCheck = regexp.MustCompile(`(?:^|')Deferred / ([^']+)`)
+
+// deferred says whether the checks have only run in a form that skips the tests:
+// some are named as deferred, and none of those passed under its real name.
+func deferred(checks []Check) bool {
+	found := false
+	for _, check := range checks {
+		match := deferredCheck.FindStringSubmatch(check.Name)
+		if match == nil {
+			continue
+		}
+		found = true
+		if slices.ContainsFunc(checks, func(real Check) bool { return real.Name == match[1] && real.Bucket == "pass" }) {
+			return false
+		}
+	}
+	return found
 }
 
 // headMoved follows a new head that only merged the base branch into the one

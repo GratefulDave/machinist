@@ -632,11 +632,15 @@ open for a person:
   to start, up to two and a half minutes, before it treats the repository as having none. A
   failed check fails the job, even when the pull request would have stayed open anyway.
   Once any check or workflow run was seen, at least one check must pass on the final commit.
+  A merge queue can defer tests by naming their skipped jobs `Deferred / <name>`. The pull
+  request then waits, however long, until at least one of those jobs passed under its real name.
 - The pull request's head is the workspace's commit when the merge step ran, or that commit
   with only its base branch merged in, whoever made the merges. The pull request's own
-  change must read the same before and after, context lines included. In a `CHANGELOG.md`
-  only the added and removed entries must match, not headings or blank lines, because every
-  pull request adds to the same place there. Any other commit leaves the pull request open and says why.
+  change must read the same before and after, context lines included. Every pull request adds
+  to the same place in a `CHANGELOG.md`, so there the file must hold exactly the lines of
+  both sides, each in its own order and under its own `##` heading. Only blank lines and
+  headings such as `### Fixed` do not count. Any other commit leaves the pull request open and says why.
+  A runner too old to report the pull request's base branch leaves it open too.
 - The pull request still targets the branch it targeted when the merge step ran, and no
   reviewer's request for changes stands.
 - The pull request is not a draft. A draft that may merge stays watched until something,

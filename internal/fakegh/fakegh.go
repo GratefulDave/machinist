@@ -146,6 +146,9 @@ case "$method $endpoint" in
   if [ -f "$dir/commit-$sha" ]; then cat "$dir/commit-$sha"; else echo 'gh: Not Found (HTTP 404)' >&2; exit 1; fi;;
 "GET repos/"*"/actions/runs?"*) show "$dir/runs" '{"workflow_runs":[]}';;
 "GET repos/"*"/compare/"*) show "$dir/compare-${endpoint##*/compare/}" '{}';;
+"GET repos/"*"/contents/"*"?ref="*)
+  sha=${endpoint##*ref=}
+  if [ -f "$dir/changelog-$sha" ]; then cat "$dir/changelog-$sha"; else echo 'gh: Not Found (HTTP 404)' >&2; exit 1; fi;;
 "GET repos/"*"/issues/"*)
   number=${endpoint##*/}
   if [ "$(cat "$dir/issue-$number" 2>/dev/null)" = missing ]; then echo 'gh: Not Found (HTTP 404)' >&2; exit 1; fi
@@ -368,6 +371,12 @@ func (g *GitHub) SetRuns(runs ...map[string]any) {
 func (g *GitHub) SetCompare(base, head string, body map[string]any) {
 	g.t.Helper()
 	g.write("compare-"+base+"..."+head, body)
+}
+
+// SetChangelog sets the text of CHANGELOG.md in a commit.
+func (g *GitHub) SetChangelog(sha, text string) {
+	g.t.Helper()
+	g.writeText("changelog-"+sha, text)
 }
 
 // SetView sets what the control plane reads about a pull request, first now

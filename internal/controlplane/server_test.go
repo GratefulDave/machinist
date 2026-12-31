@@ -599,7 +599,7 @@ func TestCheckAccessDeniedLeavesPROpen(t *testing.T) {
 			github.FailOn("pr checks", message)
 			pull := pullRequest{client: ghclient.New(), repository: "owner/repo", number: 7}
 			now := time.Now()
-			got, err := ship.LookOnce(t.Context(), pull, ship.Watch{Since: now.Add(-2 * ship.StartGrace)}, now)
+			got, err := ship.LookOnce(t.Context(), pull, ship.Watch{Since: now.Add(-2 * ship.StartGrace), Head: "fakehead", Base: "main"}, now)
 			if err != nil || got.Outcome != ship.LeftOpen || !strings.Contains(got.Message, "Checks") || !strings.Contains(got.Message, "GitHub App") || got.Steward != nil || len(github.Merged()) != 0 {
 				t.Fatalf("look=%+v err=%v merges=%v", got, err, github.Merged())
 			}
@@ -616,7 +616,7 @@ func TestAHeldWorkflowRunKeepsThePullRequestWaiting(t *testing.T) {
 	github.SetRuns(map[string]any{"name": "CI", "workflow_id": 1, "event": "pull_request", "status": "pending"})
 	pull := pullRequest{client: ghclient.New(), repository: "owner/repo", number: 7}
 	now := time.Now()
-	got, err := ship.LookOnce(t.Context(), pull, ship.Watch{Since: now.Add(-2 * ship.StartGrace)}, now)
+	got, err := ship.LookOnce(t.Context(), pull, ship.Watch{Since: now.Add(-2 * ship.StartGrace), Head: "fakehead", Base: "main"}, now)
 	if err != nil || got.Outcome != ship.Waiting || len(github.Merged()) != 0 {
 		t.Fatalf("held look=%+v err=%v merges=%v", got, err, github.Merged())
 	}
@@ -640,7 +640,7 @@ func TestCheckReadTransientErrorsStillWait(t *testing.T) {
 			github.FailOn("pr checks", message)
 			pull := pullRequest{client: ghclient.New(), repository: "owner/repo", number: 7}
 			now := time.Now()
-			watch := ship.Watch{Since: now.Add(-2 * ship.StartGrace)}
+			watch := ship.Watch{Since: now.Add(-2 * ship.StartGrace), Head: "fakehead", Base: "main"}
 			got, err := ship.LookOnce(t.Context(), pull, watch, now)
 			if err == nil || got.Outcome != ship.Waiting || len(github.Merged()) != 0 {
 				t.Fatalf("look=%+v err=%v merges=%v", got, err, github.Merged())

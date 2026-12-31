@@ -832,7 +832,7 @@ func TestScorerStaleEvidenceInvalidOutputTimeoutCancellationAndStorageFailure(t 
 				if err := eng.Complete(ctx, req.RunID, protocol.Completion{
 					State:  tickets.RunSucceeded,
 					Report: &protocol.Report{Outcome: protocol.OutcomePRReady, Summary: "Opened PR #77."},
-					Ship:   &protocol.Ship{WithoutReview: true, Head: "head1"},
+					Ship:   &protocol.Ship{WithoutReview: true, Head: "head1", Base: "main"},
 				}); err != nil {
 					t.Fatalf("Complete parent failed: %v", err)
 				}
@@ -857,7 +857,7 @@ type fakeShipGH struct {
 }
 
 func (f *fakeShipGH) PullRequest(context.Context) (ship.PullRequest, error) {
-	return ship.PullRequest{Number: 77, State: "OPEN", MergeStateStatus: "CLEAN", HeadRefOid: "head1"}, nil
+	return ship.PullRequest{Number: 77, State: "OPEN", MergeStateStatus: "CLEAN", HeadRefOid: "head1", BaseRefName: "main"}, nil
 }
 
 func (f *fakeShipGH) Checks(context.Context, string) ([]ship.Check, error) {

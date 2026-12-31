@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -33,7 +34,9 @@ type fakePull struct {
 
 func (f *fakePull) PullRequest(context.Context) (ship.PullRequest, error) {
 	f.looks++
-	return f.pr, nil
+	pr := f.pr
+	pr.BaseRefName = cmp.Or(pr.BaseRefName, "main")
+	return pr, nil
 }
 func (f *fakePull) Checks(context.Context, string) ([]ship.Check, error) {
 	if f.onChecks != nil {
@@ -100,7 +103,7 @@ func checkPRs(t *testing.T, e *Engine) {
 // The run ends as soon as the pull request is handed over, so its runner slot
 // is free, and the control plane merges it once its checks pass.
 func TestAHandedOverPullRequestMergesOnceItsChecksPass(t *testing.T) {
-	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted})
+	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1", Base: "main"})
 	runs, err := e.Store.Runs(t.Context(), ticket.ID)
 	if err != nil || len(runs) != 1 || runs[0].Status != tickets.RunSucceeded {
 		t.Fatalf("runs = %+v, err = %v", runs, err)
@@ -126,7 +129,7 @@ func TestAHandedOverPullRequestMergesOnceItsChecksPass(t *testing.T) {
 // A draft stays watched until the queue brings it up to date, marks it ready
 // and its checks pass.
 func TestAHandedOverDraftMergesAfterTheQueueMarksItReady(t *testing.T) {
-	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
+	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1", Base: "main"})
 	pull.pr.IsDraft, pull.pr.MergeStateStatus = true, "BLOCKED"
 	pull.checks = []ship.Check{{Name: "Deferred / test", Bucket: "skipping"}}
 	checkPRs(t, e)
@@ -147,7 +150,7 @@ func TestAHandedOverDraftMergesAfterTheQueueMarksItReady(t *testing.T) {
 // Missing check-read access leaves a visible decision for a person, without
 // spending the PR Steward's repair budget or resuming merge after credentials change.
 func TestCheckAccessDeniedEndsShippingWithoutMerging(t *testing.T) {
-	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted})
+	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1", Base: "main"})
 	pull.checkErr = ship.ErrCheckAccessDenied
 	checkPRs(t, e)
 	got := ticketOf(t, e, ticket.ID)
@@ -169,7 +172,7 @@ func TestCheckAccessDeniedEndsShippingWithoutMerging(t *testing.T) {
 // When the control plane auto-merges a PR, any human reviews submitted before
 // the merge are recorded for the dashboard.
 func TestAControlPlaneAutoMergeRecordsHumanReviews(t *testing.T) {
-	e, pull, _ := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted})
+	e, pull, _ := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1", Base: "main"})
 	reviewed := time.Now().UTC().Add(-10 * time.Minute)
 	e.Reviews = func(context.Context, string, int, time.Time) (tickets.Reviews, error) {
 		return tickets.Reviews{Count: 1, First: &reviewed}, nil
@@ -189,8 +192,8 @@ func TestAControlPlaneAutoMergeRecordsHumanReviews(t *testing.T) {
 // open, and nothing merges.
 func TestAFailedCheckOnAHandedOverPullRequestFailsTheJob(t *testing.T) {
 	for name, request := range map[string]protocol.Ship{
-		"accepted":        {Verdict: ship.Accepted},
-		"revision needed": {Verdict: ship.RevisionNeeded, Hold: "the review still asks for changes"},
+		"accepted":        {Verdict: ship.Accepted, Head: "sha1", Base: "main"},
+		"revision needed": {Verdict: ship.RevisionNeeded, Hold: "the review still asks for changes", Head: "sha1", Base: "main"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e, pull, ticket := handedOver(t, true, &request)
@@ -209,7 +212,7 @@ func TestAFailedCheckOnAHandedOverPullRequestFailsTheJob(t *testing.T) {
 
 // github.auto_merge on the control plane decides, whatever the step said.
 func TestAHandedOverPullRequestStaysOpenWhenAutoMergeIsOff(t *testing.T) {
-	e, pull, ticket := handedOver(t, false, &protocol.Ship{Verdict: ship.Accepted})
+	e, pull, ticket := handedOver(t, false, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1", Base: "main"})
 	pull.checks = []ship.Check{{Name: "test", Bucket: "pass"}}
 	checkPRs(t, e)
 	got := ticketOf(t, e, ticket.ID)
@@ -227,7 +230,7 @@ func TestAHandedOverPullRequestStaysOpenWhenAutoMergeIsOff(t *testing.T) {
 // Turning github.auto_merge off and restarting stops an in-flight pull request
 // from merging once its checks pass.
 func TestTurningAutoMergeOffStopsAnInFlightPullRequestFromMerging(t *testing.T) {
-	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted})
+	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1", Base: "main"})
 	e.AutoMerge = false
 	pull.checks = []ship.Check{{Name: "test", Bucket: "pass"}}
 	checkPRs(t, e)
@@ -251,7 +254,7 @@ func TestAPullRequestNotHandedOverIsOnlyWatched(t *testing.T) {
 
 // A job asked to run again while its checks run stops waiting for them.
 func TestRunningAJobAgainEndsTheWaitForItsChecks(t *testing.T) {
-	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted})
+	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1", Base: "main"})
 	if _, err := e.Store.Rerun(t.Context(), ticket.ID, "alice"); err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +279,7 @@ func TestAJobStoppedWhileItsPullRequestIsFoundIsNotMerged(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted})
+			e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1", Base: "main"})
 			pull.checks = []ship.Check{{Name: "test", Bucket: "pass"}}
 			e.FindPR = func(context.Context, string, string) (*PR, error) {
 				if err := stop(e, ticket.ID); err != nil {
@@ -295,7 +298,7 @@ func TestAJobStoppedWhileItsPullRequestIsFoundIsNotMerged(t *testing.T) {
 // When GitHub reports a new pull request on the branch, the look that follows
 // is still recorded, so the wait goes on from where it got to.
 func TestALookAfterANewPullRequestResultIsKept(t *testing.T) {
-	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
+	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1", Base: "main"})
 	e.FindPR = func(context.Context, string, string) (*PR, error) { return &PR{Number: 43}, nil }
 	e.PullRequests = func(tickets.Ticket, int) ship.GitHub { return pull }
 	pull.pr.Number, pull.pr.MergeStateStatus = 43, "BEHIND"
@@ -346,7 +349,7 @@ func TestAJobStoppedWhileChecksAreFetchedIsNotMergedOrUpdated(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
+			e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1", Base: "main"})
 			pull.pr.MergeStateStatus = tc.mergeStat
 			pull.checks = []ship.Check{{Name: "test", Bucket: "pass"}}
 			pull.onChecks = func() {
@@ -366,7 +369,7 @@ func TestAJobStoppedWhileChecksAreFetchedIsNotMergedOrUpdated(t *testing.T) {
 // A transient merge error (like a gh timeout) keeps the ticket shipping so the
 // next poll merges it once GitHub responds.
 func TestATransientMergeFailureKeepsShippingAndRetries(t *testing.T) {
-	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
+	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1", Base: "main"})
 	pull.checks = []ship.Check{{Name: "test", Bucket: "pass"}}
 	pull.mergeErr = &ship.TransientError{Err: errors.New("gh merge pull request failed (timeout): signal: killed")}
 
@@ -390,7 +393,7 @@ func TestATransientMergeFailureKeepsShippingAndRetries(t *testing.T) {
 // the adopted head commit is persisted so a subsequent unreviewed push is
 // rejected instead of mistaken for Machinist's own branch update.
 func TestATransientMergeFailureAfterBranchUpdateLocksTheNewHead(t *testing.T) {
-	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
+	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1", Base: "main"})
 	pull.pr.MergeStateStatus = "BEHIND"
 	pull.checks = []ship.Check{{Name: "test", Bucket: "pass"}}
 	checkPRs(t, e)
@@ -437,6 +440,7 @@ func TestMergeGateVerdictPersistsOnTicketFromShipRequest(t *testing.T) {
 			request: &protocol.Ship{
 				Verdict:           ship.Accepted,
 				Head:              "sha1",
+				Base:              "main",
 				MergeGateDecision: ship.GateApprove,
 				MergeGateRisk:     ship.RiskLow,
 				MergeGateReason:   "Docs-only change.",
@@ -452,6 +456,7 @@ func TestMergeGateVerdictPersistsOnTicketFromShipRequest(t *testing.T) {
 				Verdict:           ship.Accepted,
 				Hold:              "merge gate requires human review (medium risk): Touches API schema.",
 				Head:              "sha1",
+				Base:              "main",
 				MergeGateDecision: ship.GateApprove,
 				MergeGateRisk:     ship.RiskMedium,
 				MergeGateReason:   "Touches API schema.",
@@ -466,6 +471,7 @@ func TestMergeGateVerdictPersistsOnTicketFromShipRequest(t *testing.T) {
 				Verdict:           ship.Accepted,
 				Hold:              "merge gate requires human review (high risk): Destructive migration.",
 				Head:              "sha1",
+				Base:              "main",
 				MergeGateDecision: ship.GateHumanReview,
 				MergeGateRisk:     ship.RiskHigh,
 				MergeGateReason:   "Destructive migration.",
@@ -476,7 +482,7 @@ func TestMergeGateVerdictPersistsOnTicketFromShipRequest(t *testing.T) {
 		},
 		{
 			name:    "no merge gate",
-			request: &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"},
+			request: &protocol.Ship{Verdict: ship.Accepted, Head: "sha1", Base: "main"},
 			merges:  true,
 		},
 	} {
@@ -512,7 +518,7 @@ func (r *recordingNotifier) Notify(ticket tickets.Ticket) {
 }
 
 func TestPRStewardRequeuesFailedCheckAndMergesWithoutCountingHumanReruns(t *testing.T) {
-	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
+	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1", Base: "main"})
 	log := &bytes.Buffer{}
 	notifier := &recordingNotifier{}
 	e.Log = log
@@ -548,7 +554,7 @@ func TestPRStewardRequeuesFailedCheckAndMergesWithoutCountingHumanReruns(t *test
 	pull.pr.HeadRefOid = "sha2"
 	pull.checks = []ship.Check{{Name: "Linux checks", Bucket: "pass"}}
 	completion := succeed(protocol.OutcomeNoChange, "Fixed failing check")
-	completion.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: "sha2"}
+	completion.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: "sha2", Base: "main"}
 	if err := e.Complete(t.Context(), run.RunID, completion); err != nil {
 		t.Fatal(err)
 	}
@@ -587,7 +593,7 @@ func TestPRStewardRequeuesMergeConflicts(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
+			e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1", Base: "main"})
 			log := &bytes.Buffer{}
 			e.Log = log
 			e.StewardRetries = 2
@@ -615,7 +621,7 @@ func TestPRStewardRequeuesMergeConflicts(t *testing.T) {
 			pull.updateErr = nil
 			pull.checks = []ship.Check{{Name: "test", Bucket: "pass"}}
 			completion := succeed(protocol.OutcomeNoChange, "Resolved conflict")
-			completion.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: "sha2"}
+			completion.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: "sha2", Base: "main"}
 			if err := e.Complete(t.Context(), run.RunID, completion); err != nil {
 				t.Fatal(err)
 			}
@@ -632,7 +638,7 @@ func TestPRStewardRequeuesMergeConflicts(t *testing.T) {
 // Each merge ahead of a queued pull request can put it in conflict again. Only
 // conflicts the steward failed to resolve use up its retries.
 func TestPRStewardResolvesEveryNewConflictOfAQueuedPullRequest(t *testing.T) {
-	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
+	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1", Base: "main"})
 	e.StewardRetries = 1
 	pull.pr.IsDraft = true
 	pull.checks = nil
@@ -647,7 +653,7 @@ func TestPRStewardResolvesEveryNewConflictOfAQueuedPullRequest(t *testing.T) {
 		run := assignRun(t, e)
 		pull.pr.HeadRefOid = fmt.Sprintf("resolved%d", i)
 		completion := succeed(protocol.OutcomeNoChange, "Resolved conflict")
-		completion.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: pull.pr.HeadRefOid}
+		completion.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: pull.pr.HeadRefOid, Base: "main"}
 		if err := e.Complete(t.Context(), run.RunID, completion); err != nil {
 			t.Fatal(err)
 		}
@@ -661,7 +667,7 @@ func TestPRStewardResolvesEveryNewConflictOfAQueuedPullRequest(t *testing.T) {
 
 func TestPRStewardExhaustionFallsBackToFailedOrLeftOpen(t *testing.T) {
 	t.Run("CI failure exhausts retries and fails", func(t *testing.T) {
-		e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
+		e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1", Base: "main"})
 		notifier := &recordingNotifier{}
 		e.Notify = notifier
 		e.StewardRetries = 2
@@ -677,7 +683,7 @@ func TestPRStewardExhaustionFallsBackToFailedOrLeftOpen(t *testing.T) {
 			head := "sha" + string(rune('1'+attempt))
 			pull.pr.HeadRefOid = head
 			completion := succeed(protocol.OutcomeNoChange, "Tried fix")
-			completion.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: head}
+			completion.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: head, Base: "main"}
 			if err := e.Complete(t.Context(), run.RunID, completion); err != nil {
 				t.Fatal(err)
 			}
@@ -698,7 +704,7 @@ func TestPRStewardExhaustionFallsBackToFailedOrLeftOpen(t *testing.T) {
 	})
 
 	t.Run("merge conflict exhausts retries and leaves PR open", func(t *testing.T) {
-		e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
+		e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1", Base: "main"})
 		notifier := &recordingNotifier{}
 		e.Notify = notifier
 		e.StewardRetries = 1
@@ -708,7 +714,7 @@ func TestPRStewardExhaustionFallsBackToFailedOrLeftOpen(t *testing.T) {
 		run := assignRun(t, e)
 		pull.pr.HeadRefOid = "sha2"
 		completion := succeed(protocol.OutcomeNoChange, "Tried rebase")
-		completion.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: "sha2"}
+		completion.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: "sha2", Base: "main"}
 		if err := e.Complete(t.Context(), run.RunID, completion); err != nil {
 			t.Fatal(err)
 		}
@@ -730,7 +736,7 @@ func TestPRStewardExhaustionFallsBackToFailedOrLeftOpen(t *testing.T) {
 
 func TestPRStewardDisabledWhenZero(t *testing.T) {
 	t.Run("CI failure fails immediately", func(t *testing.T) {
-		e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
+		e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1", Base: "main"})
 		e.StewardRetries = 0
 		pull.checks = []ship.Check{{Name: "test", Bucket: "fail", Link: "https://ci.example.test/2"}}
 		checkPRs(t, e)
@@ -744,7 +750,7 @@ func TestPRStewardDisabledWhenZero(t *testing.T) {
 	})
 
 	t.Run("merge conflict leaves open immediately", func(t *testing.T) {
-		e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
+		e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1", Base: "main"})
 		e.StewardRetries = 0
 		pull.pr.MergeStateStatus = "DIRTY"
 		checkPRs(t, e)
@@ -759,7 +765,7 @@ func TestPRStewardDisabledWhenZero(t *testing.T) {
 }
 
 func TestPRStewardNeverTriggersOnHumanCommits(t *testing.T) {
-	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
+	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1", Base: "main"})
 	e.StewardRetries = 2
 	// A person pushed commit sha9 on top of the reviewed head, and the branch is DIRTY with failing checks.
 	pull.pr.HeadRefOid = "sha9"
@@ -804,7 +810,7 @@ func TestPRStewardPreservesRetryCapAcrossControlPlaneRestart(t *testing.T) {
 	ticket := newTicket(t, e1, "api")
 	run1 := assignRun(t, e1)
 	c1 := succeed(protocol.OutcomeNoChange, "Opened PR")
-	c1.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"}
+	c1.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: "sha1", Base: "main"}
 	if err := e1.Complete(t.Context(), run1.RunID, c1); err != nil {
 		t.Fatal(err)
 	}
@@ -814,7 +820,7 @@ func TestPRStewardPreservesRetryCapAcrossControlPlaneRestart(t *testing.T) {
 	run2 := assignRun(t, e1)
 	pull.pr.HeadRefOid = "sha2"
 	c2 := succeed(protocol.OutcomeNoChange, "Steward fix 1")
-	c2.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: "sha2"}
+	c2.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: "sha2", Base: "main"}
 	if err := e1.Complete(t.Context(), run2.RunID, c2); err != nil {
 		t.Fatal(err)
 	}
@@ -839,7 +845,7 @@ func TestPRStewardPreservesRetryCapAcrossControlPlaneRestart(t *testing.T) {
 	run3 := assignRun(t, e2)
 	pull.pr.HeadRefOid = "sha3"
 	c3 := succeed(protocol.OutcomeNoChange, "Steward fix 2")
-	c3.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: "sha3"}
+	c3.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: "sha3", Base: "main"}
 	if err := e2.Complete(t.Context(), run3.RunID, c3); err != nil {
 		t.Fatal(err)
 	}
@@ -859,7 +865,7 @@ func TestPRStewardPreservesRetryCapAcrossControlPlaneRestart(t *testing.T) {
 // mark the newer generation failed when StewardRequeue declines due to a
 // concurrent rerun completing during LookOnce.
 func TestPRStewardIgnoresStaleGenerationDuringLookOnce(t *testing.T) {
-	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
+	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1", Base: "main"})
 	e.StewardRetries = 2
 	pull.checks = []ship.Check{{Name: "test", Bucket: "fail", Link: "https://ci.example.test/fail"}}
 
@@ -876,7 +882,7 @@ func TestPRStewardIgnoresStaleGenerationDuringLookOnce(t *testing.T) {
 		}
 		run := assignRun(t, e)
 		completion := succeed(protocol.OutcomeNoChange, "New generation ready on sha2")
-		completion.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: "sha2"}
+		completion.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: "sha2", Base: "main"}
 		if err := e.Complete(t.Context(), run.RunID, completion); err != nil {
 			t.Fatal(err)
 		}
@@ -926,7 +932,7 @@ func TestPRStewardDefersWhenSameScheduleTicketIsWorking(t *testing.T) {
 	}
 	run := assignRun(t, e)
 	completion := succeed(protocol.OutcomeNoChange, "Merges once its checks pass: https://github.com/owner/repo/pull/42")
-	completion.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"}
+	completion.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: "sha1", Base: "main"}
 	if err := e.Complete(t.Context(), run.RunID, completion); err != nil {
 		t.Fatal(err)
 	}

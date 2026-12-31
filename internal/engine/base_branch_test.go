@@ -67,7 +67,7 @@ func TestPRStewardTargetsCustomBaseBranch(t *testing.T) {
 				t.Fatalf("firstRun.BaseBranch = %q, want release/1.2", firstRun.BaseBranch)
 			}
 			completion := succeed(protocol.OutcomeNoChange, "Opened PR")
-			completion.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"}
+			completion.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: "sha1", Base: "main"}
 			if err := e.Complete(t.Context(), firstRun.RunID, completion); err != nil {
 				t.Fatal(err)
 			}

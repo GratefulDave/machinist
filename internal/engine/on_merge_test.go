@@ -25,9 +25,13 @@ type onMergeFakePull struct {
 	merged   []string
 }
 
-func (f *onMergeFakePull) PullRequest(context.Context) (ship.PullRequest, error) { return f.pr, nil }
-func (f *onMergeFakePull) Checks(context.Context, string) ([]ship.Check, error)  { return f.checks, nil }
-func (f *onMergeFakePull) UpdateBranch(context.Context) error                    { return nil }
+func (f *onMergeFakePull) PullRequest(context.Context) (ship.PullRequest, error) {
+	pr := f.pr
+	pr.BaseRefName = "main"
+	return pr, nil
+}
+func (f *onMergeFakePull) Checks(context.Context, string) ([]ship.Check, error) { return f.checks, nil }
+func (f *onMergeFakePull) UpdateBranch(context.Context) error                   { return nil }
 func (f *onMergeFakePull) ChangelogConflict(context.Context, ship.PullRequest) (bool, error) {
 	return false, nil
 }
@@ -208,7 +212,7 @@ func TestOnMergeAutoMergeFiresOnceAndInjectsMergeSHA(t *testing.T) {
 	if err := env.eng.Complete(ctx, req.RunID, protocol.Completion{
 		State:  tickets.RunSucceeded,
 		Report: &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Opened PR #42."},
-		Ship:   &protocol.Ship{Verdict: ship.Accepted, Head: "headsha1"},
+		Ship:   &protocol.Ship{Verdict: ship.Accepted, Head: "headsha1", Base: "main"},
 	}); err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
@@ -314,7 +318,7 @@ func TestOnMergeAutoMergeFallsBackToFindPRWhenLookMergeSHAEmpty(t *testing.T) {
 	if err := env.eng.Complete(ctx, req.RunID, protocol.Completion{
 		State:  tickets.RunSucceeded,
 		Report: &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Opened PR #42."},
-		Ship:   &protocol.Ship{Verdict: ship.Accepted, Head: "headsha1"},
+		Ship:   &protocol.Ship{Verdict: ship.Accepted, Head: "headsha1", Base: "main"},
 	}); err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
@@ -580,7 +584,7 @@ func TestOnMergeTransientFailureAndRestartRecovery(t *testing.T) {
 		if err := env.eng.Complete(ctx, req.RunID, protocol.Completion{
 			State:  tickets.RunSucceeded,
 			Report: &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Opened PR #42."},
-			Ship:   &protocol.Ship{Verdict: ship.Accepted, Head: "headsha1"},
+			Ship:   &protocol.Ship{Verdict: ship.Accepted, Head: "headsha1", Base: "main"},
 		}); err != nil {
 			t.Fatalf("Complete: %v", err)
 		}

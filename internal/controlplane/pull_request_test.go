@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -84,7 +86,7 @@ func (w *watchedPull) mergeMain(commit, onto, main string) {
 }
 
 func (w *watchedPull) change(head, file, patch string) {
-	w.github.SetCompare(mainSHA, head, map[string]any{"status": "ahead", "files": []map[string]any{{"filename": file, "status": "modified", "patch": patch}}})
+	w.github.SetCompare(mainSHA, head, map[string]any{"status": "ahead", "merge_base_commit": map[string]string{"sha": olderMain}, "files": []map[string]any{{"filename": file, "status": "modified", "patch": patch}}})
 }
 
 func TestOnlyTheReviewedChangeMerges(t *testing.T) {
@@ -127,36 +129,6 @@ func TestOnlyTheReviewedChangeMerges(t *testing.T) {
 			w.mergeMain(headSHA, reviewedSHA, mainSHA)
 			w.change(headSHA, "b.go", patch)
 		}, "altered the pull request's change to"},
-		{"changelog conflict resolved", func(w *watchedPull) {
-			w.mergeMain(headSHA, reviewedSHA, mainSHA)
-			w.change(reviewedSHA, "CHANGELOG.md", patch)
-			w.change(headSHA, "CHANGELOG.md", elsewhere)
-		}, ""},
-		{"changelog entries under one shared heading", func(w *watchedPull) {
-			w.mergeMain(headSHA, reviewedSHA, mainSHA)
-			w.change(reviewedSHA, "CHANGELOG.md", "@@ -1,2 +1,5 @@\n # Changelog\n+\n+### Fixed\n+- mine\n+- mine too")
-			w.change(headSHA, "CHANGELOG.md", "@@ -3,2 +3,4 @@\n ### Fixed\n+- mine\n+- mine too\n - theirs")
-		}, ""},
-		{"changelog entry of the base removed", func(w *watchedPull) {
-			w.mergeMain(headSHA, reviewedSHA, mainSHA)
-			w.change(reviewedSHA, "CHANGELOG.md", patch)
-			w.change(headSHA, "CHANGELOG.md", patch+"\n-- theirs")
-		}, "altered the pull request's change to CHANGELOG.md"},
-		{"changelog resolved along with code", func(w *watchedPull) {
-			w.mergeMain(headSHA, reviewedSHA, mainSHA)
-			files := func(code string) map[string]any {
-				return map[string]any{"status": "ahead", "files": []map[string]any{
-					{"filename": "CHANGELOG.md", "status": "modified", "patch": patch}, {"filename": "a.go", "status": "modified", "patch": code},
-				}}
-			}
-			w.github.SetCompare(mainSHA, reviewedSHA, files(patch))
-			w.github.SetCompare(mainSHA, headSHA, files(moved+"\n+extra"))
-		}, "altered the pull request's change to a.go"},
-		{"changelog entry changed", func(w *watchedPull) {
-			w.mergeMain(headSHA, reviewedSHA, mainSHA)
-			w.change(reviewedSHA, "CHANGELOG.md", patch)
-			w.change(headSHA, "CHANGELOG.md", elsewhere+"\n+- #12 extra")
-		}, "altered the pull request's change to CHANGELOG.md"},
 	} {
 		// The same rule holds for a head someone else pushed and for the one that
 		// follows the control plane's own branch update.
@@ -174,6 +146,187 @@ func TestOnlyTheReviewedChangeMerges(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// changelog is the top of the one in lexgenius-frontend.
+const changelog = `# Changelog
+
+All notable changes to this project will be documented in this file.
+
+## [Unreleased] — JPML and case page numbers and dates
+
+### Fixed
+
+- JPML page shows the filing date
+
+## [Unreleased] — Device MDL report labels
+
+### Fixed
+
+- Report labels name the device
+
+## 1.0
+
+- First release
+`
+
+func TestAChangelogMergeKeepsBothChangesAndNothingElse(t *testing.T) {
+	top := func(text, block string) string {
+		return strings.Replace(text, "## [Unreleased] — JPML", block+"\n## [Unreleased] — JPML", 1)
+	}
+	mine := "## [Unreleased] — Mine\n\n### Fixed\n\n- Mine\n  goes on\n"
+	theirs := "## [Unreleased] — Theirs\n\n### Fixed\n\n- Theirs\n"
+	swap := func(old, now string) func(string) string {
+		return func(text string) string {
+			if !strings.Contains(text, old) {
+				t.Fatalf("no %q in:\n%s", old, text)
+			}
+			return strings.Replace(text, old, now, 1)
+		}
+	}
+	same := func(text string) string { return text }
+	for _, tc := range []struct {
+		name         string
+		mine, theirs string
+		after        func(string) string
+		merges       bool
+	}{
+		{"both blocks kept", top(changelog, mine), top(changelog, theirs), same, true},
+		{"one shared new heading", top(changelog, "## [Unreleased]\n\n### Fixed\n\n- Mine\n"), top(changelog, "## [Unreleased]\n\n### Fixed\n\n- Theirs\n"), same, true},
+		{"shared heading kept once", top(changelog, "## [Unreleased]\n\n### Fixed\n\n- Mine\n"), top(changelog, "## [Unreleased]\n\n### Fixed\n\n- Theirs\n"),
+			swap("- Mine\n\n## [Unreleased]\n\n### Fixed\n\n", "- Mine\n"), true},
+		{"blank lines and kind headings differ", top(changelog, mine), top(changelog, theirs), swap("### Fixed\n\n- Mine", "### Changed\n- Mine"), true},
+		{"added sentence", top(changelog, mine), top(changelog, theirs), swap("- Theirs", "- Theirs\n- extra"), false},
+		{"added line that starts with a hash", top(changelog, mine), top(changelog, theirs), swap("- Theirs", "- Theirs\n#99 unreviewed sentence"), false},
+		{"added kind heading with other words", top(changelog, mine), top(changelog, theirs), swap("- Theirs", "- Theirs\n### Fixed by nobody"), false},
+		{"release heading deleted", top(changelog, mine), top(changelog, theirs), swap("## 1.0\n", ""), false},
+		{"my entry moved to another release", top(changelog, mine), top(changelog, theirs), func(text string) string {
+			return strings.Replace(swap("- Mine\n  goes on\n", "")(text), "- First release", "- First release\n- Mine\n  goes on", 1)
+		}, false},
+		{"their entry removed", top(changelog, mine), top(changelog, theirs), swap("- Theirs\n", ""), false},
+		{"my entry changed", top(changelog, mine), top(changelog, theirs), swap("- Mine\n", "- Mine!\n"), false},
+		{"lines of an entry swapped", top(changelog, mine), top(changelog, theirs), swap("- Mine\n  goes on\n", "  goes on\n- Mine\n"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			merged := tc.after(unionMerge(t, tc.mine, changelog, tc.theirs))
+			w := watchPull(t)
+			w.mergeMain(headSHA, reviewedSHA, mainSHA)
+			// The patches differ, so only the text decides.
+			w.change(reviewedSHA, "CHANGELOG.md", patch)
+			w.change(headSHA, "CHANGELOG.md", patch+"\n+moved")
+			for sha, text := range map[string]string{olderMain: changelog, reviewedSHA: tc.mine, mainSHA: tc.theirs, headSHA: merged} {
+				w.github.SetChangelog(sha, text)
+			}
+			w.github.SetView(7, view(headSHA))
+			if tc.merges {
+				w.want(ship.Merged, "")
+			} else {
+				w.want(ship.LeftOpen, "altered the pull request's change to CHANGELOG.md")
+			}
+		})
+	}
+	t.Run("code changed too", func(t *testing.T) {
+		w := watchPull(t)
+		w.mergeMain(headSHA, reviewedSHA, mainSHA)
+		files := func(change string) map[string]any {
+			return map[string]any{"status": "ahead", "merge_base_commit": map[string]string{"sha": olderMain}, "files": []map[string]any{
+				{"filename": "CHANGELOG.md", "status": "modified", "patch": change}, {"filename": "a.go", "status": "modified", "patch": change},
+			}}
+		}
+		w.github.SetCompare(mainSHA, reviewedSHA, files(patch))
+		w.github.SetCompare(mainSHA, headSHA, files(patch+"\n+extra"))
+		for sha, text := range map[string]string{olderMain: changelog, reviewedSHA: top(changelog, mine), mainSHA: changelog, headSHA: top(changelog, mine)} {
+			w.github.SetChangelog(sha, text)
+		}
+		w.github.SetView(7, view(headSHA))
+		w.want(ship.LeftOpen, "altered the pull request's change to a.go")
+	})
+}
+
+// unionMerge joins two changelogs with the command the merge queue uses.
+func unionMerge(t *testing.T, ours, ancestor, theirs string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, text := range map[string]string{"ours": ours, "ancestor": ancestor, "theirs": theirs} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	command := exec.Command("git", "merge-file", "--union", "--diff3", "-p", "ours", "ancestor", "theirs")
+	command.Dir = dir
+	merged, err := command.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(merged)
+}
+
+// These are the checks GitHub listed on lexgenius-pipeline #1214, where a job
+// that was skipped goes by its unevaluated name.
+func TestDeferredChecksAreNotPassedCI(t *testing.T) {
+	unevaluated := func(job string) string {
+		return "needs.classify.outputs.mode == 'deferred' && 'Deferred / " + job + "' || '" + job + "'"
+	}
+	check := func(name, bucket string) map[string]string { return map[string]string{"name": name, "bucket": bucket} }
+	deferred := []map[string]string{check("route / pick", "pass"), check("classify", "pass")}
+	for _, job := range []string{"changed paths", "ruff (cmo top-level)", "pytest (ingestion unit)", "pytest (EPA publish, MinIO)", "pipeline CI"} {
+		deferred = append(deferred, check(unevaluated(job), "skipping"))
+	}
+	real := append(slices.Clone(deferred), check("changed paths", "pass"), check("pytest (EPA publish, MinIO)", "pass"), check("pipeline CI", "pass"))
+	evaluated := []map[string]string{check("classify", "pass"), check("Deferred / tests (unit)", "skipping")}
+	for _, tc := range []struct {
+		name   string
+		checks []map[string]string
+		want   string
+	}{
+		{"deferred run only", deferred, ship.Waiting},
+		{"deferred run only, evaluated names", evaluated, ship.Waiting},
+		{"evaluated name, real pass", append(slices.Clone(evaluated), check("tests (unit)", "pass")), ship.Merged},
+		{"real run as on #1214", real, ship.Merged},
+		{"real run with a failure", append(slices.Clone(real), check("ruff (cmo top-level)", "fail")), ship.CheckFailed},
+		{"real run not over", append(slices.Clone(real), check("ruff (cmo top-level)", "pending")), ship.Waiting},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := watchPull(t)
+			w.github.SetView(7, view(reviewedSHA))
+			w.github.SetChecks(tc.checks)
+			w.want(tc.want, "")
+			if tc.want == ship.Waiting {
+				w.now = w.now.Add(24 * time.Hour)
+				w.want(ship.Waiting, "")
+				w.github.SetChecks(real)
+				w.want(ship.Merged, "")
+			}
+		})
+	}
+	t.Run("workflow run not over", func(t *testing.T) {
+		w := watchPull(t)
+		w.github.SetView(7, view(reviewedSHA))
+		w.github.SetChecks(real)
+		w.github.SetRuns(workflowRun("in_progress", ""), workflowRun("completed", "success"))
+		w.want(ship.Waiting, "")
+	})
+	t.Run("on the head of its own branch update", func(t *testing.T) {
+		w := watchPull(t)
+		w.github.SetView(7, view(reviewedSHA))
+		w.watch.Seen = []string{"changed paths", "pipeline CI"}
+		w.github.SetChecks(deferred)
+		w.want(ship.Waiting, "")
+	})
+}
+
+func TestAPullRequestWithoutARecordedReviewStaysOpen(t *testing.T) {
+	for name, request := range map[string]protocol.Ship{
+		"older runner": {WithoutReview: true, Head: reviewedSHA},
+		"no head":      {WithoutReview: true, Base: "main"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := watchPull(t)
+			w.watch = ship.NewWatch(true, request, w.now.Add(-2*ship.StartGrace))
+			w.github.SetView(7, view(reviewedSHA))
+			w.want(ship.LeftOpen, "the commit the review saw is not recorded")
+		})
 	}
 }
 

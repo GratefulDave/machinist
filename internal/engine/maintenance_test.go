@@ -28,7 +28,7 @@ func TestFleetMaintenanceStopsStewardMutationAfterStartingCheck(t *testing.T) {
 		{name: "repair", bucket: "fail", mergeState: "CLEAN", repairs: 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted})
+			e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1", Base: "main"})
 			e.StewardRetries = 2
 			marker := filepath.Join(t.TempDir(), "maintenance")
 			fence, err := maintenance.New(marker)
@@ -80,7 +80,7 @@ func TestFleetMaintenancePreservesReviewedHeadAfterBranchUpdate(t *testing.T) {
 		{name: "repair", mergeState: "CLEAN", bucket: "fail"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted})
+			e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1", Base: "main"})
 			e.StewardRetries = 2
 			pull.pr.MergeStateStatus = "BEHIND"
 			pull.checks = []ship.Check{{Name: "test", Bucket: "pass"}}

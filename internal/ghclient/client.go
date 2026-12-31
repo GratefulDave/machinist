@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -679,37 +678,49 @@ func (c *Client) NotBaseUpdate(ctx context.Context, repository, base, reviewed, 
 	if len(before.Files) >= maxComparedFiles || len(after.Files) >= maxComparedFiles {
 		return "it changes too many files to check the base branch merge pushed after the review", nil
 	}
-	if file := changedFile(before, after); file != "" {
+	for _, file := range changedFiles(before, after) {
+		if isChangelog(file) {
+			same, err := c.sameChangelogChange(ctx, repository, file, before, reviewed, merged, head)
+			if err != nil {
+				return "", err
+			}
+			if same {
+				continue
+			}
+		}
 		return fmt.Sprintf("the base branch merge pushed after the review altered the pull request's change to %s", file), nil
 	}
 	return "", nil
 }
 
-// changedFile names a file whose change differs between two comparisons, or is
-// empty.
-func changedFile(before, after comparison) string {
+// changedFiles names the files whose change differs between two comparisons.
+func changedFiles(before, after comparison) []string {
 	changes := map[string][]string{}
 	for _, file := range before.Files {
 		changes[file.Filename] = file.change()
 	}
+	var changed []string
 	for _, file := range after.Files {
 		if !slices.Equal(changes[file.Filename], file.change()) {
-			return file.Filename
+			changed = append(changed, file.Filename)
 		}
 		delete(changes, file.Filename)
 	}
 	for name := range changes {
-		return name
+		changed = append(changed, name)
 	}
-	return ""
+	return changed
 }
 
 // maxComparedFiles is how many files GitHub lists in a comparison at most.
 const maxComparedFiles = 300
 
 type comparison struct {
-	Status string         `json:"status"`
-	Files  []comparedFile `json:"files"`
+	Status    string         `json:"status"`
+	Files     []comparedFile `json:"files"`
+	MergeBase struct {
+		SHA string `json:"sha"`
+	} `json:"merge_base_commit"`
 }
 
 type comparedFile struct {
@@ -718,10 +729,8 @@ type comparedFile struct {
 }
 
 // change is the file's patch without its line numbers, which move when the base
-// does. The context shows where each line goes. Every pull request adds to the
-// same place in a changelog, so there only the entries count: resolving a
-// conflict can put them under a heading both sides added. A file GitHub shows no
-// patch for is known by its content.
+// does. The context shows where each line goes. A file GitHub shows no patch for
+// is known by its content.
 func (f comparedFile) change() []string {
 	change := []string{f.Status, f.PreviousFilename}
 	if f.Patch == "" {
@@ -732,40 +741,9 @@ func (f comparedFile) change() []string {
 			_, section, _ := strings.Cut(hunk, "@@")
 			line = "@@" + section
 		}
-		if isChangelog(f.Filename) {
-			if !strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "-") {
-				continue
-			}
-			if entry := strings.TrimSpace(line[1:]); entry == "" || strings.HasPrefix(entry, "#") {
-				continue
-			}
-		}
 		change = append(change, line)
 	}
 	return change
-}
-
-func isChangelog(name string) bool { return path.Base(name) == "CHANGELOG.md" }
-
-// ChangelogConflict says whether head and base both changed the same
-// CHANGELOG.md since they parted. GitHub does not say which files conflict, but
-// only a file both sides changed can.
-func (c *Client) ChangelogConflict(ctx context.Context, repository, base, head string) (bool, error) {
-	base = url.PathEscape(base)
-	ours, err := c.compare(ctx, repository, base, head)
-	if err != nil {
-		return false, err
-	}
-	theirs, err := c.compare(ctx, repository, head, base)
-	if err != nil {
-		return false, err
-	}
-	for _, file := range ours.Files {
-		if isChangelog(file.Filename) && slices.ContainsFunc(theirs.Files, func(other comparedFile) bool { return other.Filename == file.Filename }) {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 func (c *Client) compare(ctx context.Context, repository, base, head string) (comparison, error) {
