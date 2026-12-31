@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/owainlewis/machinist/internal/protocol"
 )
@@ -70,8 +71,10 @@ func (Codex) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*
 	var usage *Usage
 	turns := 0
 	var thread, model string
+	var looked time.Time
 	findModel := func() {
-		if model == "" && thread != "" {
+		if model == "" && thread != "" && time.Since(looked) >= modelLookInterval {
+			looked = time.Now()
 			if model = codexSessionModel(thread); model != "" {
 				report(model, protocol.ModelReported)
 			}
@@ -142,6 +145,7 @@ func (Codex) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*
 		}
 		return nil, true
 	})
+	looked = time.Time{} // always look once more at the end
 	findModel()
 	if model == "" && thread != "" {
 		report(codexConfiguredModel(), protocol.ModelFromSettings)

@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/owainlewis/machinist/internal/protocol"
 )
@@ -25,6 +26,10 @@ import (
 // ActionPrefix starts every line that names an action the agent took. The web
 // app shows the latest one as what a running job is doing now.
 const ActionPrefix = "▸ "
+
+// modelLookInterval spaces out searches of an agent's own files for its model,
+// which would otherwise run on every line of a long step.
+const modelLookInterval = 5 * time.Second
 
 // maxLine bounds a line of agent output. A tool result can hold a whole file.
 const maxLine = 16 << 20

@@ -21,11 +21,14 @@ import (
 )
 
 const (
-	callTimeout              = defaultRequestTimeout
-	completeTimeout          = completeRequestTimeout
-	defaultRetryInterval     = 2 * time.Second
-	defaultRetryMaxBackoff   = 30 * time.Second
-	defaultRetryTimeout      = time.Hour
+	callTimeout            = defaultRequestTimeout
+	completeTimeout        = completeRequestTimeout
+	defaultRetryInterval   = 2 * time.Second
+	defaultRetryMaxBackoff = 30 * time.Second
+	defaultRetryTimeout    = time.Hour
+	// answeredRetryTimeout bounds retries of a control plane that answers with
+	// errors. Waiting longer helps only when it cannot be reached.
+	answeredRetryTimeout     = 5 * time.Minute
 	defaultEventRetryTimeout = 30 * time.Second
 )
 
@@ -322,6 +325,7 @@ func (d *Daemon) retry(ctx context.Context, attemptTimeout, totalBudget time.Dur
 	deadline := time.Now().Add(totalBudget)
 	backoff := d.retryInitialInterval()
 	maxBackoff := max(d.retryBackoffCap(), backoff)
+	var answered time.Time // when it began to answer with errors
 	for attempt := 1; ; attempt++ {
 		timeout := attemptTimeout
 		if remaining := time.Until(deadline); remaining > 0 && remaining < timeout {
@@ -331,6 +335,14 @@ func (d *Daemon) retry(ctx context.Context, attemptTimeout, totalBudget time.Dur
 		err := work(call)
 		cancel()
 		if err == nil || !retryable(err) || ctx.Err() != nil {
+			return err
+		}
+		var response *ResponseError
+		if !errors.As(err, &response) {
+			answered = time.Time{}
+		} else if answered.IsZero() {
+			answered = time.Now()
+		} else if time.Since(answered) >= answeredRetryTimeout {
 			return err
 		}
 		if d.retryMaxAttempts > 0 && attempt >= d.retryMaxAttempts {

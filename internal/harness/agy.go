@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/owainlewis/machinist/internal/protocol"
 )
@@ -80,6 +81,7 @@ var agyExit = regexp.MustCompile(`exited with code (-?\d+)`)
 func (a Agy) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usage, error) {
 	var usage *Usage
 	var model string
+	var looked time.Time
 	var text strings.Builder
 	found := func(name string) {
 		if name != "" && name != model {
@@ -100,7 +102,8 @@ func (a Agy) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*
 			}
 			return []string{"Antigravity started"}, true
 		case "step_update":
-			if model == "" {
+			if model == "" && time.Since(looked) >= modelLookInterval {
+				looked = time.Now()
 				found(a.loggedModel())
 			}
 			step := e.Step

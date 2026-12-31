@@ -78,7 +78,8 @@ func commands(text string) [][]string {
 			return
 		}
 		words = append(words, word.String())
-		if strings.ContainsAny(word.String(), " \t\n") {
+		// A word that is the whole text would only split into itself again.
+		if word.String() != text && strings.ContainsAny(word.String(), " \t\n") {
 			nested = append(nested, commands(word.String())...)
 		}
 		word.Reset()
