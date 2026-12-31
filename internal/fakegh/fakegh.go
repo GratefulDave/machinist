@@ -132,6 +132,8 @@ case "$method $endpoint" in
   sha=${endpoint##*/}
   if [ "$(cat "$dir/commit-$sha" 2>/dev/null)" = missing ]; then echo 'gh: Not Found (HTTP 404)' >&2; exit 1; fi
   if [ -f "$dir/commit-$sha" ]; then cat "$dir/commit-$sha"; else echo 'gh: Not Found (HTTP 404)' >&2; exit 1; fi;;
+"GET repos/"*"/actions/runs?"*) show "$dir/runs" '{"workflow_runs":[]}';;
+"GET repos/"*"/compare/"*) show "$dir/compare-${endpoint##*/compare/}" '{}';;
 "GET repos/"*"/issues/"*)
   number=${endpoint##*/}
   if [ "$(cat "$dir/issue-$number" 2>/dev/null)" = missing ]; then echo 'gh: Not Found (HTTP 404)' >&2; exit 1; fi
@@ -332,6 +334,18 @@ func (g *GitHub) Posted() []Post {
 func (g *GitHub) SetChecks(checks []map[string]string) {
 	g.t.Helper()
 	g.write("checks", checks)
+}
+
+// SetRuns sets the workflow runs on every commit, newest first.
+func (g *GitHub) SetRuns(runs ...map[string]any) {
+	g.t.Helper()
+	g.write("runs", map[string]any{"workflow_runs": runs})
+}
+
+// SetCompare sets GET repos/{repo}/compare/{base}...{head}.
+func (g *GitHub) SetCompare(base, head string, body map[string]any) {
+	g.t.Helper()
+	g.write("compare-"+base+"..."+head, body)
 }
 
 // SetNoChecks makes gh pr checks say no checks were reported.

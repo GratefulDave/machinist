@@ -33,6 +33,12 @@ type PullRequest struct {
 	State            string `json:"state"`
 	MergeStateStatus string `json:"mergeStateStatus"`
 	HeadRefOid       string `json:"headRefOid"`
+	BaseRefName      string `json:"baseRefName"`
+	// IsDraft is true while the pull request waits to be marked ready.
+	IsDraft bool `json:"isDraft"`
+	// UpdatedAt moves when the pull request is pushed to, labelled or marked
+	// ready, each of which can start checks.
+	UpdatedAt time.Time `json:"updatedAt"`
 }
 
 // Check is one check on a pull request's head commit. Bucket is gh's: pass,
@@ -49,7 +55,12 @@ type Check struct {
 // keeps waiting and retries on a later look.
 type GitHub interface {
 	PullRequest(ctx context.Context) (PullRequest, error)
-	Checks(ctx context.Context) ([]Check, error)
+	// Checks lists the checks on head, with a workflow run that has not
+	// reported all its checks as one pending check.
+	Checks(ctx context.Context, head string) ([]Check, error)
+	// IsBaseUpdate says whether pr's head is the reviewed commit with only
+	// its base branch merged in.
+	IsBaseUpdate(ctx context.Context, pr PullRequest, reviewed string) (bool, error)
 	// Merge merges the pull request only if its head is still head and returns
 	// the merge commit SHA landed on the base branch when GitHub reports it.
 	Merge(ctx context.Context, head string) (string, error)
@@ -92,7 +103,7 @@ type Watch struct {
 	// Updates counts the branch updates so far.
 	Updates int `json:"updates,omitempty"`
 	// Head is the only head commit that may merge: the one the review saw,
-	// or the one the last branch update made. A commit pushed after that
+	// or one that only merged the base branch into it. A commit pushed after that
 	// leaves the pull request for a person. It is empty for a watch an older
 	// Machinist started.
 	Head string `json:"head,omitempty"`
@@ -171,8 +182,9 @@ type Look struct {
 // request may merge, so a pull request left for a person never hides one. A
 // passing pull request merges when the watch has no hold, naming the head
 // commit whose checks passed, so GitHub refuses any other. Only the head the
-// review saw, or the one Machinist's own branch update made from it, may
-// merge: a commit pushed after that leaves the pull request for a person. A
+// review saw, or one that only merged the base branch into it, may merge: a
+// commit pushed after that leaves the pull request for a person. A draft waits
+// to be marked ready, and its checks then count once they had time to start. A
 // branch behind its base is updated, and its new head's checks must pass in
 // turn.
 //
@@ -197,12 +209,14 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 		watch.OldHead, watch.Since, watch.Head, watch.UnknownSince = "", now, pr.HeadRefOid, time.Time{}
 	}
 	if watch.Head != "" && pr.HeadRefOid != watch.Head {
-		return leaveOpen(pr, "the branch has commits pushed after the review"), nil
+		return headMoved(ctx, github, pr, watch, now)
 	}
 	if pr.MergeStateStatus == "DIRTY" {
 		return mergeConflict(pr, watch, baseConflictMessage(watch.BaseBranch)), nil
 	}
-	checks, err := github.Checks(ctx)
+	// Checks for a recent push, label or ready mark may not have registered.
+	settling := now.Sub(pr.UpdatedAt) < StartGrace
+	checks, err := github.Checks(ctx, pr.HeadRefOid)
 	if err != nil {
 		if errors.Is(err, ErrCheckAccessDenied) && !isTransient(ctx, err) {
 			return leaveOpen(pr, "GitHub denied access to CI checks; configure a repository-scoped GitHub App with Checks and Actions read permissions, then verify the pull request"), nil
@@ -213,6 +227,14 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 	pending := 0
 	for i, check := range checks {
 		names[i] = check.Name
+		if check.Bucket == "cancel" && settling {
+			pending++
+			continue
+		}
+		if check.Bucket == "cancel" && pr.IsDraft {
+			// The queue starts the checks again when it marks the draft ready.
+			continue
+		}
 		switch check.Bucket {
 		case "fail", "cancel":
 			failed := &CheckFailedError{Check: check.Name, Link: check.Link}
@@ -232,6 +254,11 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 		case "pending":
 			pending++
 		}
+	}
+	if pr.IsDraft && watch.Hold == "" {
+		// GitHub refuses to merge a draft, and its checks may be deferred until
+		// it is marked ready.
+		return waiting(watch), nil
 	}
 	missing := absent(watch.Seen, names)
 	switch {
@@ -256,6 +283,9 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 	if watch.Hold != "" {
 		// The run's result already said why it stays open.
 		return Look{Outcome: LeftOpen, Log: "checks passed; left open: " + watch.Hold}, nil
+	}
+	if settling {
+		return waiting(watch), nil
 	}
 	if watch.Head == "" {
 		watch.Head = pr.HeadRefOid
@@ -282,7 +312,7 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 			return Look{Outcome: Settled}, nil
 		}
 		if pr.HeadRefOid != watch.Head {
-			return leaveOpen(pr, "the branch has commits pushed after the review"), nil
+			return headMoved(ctx, github, pr, watch, now)
 		}
 		if pr.MergeStateStatus == "DIRTY" {
 			return mergeConflict(pr, watch, baseConflictMessage(watch.BaseBranch)), nil
@@ -311,7 +341,7 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 				return Look{Outcome: Settled}, nil
 			}
 			if watch.Head != "" && latest.HeadRefOid != watch.Head {
-				return leaveOpen(latest, "the branch has commits pushed after the review"), nil
+				return headMoved(ctx, github, latest, watch, now)
 			}
 			result := mergeConflict(latest, watch, updateDetail)
 			result.Steward.Detail = err.Error()
@@ -321,6 +351,24 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 	}
 	next := Watch{Hold: watch.Hold, Since: now, Seen: names, OldHead: pr.HeadRefOid, Updates: watch.Updates + 1, Head: watch.Head, BaseBranch: watch.BaseBranch}
 	return Look{Outcome: Waiting, Watch: next, Log: "updated the branch"}, nil
+}
+
+// headMoved follows a new head that only merged the base branch into the one
+// that may merge, as a merge queue does. Any other leaves the pull request for
+// a person.
+func headMoved(ctx context.Context, github GitHub, pr PullRequest, watch Watch, now time.Time) (Look, error) {
+	updated, err := github.IsBaseUpdate(ctx, pr, watch.Head)
+	if err != nil && isTransient(ctx, err) {
+		return waiting(watch), err
+	}
+	if err != nil {
+		return leaveOpen(pr, "GitHub could not show what was pushed after the review: "+err.Error()), nil
+	}
+	if !updated {
+		return leaveOpen(pr, "the branch has commits pushed after the review"), nil
+	}
+	watch.Head, watch.Since, watch.UnknownSince = pr.HeadRefOid, now, time.Time{}
+	return Look{Outcome: Waiting, Watch: watch, Log: "followed a base branch update"}, nil
 }
 
 func baseConflictMessage(baseBranch string) string {

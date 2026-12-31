@@ -506,8 +506,13 @@ func (p pullRequest) PullRequest(ctx context.Context) (ship.PullRequest, error) 
 	return ship.PullRequest(found), err
 }
 
-func (p pullRequest) Checks(ctx context.Context) ([]ship.Check, error) {
+func (p pullRequest) Checks(ctx context.Context, head string) ([]ship.Check, error) {
 	found, err := p.client.Checks(ctx, p.repository, p.number)
+	if err == nil {
+		var runs []ghclient.Check
+		runs, err = p.client.UnfinishedRuns(ctx, p.repository, head)
+		found = append(found, runs...)
+	}
 	if ghclient.IsCheckAccessDenied(err) {
 		return nil, fmt.Errorf("%w: %w", ship.ErrCheckAccessDenied, err)
 	}
@@ -516,6 +521,11 @@ func (p pullRequest) Checks(ctx context.Context) ([]ship.Check, error) {
 		checks[i] = ship.Check(check)
 	}
 	return checks, err
+}
+
+func (p pullRequest) IsBaseUpdate(ctx context.Context, pr ship.PullRequest, reviewed string) (bool, error) {
+	updated, err := p.client.IsBaseUpdate(ctx, p.repository, pr.BaseRefName, reviewed, pr.HeadRefOid)
+	return updated, githubAnswer(err)
 }
 
 func (p pullRequest) Merge(ctx context.Context, head string) (string, error) {

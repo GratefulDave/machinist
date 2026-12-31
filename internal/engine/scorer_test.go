@@ -860,7 +860,7 @@ func (f *fakeShipGH) PullRequest(context.Context) (ship.PullRequest, error) {
 	return ship.PullRequest{Number: 77, State: "OPEN", MergeStateStatus: "CLEAN", HeadRefOid: "head1"}, nil
 }
 
-func (f *fakeShipGH) Checks(context.Context) ([]ship.Check, error) {
+func (f *fakeShipGH) Checks(context.Context, string) ([]ship.Check, error) {
 	return []ship.Check{{Name: "test", Bucket: "pass"}}, nil
 }
 
@@ -869,6 +869,10 @@ func (f *fakeShipGH) Merge(context.Context, string) (string, error) {
 		f.onMerge()
 	}
 	return f.mergeSHA, nil
+}
+
+func (f *fakeShipGH) IsBaseUpdate(context.Context, ship.PullRequest, string) (bool, error) {
+	return false, nil
 }
 
 func (f *fakeShipGH) UpdateBranch(context.Context) error { return nil }

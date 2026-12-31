@@ -632,9 +632,13 @@ open for a person:
   to start, up to two and a half minutes, before it treats the repository as having none. A
   failed check fails the job, even when the pull request would have stayed open anyway.
 
-- The pull request's head is still the commit the merge step saw, or the one
-  the control plane's own branch update made from it. A commit pushed after the run
-  leaves the pull request open for a person.
+- The pull request's head is still the commit the merge step saw, or one that only
+  merged the base branch into it, whoever made that merge. Any other commit pushed after
+  the run leaves the pull request open for a person.
+- The pull request is not a draft. A draft that may merge stays watched until something,
+  such as a merge queue, marks it ready. Its cancelled checks do not count until then.
+- No workflow run on the head is unfinished, and the pull request has not changed for two
+  and a half minutes, so checks that a push, a label or a ready mark starts can register.
 
 The merge names the head commit whose checks passed, so GitHub refuses any other. A branch
 that fell behind its base is updated, up to three times, and every check must pass again on

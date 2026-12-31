@@ -33,11 +33,18 @@ func (g *guardedPull) PullRequest(ctx context.Context) (ship.PullRequest, error)
 	return g.inner.PullRequest(ctx)
 }
 
-func (g *guardedPull) Checks(ctx context.Context) ([]ship.Check, error) {
+func (g *guardedPull) Checks(ctx context.Context, head string) ([]ship.Check, error) {
 	if g.stopped {
 		return nil, errShippingStopped
 	}
-	return g.inner.Checks(ctx)
+	return g.inner.Checks(ctx, head)
+}
+
+func (g *guardedPull) IsBaseUpdate(ctx context.Context, pr ship.PullRequest, reviewed string) (bool, error) {
+	if g.stopped {
+		return false, errShippingStopped
+	}
+	return g.inner.IsBaseUpdate(ctx, pr, reviewed)
 }
 
 func (g *guardedPull) checkStillShipping(ctx context.Context) error {

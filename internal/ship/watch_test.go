@@ -16,16 +16,20 @@ type fakeGitHub struct {
 	views  []PullRequest
 	checks [][]Check
 	// refuse is what GitHub answers to each merge; "" merges.
-	refuse     []string
-	mergeSHA   string
-	mergeErr   error
-	updateErr  error
-	readErr    error
-	readErrs   []error
-	merged     []string // the head commits merges named
-	updates    int
-	viewCount  int
-	checkCount int
+	refuse    []string
+	mergeSHA  string
+	mergeErr  error
+	updateErr error
+	readErr   error
+	readErrs  []error
+	merged    []string // the head commits merges named
+	updates   int
+	viewCount int
+	// baseUpdate is what GitHub answers when asked whether a new head only
+	// merged the base branch.
+	baseUpdate    bool
+	baseUpdateErr error
+	checkCount    int
 }
 
 func (f *fakeGitHub) PullRequest(context.Context) (PullRequest, error) {
@@ -42,7 +46,7 @@ func (f *fakeGitHub) PullRequest(context.Context) (PullRequest, error) {
 	return pr, nil
 }
 
-func (f *fakeGitHub) Checks(context.Context) ([]Check, error) {
+func (f *fakeGitHub) Checks(context.Context, string) ([]Check, error) {
 	checks := f.checks[min(f.checkCount, len(f.checks)-1)]
 	f.checkCount++
 	return checks, nil
@@ -65,6 +69,10 @@ func (f *fakeGitHub) Merge(_ context.Context, head string) (string, error) {
 func (f *fakeGitHub) UpdateBranch(context.Context) error {
 	f.updates++
 	return f.updateErr
+}
+
+func (f *fakeGitHub) IsBaseUpdate(context.Context, PullRequest, string) (bool, error) {
+	return f.baseUpdate, f.baseUpdateErr
 }
 
 func open(head, mergeState string) PullRequest {
@@ -323,6 +331,87 @@ func TestLookLeavesItOpenWhenACommitIsPushedAfterTheReview(t *testing.T) {
 	got := look(t, github, first.Watch, start.Add(time.Minute))
 	if got.Outcome != LeftOpen || got.Message != "Left open: the branch has commits pushed after the review. https://github.com/o/r/pull/7" || len(github.merged) != 0 {
 		t.Fatalf("look = %+v, merged %v", got, github.merged)
+	}
+}
+
+// A draft waits for the queue that marks it ready. Its deferred checks count
+// for nothing, however long that takes.
+func TestLookKeepsWatchingADraftUntilItsChecksPassAsReady(t *testing.T) {
+	draft := open("sha1", "BLOCKED")
+	draft.IsDraft = true
+	deferred := []Check{{Name: "Deferred / test", Bucket: "skipping"}}
+	for name, checks := range map[string][]Check{
+		"deferred checks":  deferred,
+		"no checks":        nil,
+		"cancelled checks": {{Name: "CI", Bucket: "cancel"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			github := &fakeGitHub{views: []PullRequest{draft}, checks: [][]Check{checks}, refuse: []string{"the base branch policy prohibits the merge"}}
+			got := look(t, github, Watch{Since: start, Head: "sha1"}, start.Add(5*time.Hour))
+			if got.Outcome != Waiting || len(github.merged) != 0 || github.updates != 0 {
+				t.Fatalf("draft look = %+v, merged %v, updates %d", got, github.merged, github.updates)
+			}
+
+			// Marked ready, but its real checks have not registered yet.
+			readyAt := start.Add(6 * time.Hour)
+			ready := open("sha1", "BLOCKED")
+			ready.UpdatedAt = readyAt
+			github = &fakeGitHub{views: []PullRequest{ready}, checks: [][]Check{checks, running, passed}}
+			for i, want := range []string{Waiting, Waiting, Merged} {
+				got = look(t, github, got.Watch, readyAt.Add(time.Duration(i)*2*time.Minute))
+				if got.Outcome != want {
+					t.Fatalf("ready look %d = %+v, want %s", i, got, want)
+				}
+			}
+			if !slices.Equal(github.merged, []string{"sha1"}) {
+				t.Fatalf("merged %v", github.merged)
+			}
+		})
+	}
+}
+
+func TestLookOnADraftStillReportsFailuresConflictsAndHolds(t *testing.T) {
+	draft := open("sha1", "BLOCKED")
+	draft.IsDraft = true
+	failed := &fakeGitHub{views: []PullRequest{draft}, checks: [][]Check{{{Name: "test", Bucket: "fail"}}}}
+	if got := look(t, failed, Watch{Since: start, Head: "sha1"}, start); got.Outcome != CheckFailed {
+		t.Fatalf("failed draft = %+v", got)
+	}
+	held := &fakeGitHub{views: []PullRequest{draft}, checks: [][]Check{passed}}
+	if got := look(t, held, Watch{Hold: "merge gate: human review", Since: start, Head: "sha1"}, start); got.Outcome != LeftOpen || len(held.merged) != 0 {
+		t.Fatalf("held draft = %+v", got)
+	}
+	draft.MergeStateStatus = "DIRTY"
+	conflict := &fakeGitHub{views: []PullRequest{draft}, checks: [][]Check{nil}}
+	if got := look(t, conflict, Watch{Since: start, Head: "sha1"}, start); got.Steward == nil || got.Steward.Reason != StewardMergeConflict {
+		t.Fatalf("conflicting draft = %+v", got)
+	}
+}
+
+// Someone else, such as the queue, may bring the branch up to date. The merge
+// then names the new head, and only once its checks pass.
+func TestLookFollowsABaseBranchUpdate(t *testing.T) {
+	github := &fakeGitHub{views: []PullRequest{open("sha2", "CLEAN")}, checks: [][]Check{running, passed}, baseUpdate: true}
+	watch := Watch{Since: start, Head: "sha1"}
+	for i, want := range []string{Waiting, Waiting, Merged} {
+		got := look(t, github, watch, start.Add(time.Duration(i)*time.Minute))
+		if got.Outcome != want || (i == 0 && got.Watch.Head != "sha2") {
+			t.Fatalf("look %d = %+v, want %s", i, got, want)
+		}
+		watch = got.Watch
+	}
+	if !slices.Equal(github.merged, []string{"sha2"}) {
+		t.Fatalf("merged %v", github.merged)
+	}
+
+	unread := &fakeGitHub{views: []PullRequest{open("sha2", "CLEAN")}, baseUpdateErr: &TransientError{Err: errors.New("HTTP 502")}}
+	got, err := LookOnce(t.Context(), unread, Watch{Since: start, Head: "sha1"}, start)
+	if err == nil || got.Outcome != Waiting || got.Watch.Head != "sha1" {
+		t.Fatalf("transient look = %+v, %v", got, err)
+	}
+	unread.baseUpdateErr = errors.New("too large to compare")
+	if got := look(t, unread, Watch{Since: start, Head: "sha1"}, start); got.Outcome != LeftOpen {
+		t.Fatalf("unreadable look = %+v", got)
 	}
 }
 

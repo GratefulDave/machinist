@@ -438,11 +438,14 @@ func (c *Client) FindPR(ctx context.Context, repository, branch string) (*PRRef,
 
 // PullRequest is one pull request as gh pr view reports it.
 type PullRequest struct {
-	Number           int    `json:"number"`
-	URL              string `json:"url"`
-	State            string `json:"state"`
-	MergeStateStatus string `json:"mergeStateStatus"`
-	HeadRefOid       string `json:"headRefOid"`
+	Number           int       `json:"number"`
+	URL              string    `json:"url"`
+	State            string    `json:"state"`
+	MergeStateStatus string    `json:"mergeStateStatus"`
+	HeadRefOid       string    `json:"headRefOid"`
+	BaseRefName      string    `json:"baseRefName"`
+	IsDraft          bool      `json:"isDraft"`
+	UpdatedAt        time.Time `json:"updatedAt"`
 }
 
 // PullRequest reads a pull request's state, whether its branch is behind and
@@ -452,7 +455,7 @@ func (c *Client) PullRequest(ctx context.Context, repository string, number int)
 	if err := validRepository(repository); err != nil {
 		return pr, err
 	}
-	output, err := c.run(ctx, repository, "read pull request", nil, "pr", "view", strconv.Itoa(number), "--repo", repository, "--json", "number,url,state,mergeStateStatus,headRefOid")
+	output, err := c.run(ctx, repository, "read pull request", nil, "pr", "view", strconv.Itoa(number), "--repo", repository, "--json", "number,url,state,mergeStateStatus,headRefOid,baseRefName,isDraft,updatedAt")
 	if err != nil {
 		return pr, err
 	}
@@ -520,6 +523,121 @@ func (c *Client) Checks(ctx context.Context, repository string, number int) ([]C
 		err = &Error{Kind: ErrorMalformed, Operation: "read checks", Detail: "gh printed an invalid check list"}
 	}
 	return nil, err
+}
+
+// UnfinishedRuns lists the workflow runs on head whose checks GitHub may not
+// have listed: one still going as pending, and one cancelled as cancel. A run
+// held by a concurrency group has no checks yet, and one with staged jobs lists
+// each only when the job before it ends. Only the newest run of a workflow
+// counts as cancelled.
+func (c *Client) UnfinishedRuns(ctx context.Context, repository, head string) ([]Check, error) {
+	if err := validRepository(repository); err != nil {
+		return nil, err
+	}
+	output, err := c.run(ctx, repository, "read checks", nil, "api", "--method", "GET", "repos/"+repository+"/actions/runs?per_page=100&head_sha="+url.QueryEscape(head))
+	if err != nil {
+		return nil, err
+	}
+	var found struct {
+		// Newest first.
+		Runs []struct {
+			Name       string `json:"name"`
+			WorkflowID int64  `json:"workflow_id"`
+			Event      string `json:"event"`
+			Status     string `json:"status"`
+			Conclusion string `json:"conclusion"`
+			URL        string `json:"html_url"`
+		} `json:"workflow_runs"`
+	}
+	if err := decode("read checks", output, &found); err != nil {
+		return nil, err
+	}
+	type workflow struct {
+		id    int64
+		event string
+	}
+	seen := map[workflow]bool{}
+	var unfinished []Check
+	for _, run := range found.Runs {
+		key := workflow{run.WorkflowID, run.Event}
+		if run.Status != "completed" {
+			unfinished = append(unfinished, Check{Name: run.Name, Bucket: "pending", Link: run.URL})
+		} else if run.Conclusion == "cancelled" && !seen[key] {
+			unfinished = append(unfinished, Check{Name: run.Name, Bucket: "cancel", Link: run.URL})
+		}
+		seen[key] = true
+	}
+	return unfinished, nil
+}
+
+// IsBaseUpdate says whether head is reviewed with only its base branch merged
+// in: a merge of reviewed and a commit on base that leaves the lines the pull
+// request adds and removes as they were. It is false when GitHub does not show
+// enough of the change to tell.
+func (c *Client) IsBaseUpdate(ctx context.Context, repository, base, reviewed, head string) (bool, error) {
+	merge, err := c.Commit(ctx, repository, head)
+	if err != nil {
+		return false, err
+	}
+	if len(merge.Parents) != 2 || merge.Parents[0].SHA != strings.ToLower(reviewed) {
+		return false, nil
+	}
+	merged := merge.Parents[1].SHA
+	onBase, err := c.compare(ctx, repository, url.PathEscape(base), merged)
+	if err != nil {
+		return false, err
+	}
+	if onBase.Status != "behind" && onBase.Status != "identical" {
+		return false, nil
+	}
+	before, err := c.compare(ctx, repository, merged, reviewed)
+	if err != nil {
+		return false, err
+	}
+	after, err := c.compare(ctx, repository, merged, head)
+	if err != nil {
+		return false, err
+	}
+	return len(before.Files) < maxComparedFiles && slices.Equal(before.changes(), after.changes()), nil
+}
+
+// maxComparedFiles is how many files GitHub lists in a comparison at most.
+const maxComparedFiles = 300
+
+type comparison struct {
+	Status string `json:"status"`
+	Files  []struct {
+		CommitFile
+		SHA string `json:"sha"`
+	} `json:"files"`
+}
+
+// changes lists what a comparison adds and removes, without the line numbers
+// and context that move when the base does. A file GitHub shows no patch for
+// is known by its content.
+func (c comparison) changes() []string {
+	var changes []string
+	for _, file := range c.Files {
+		changes = append(changes, file.Status+" "+file.PreviousFilename+" "+file.Filename)
+		if file.Patch == "" {
+			changes = append(changes, file.SHA)
+		}
+		for line := range strings.SplitSeq(file.Patch, "\n") {
+			if strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-") {
+				changes = append(changes, line)
+			}
+		}
+	}
+	return changes
+}
+
+func (c *Client) compare(ctx context.Context, repository, base, head string) (comparison, error) {
+	var found comparison
+	output, err := c.run(ctx, repository, "compare commits", nil, "api", "--method", "GET", "repos/"+repository+"/compare/"+base+"..."+head)
+	if err != nil {
+		return found, err
+	}
+	return found, decode("compare commits", output, &found)
 }
 
 // Modern gh JSON mode exits zero for a complete check list. Retain support for

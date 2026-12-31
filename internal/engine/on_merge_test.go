@@ -26,8 +26,11 @@ type onMergeFakePull struct {
 }
 
 func (f *onMergeFakePull) PullRequest(context.Context) (ship.PullRequest, error) { return f.pr, nil }
-func (f *onMergeFakePull) Checks(context.Context) ([]ship.Check, error)          { return f.checks, nil }
+func (f *onMergeFakePull) Checks(context.Context, string) ([]ship.Check, error)  { return f.checks, nil }
 func (f *onMergeFakePull) UpdateBranch(context.Context) error                    { return nil }
+func (f *onMergeFakePull) IsBaseUpdate(context.Context, ship.PullRequest, string) (bool, error) {
+	return false, nil
+}
 func (f *onMergeFakePull) Merge(_ context.Context, head string) (string, error) {
 	f.merged = append(f.merged, head)
 	return f.mergeSHA, nil

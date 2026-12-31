@@ -607,6 +607,26 @@ func TestCheckAccessDeniedLeavesPROpen(t *testing.T) {
 	}
 }
 
+// A run held by a concurrency group lists no checks, so the passed ones on the
+// pull request are older and must not merge it.
+func TestAHeldWorkflowRunKeepsThePullRequestWaiting(t *testing.T) {
+	github := fakegh.Install(t, "bot")
+	github.SetBranchPR("machinist/t_1", 7, "OPEN", false)
+	github.SetChecks([]map[string]string{{"name": "Deferred / test", "bucket": "skipping"}})
+	github.SetRuns(map[string]any{"name": "CI", "workflow_id": 1, "event": "pull_request", "status": "pending"})
+	pull := pullRequest{client: ghclient.New(), repository: "owner/repo", number: 7}
+	now := time.Now()
+	got, err := ship.LookOnce(t.Context(), pull, ship.Watch{Since: now.Add(-2 * ship.StartGrace)}, now)
+	if err != nil || got.Outcome != ship.Waiting || len(github.Merged()) != 0 {
+		t.Fatalf("held look=%+v err=%v merges=%v", got, err, github.Merged())
+	}
+	github.SetRuns(map[string]any{"name": "CI", "workflow_id": 1, "event": "pull_request", "status": "completed", "conclusion": "success"})
+	got, err = ship.LookOnce(t.Context(), pull, got.Watch, now)
+	if err != nil || got.Outcome != ship.Merged || len(github.Merged()) != 1 {
+		t.Fatalf("finished look=%+v err=%v merges=%v", got, err, github.Merged())
+	}
+}
+
 func TestCheckReadTransientErrorsStillWait(t *testing.T) {
 	for _, message := range []string{
 		"gh: API rate limit exceeded (HTTP 403)",

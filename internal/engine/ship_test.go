@@ -17,23 +17,24 @@ import (
 
 // fakePull is one pull request on GitHub, as the control plane watches it.
 type fakePull struct {
-	pr        ship.PullRequest
-	checks    []ship.Check
-	checkErr  error
-	merged    []string
-	mergeSHA  string
-	mergeErr  error
-	updateErr error
-	updated   int
-	looks     int
-	onChecks  func()
+	baseUpdate bool
+	pr         ship.PullRequest
+	checks     []ship.Check
+	checkErr   error
+	merged     []string
+	mergeSHA   string
+	mergeErr   error
+	updateErr  error
+	updated    int
+	looks      int
+	onChecks   func()
 }
 
 func (f *fakePull) PullRequest(context.Context) (ship.PullRequest, error) {
 	f.looks++
 	return f.pr, nil
 }
-func (f *fakePull) Checks(context.Context) ([]ship.Check, error) {
+func (f *fakePull) Checks(context.Context, string) ([]ship.Check, error) {
 	if f.onChecks != nil {
 		f.onChecks()
 	}
@@ -45,6 +46,9 @@ func (f *fakePull) Merge(_ context.Context, head string) (string, error) {
 		return "", f.mergeErr
 	}
 	return f.mergeSHA, nil
+}
+func (f *fakePull) IsBaseUpdate(context.Context, ship.PullRequest, string) (bool, error) {
+	return f.baseUpdate, nil
 }
 func (f *fakePull) UpdateBranch(context.Context) error {
 	f.updated++
@@ -108,6 +112,27 @@ func TestAHandedOverPullRequestMergesOnceItsChecksPass(t *testing.T) {
 	}
 	if message := lastMessage(t, e, ticket.ID); message != "Merged: https://github.com/owner/repo/pull/42" {
 		t.Fatalf("message = %q", message)
+	}
+}
+
+// A draft stays watched until the queue brings it up to date, marks it ready
+// and its checks pass.
+func TestAHandedOverDraftMergesAfterTheQueueMarksItReady(t *testing.T) {
+	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
+	pull.pr.IsDraft, pull.pr.MergeStateStatus = true, "BLOCKED"
+	pull.checks = []ship.Check{{Name: "Deferred / test", Bucket: "skipping"}}
+	checkPRs(t, e)
+	pull.pr.HeadRefOid, pull.baseUpdate = "sha2", true
+	checkPRs(t, e)
+	if got := ticketOf(t, e, ticket.ID); got.State != tickets.StatePRReady || got.Shipping == "" || len(pull.merged) != 0 {
+		t.Fatalf("draft ticket = %+v, merged %v", got, pull.merged)
+	}
+	pull.baseUpdate = false
+	pull.pr.IsDraft, pull.pr.MergeStateStatus = false, "CLEAN"
+	pull.checks = []ship.Check{{Name: "test", Bucket: "pass"}}
+	checkPRs(t, e)
+	if got := ticketOf(t, e, ticket.ID); got.State != tickets.StateDone || len(pull.merged) != 1 || pull.merged[0] != "sha2" {
+		t.Fatalf("ticket = %+v, merged %v", got, pull.merged)
 	}
 }
 
