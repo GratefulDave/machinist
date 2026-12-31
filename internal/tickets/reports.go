@@ -12,7 +12,9 @@ const (
 	ReportPR      = "pr"
 	ReportFailed  = "failed"
 	ReportMerged  = "merged"
-	ReportClosed  = "closed"
+	// ReportPRCost records that Machinist posted the job's cost on its merged pull request.
+	ReportPRCost = "pr_cost"
+	ReportClosed = "closed"
 	// ReportFinished is a job that ended done with no pull request.
 	ReportFinished = "finished"
 )
@@ -104,4 +106,11 @@ func (s *Store) TrackerJobs(ctx context.Context, source string) ([]TrackerJob, e
 func (s *Store) MarkReported(ctx context.Context, ticketID, kind string) error {
 	_, err := s.q().ExecContext(ctx, `INSERT INTO tracker_reports(ticket_id,kind,reported_at) VALUES(?,?,?) ON CONFLICT(ticket_id,kind) DO NOTHING`, ticketID, kind, stamp(s.now()))
 	return err
+}
+
+// HasReported reports whether kind was already recorded for ticketID.
+func (s *Store) HasReported(ctx context.Context, ticketID, kind string) (bool, error) {
+	var count int
+	err := s.q().QueryRowContext(ctx, `SELECT COUNT(*) FROM tracker_reports WHERE ticket_id=? AND kind=?`, ticketID, kind).Scan(&count)
+	return count > 0, err
 }

@@ -100,3 +100,56 @@ func (e *Engine) readCI(ctx context.Context, repo string, now time.Time) error {
 	}
 	return nil
 }
+
+const maxMergeCIRefreshRuns = 20
+
+// refreshTicketCI reads any newly completed CI runs for a single job's branch
+// so its merge cost comment includes CI that just finished. Best-effort: errors
+// are logged and never block merge reconciliation.
+func (e *Engine) refreshTicketCI(ctx context.Context, ticket tickets.Ticket) {
+	if e.CI == nil || ticket.Repo == "" {
+		return
+	}
+	now := e.now().UTC()
+	today := now.Truncate(24 * time.Hour)
+	since := today
+	if now.Hour() < 2 {
+		since = today.AddDate(0, 0, -1)
+	}
+	read, _, err := e.Store.CIRead(ctx, ticket.Repo, since)
+	if err != nil {
+		e.logf("machinist: job %s: read stored CI runs: %v\n", ticket.ID, err)
+		return
+	}
+	branch := ticket.Branch()
+	left := maxMergeCIRefreshRuns
+	for day := since; !day.After(today) && left > 0; day = day.AddDate(0, 0, 1) {
+		runs, err := e.CI.CompletedRuns(ctx, ticket.Repo, day)
+		if err != nil {
+			e.logf("machinist: job %s: refresh CI runs: %v\n", ticket.ID, err)
+			return
+		}
+		for _, run := range runs {
+			if run.Branch != branch {
+				continue
+			}
+			if attempt, ok := read[run.ID]; ok && attempt >= run.Attempt {
+				continue
+			}
+			if left == 0 {
+				break
+			}
+			left--
+			minutes, usd, err := e.CI.RunCost(ctx, ticket.Repo, run.ID)
+			if err != nil {
+				e.logf("machinist: job %s: read CI cost for run %d: %v\n", ticket.ID, run.ID, err)
+				return
+			}
+			if err := e.Store.SaveCIRun(ctx, tickets.CIRun{Repo: ticket.Repo, ID: run.ID, Attempt: run.Attempt, Branch: run.Branch, Created: run.Created, Minutes: minutes, USD: usd}); err != nil {
+				e.logf("machinist: job %s: save CI run %d: %v\n", ticket.ID, run.ID, err)
+				return
+			}
+			read[run.ID] = run.Attempt
+		}
+	}
+}

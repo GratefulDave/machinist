@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/owainlewis/machinist/internal/factory"
+	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
 
@@ -1366,5 +1367,71 @@ func TestGitHubIssuesResolveRepositoriesDynamic(t *testing.T) {
 	replies, err := p.tracker.Replies(t.Context(), p.now.Add(-time.Second), time.Time{})
 	if err != nil || len(replies) != 1 || replies[0].Issue != "owner/added#401" {
 		t.Fatalf("Replies = (%+v, %v), want reply on owner/added#401", replies, err)
+	}
+}
+
+func TestGitHubIssuesFinishIncludesJobCostWhenPresent(t *testing.T) {
+	p := newGHPolling(t, "owner/repo")
+	ctx := t.Context()
+	p.now = p.now.Add(time.Minute)
+	p.fake.addIssue("owner/repo", 501, "Cost issue", "Body", "machinist", "alice", p.now)
+	p.poll(t)
+	listed := p.tickets(t)
+	if len(listed) != 1 {
+		t.Fatalf("tickets = %+v, want 1 (log: %s)", listed, p.log.String())
+	}
+	created := listed[0]
+
+	// Run a step with cost and record CI cost on the job's branch.
+	claim, err := p.store.ClaimRun(ctx, "runner-1", []string{created.Harness}, p.now.Add(time.Minute), nil)
+	if err != nil || claim == nil {
+		t.Fatalf("ClaimRun = (%+v, %v)", claim, err)
+	}
+	cost := 12.50
+	if _, _, err := p.store.CompleteRun(ctx, tickets.RunCompletion{
+		RunID:  claim.Run.ID,
+		Status: tickets.RunSucceeded,
+		Stages: []protocol.StageResult{{Name: "implement", State: tickets.RunSucceeded, Cost: &cost}},
+	}, func(tickets.Ticket, string) tickets.Transition {
+		return tickets.Transition{State: tickets.StateDone, PRNumber: 55}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.store.SaveCIRun(ctx, tickets.CIRun{Repo: created.Repo, ID: 700, Attempt: 1, Branch: created.Branch(), Created: p.now, Minutes: 2, USD: 0.25}); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := p.store.Ticket(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := p.store.SetPRState(ctx, reloaded, tickets.PRUpdate{Number: 55, State: tickets.PRMerged, At: p.now}); err != nil {
+		t.Fatalf("SetPRState: %v", err)
+	}
+
+	p.poll(t)
+	comments := p.fake.issueComments("owner/repo", 501)
+	if len(comments) == 0 {
+		t.Fatal("expected closing comment on issue 501")
+	}
+	last := comments[len(comments)-1]
+	if !strings.Contains(last, githubFinishComment) || !strings.Contains(last, "Machinist job cost: $12.75 (Agents $12.50 · CI $0.25)") {
+		t.Fatalf("closing comment = %q, want finish comment + cost breakdown", last)
+	}
+}
+
+func TestGitHubIssuesFinishWithoutCostUsesExactFinishComment(t *testing.T) {
+	p := newGHPolling(t, "owner/repo")
+	p.fake.addIssue("owner/repo", 502, "No-cost issue", "Body", "machinist", "alice", p.now)
+	if err := p.tracker.Finish(t.Context(), "owner/repo#502"); err != nil {
+		t.Fatal(err)
+	}
+	comments := p.fake.issueComments("owner/repo", 502)
+	if len(comments) == 0 {
+		t.Fatal("expected closing comment on issue 502")
+	}
+	last := comments[len(comments)-1]
+	want := githubFinishComment + "\n\n" + githubCommentMarker
+	if last != want {
+		t.Fatalf("closing comment = %q, want %q", last, want)
 	}
 }

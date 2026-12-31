@@ -449,6 +449,13 @@ func (g *GitHubIssues) Fail(ctx context.Context, issue, reason string) error {
 // Finish removes the trigger label (and optional in-progress label), closes
 // the issue as completed, and posts a concise closing comment.
 func (g *GitHubIssues) Finish(ctx context.Context, issue string) error {
+	return g.FinishWithNote(ctx, issue, "")
+}
+
+// FinishWithNote removes the trigger label (and optional in-progress label),
+// closes the issue as completed, and posts the closing comment with an
+// optional extra paragraph when note is non-empty.
+func (g *GitHubIssues) FinishWithNote(ctx context.Context, issue, note string) error {
 	repo, number, err := parseGitHubIssue(issue)
 	if err != nil {
 		return err
@@ -468,7 +475,11 @@ func (g *GitHubIssues) Finish(ctx context.Context, issue string) error {
 	}, nil); err != nil {
 		return err
 	}
-	return g.Comment(ctx, issue, githubFinishComment)
+	comment := githubFinishComment
+	if extra := strings.TrimSpace(note); extra != "" {
+		comment += "\n\n" + extra
+	}
+	return g.Comment(ctx, issue, comment)
 }
 
 // States checks whether each issue is still open (Active) and still carries

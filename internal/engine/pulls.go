@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -350,6 +351,9 @@ func (e *Engine) checkPR(ctx context.Context, listed tickets.Ticket) error {
 	}
 	if state != tickets.PROpen {
 		e.logf("machinist: job %s: pull request #%d %s\n", ticket.ID, pr.Number, state)
+		if state == tickets.PRMerged && ticket.State != tickets.StateCancelled {
+			e.postMergeCost(ctx, ticket, pr.Number)
+		}
 		if state == tickets.PRMerged && ticket.State != tickets.StateCancelled && len(update.Triggers) > 0 {
 			e.deliverTriggersBestEffort(ctx, ticket.ID)
 		}
@@ -559,6 +563,9 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int, 
 			return err
 		}
 	}
+	if changed && shipped.Merged && updated.State != tickets.StateCancelled {
+		e.postMergeCost(ctx, updated, number)
+	}
 	if changed && shipped.Merged && updated.State != tickets.StateCancelled && len(shipped.Triggers) > 0 {
 		e.deliverTriggersBestEffort(ctx, updated.ID)
 	}
@@ -566,6 +573,48 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int, 
 		e.enqueueScorerAfterMerge(ctx, updated, mergeSHA)
 	}
 	return nil
+}
+
+// postMergeCost posts a single cost summary comment on a newly merged PR.
+// Guarded by tracker_reports (ReportPRCost) so each merge is commented once.
+func (e *Engine) postMergeCost(ctx context.Context, ticket tickets.Ticket, prNumber int) {
+	if e.Post == nil || prNumber <= 0 || ticket.State == tickets.StateCancelled {
+		return
+	}
+	reported, err := e.Store.HasReported(ctx, ticket.ID, tickets.ReportPRCost)
+	if err != nil {
+		e.logf("machinist: job %s: check pr_cost report: %v\n", ticket.ID, err)
+		return
+	}
+	if reported {
+		return
+	}
+	e.refreshTicketCI(ctx, ticket)
+	spend, err := e.Store.TicketSpend(ctx, ticket)
+	if err != nil {
+		e.logf("machinist: job %s: compute merge cost: %v\n", ticket.ID, err)
+		return
+	}
+	summary := tickets.FormatSpendSummary(spend)
+	if summary == "" {
+		return
+	}
+	jobRef := "`" + ticket.ID + "`"
+	if base := strings.TrimRight(strings.TrimSpace(e.PublicURL), "/"); base != "" {
+		jobRef = fmt.Sprintf("[%s](%s/#/jobs/%s)", ticket.ID, base, url.PathEscape(ticket.ID))
+	}
+	body := fmt.Sprintf("Machinist job cost: %s · Job %s", summary, jobRef)
+	if ticket.MergedIn > 0 {
+		body += fmt.Sprintf(" (merged in #%d)", ticket.MergedIn)
+	}
+	body += "\n\n<!-- machinist -->"
+	if err := e.Post(ctx, ticket.Repo, prNumber, body); err != nil {
+		e.logf("machinist: job %s: pull request #%d: post merge cost: %v\n", ticket.ID, prNumber, err)
+		return
+	}
+	if err := e.Store.MarkReported(ctx, ticket.ID, tickets.ReportPRCost); err != nil {
+		e.logf("machinist: job %s: record pr_cost report: %v\n", ticket.ID, err)
+	}
 }
 
 func reloadStewardFallback(ctx context.Context, load func(context.Context, string) (tickets.Ticket, error), ticket tickets.Ticket, maxRetries int) (tickets.Ticket, bool, error) {

@@ -109,6 +109,10 @@ type Tracker interface {
 	States(ctx context.Context, issues []string) (map[string]IssueState, error)
 }
 
+type noteFinisher interface {
+	FinishWithNote(ctx context.Context, issue, note string) error
+}
+
 // TrackerRules decide which assignments start jobs, and where.
 type TrackerRules struct {
 	// AllowedUsers may send work. An assignment by anyone else is ignored.
@@ -893,7 +897,18 @@ func (p *Poller) syncJob(ctx context.Context, issue string, job tickets.TrackerJ
 	}
 	switch job.PRState {
 	case tickets.PRMerged:
-		if err := report(tickets.ReportMerged, func() error { return p.Tracker.Finish(ctx, issue) }); err != nil {
+		if err := report(tickets.ReportMerged, func() error {
+			if nf, ok := p.Tracker.(noteFinisher); ok {
+				note := ""
+				if spend, err := p.Store.TicketSpend(ctx, tickets.Ticket{ID: job.TicketID, Repo: job.Repo}); err == nil {
+					if summary := tickets.FormatSpendSummary(spend); summary != "" {
+						note = "Machinist job cost: " + summary
+					}
+				}
+				return nf.FinishWithNote(ctx, issue, note)
+			}
+			return p.Tracker.Finish(ctx, issue)
+		}); err != nil {
 			return fmt.Errorf("move to Done: %w", err)
 		}
 	case tickets.PRClosed:

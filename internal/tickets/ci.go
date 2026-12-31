@@ -2,6 +2,9 @@ package tickets
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
+	"math"
 	"strings"
 	"time"
 )
@@ -72,6 +75,105 @@ func (s *Store) TicketCI(ctx context.Context, ticket Ticket) (float64, error) {
 	var usd float64
 	err := s.q().QueryRowContext(ctx, `SELECT COALESCE(SUM(usd),0) FROM ci_runs WHERE repo=? AND branch=?`, ticket.Repo, ticket.Branch()).Scan(&usd)
 	return usd, err
+}
+
+// Spend is what one job's runs and branch CI cost, matching the job page
+// and dashboard merged-job totals.
+type Spend struct {
+	AgentCost     float64
+	CICost        float64
+	Total         float64
+	Tokens        int64
+	HasAgentPrice bool
+	UnknownStages bool
+}
+
+// TicketSpend adds up a job's reported and estimated run/stage costs plus its
+// branch CI cost.
+func (s *Store) TicketSpend(ctx context.Context, ticket Ticket) (Spend, error) {
+	rows, err := s.q().QueryContext(ctx, `SELECT
+  COALESCE(r.tokens,(SELECT CAST(SUM(s.tokens) AS BIGINT) FROM run_stages s WHERE s.run=r.id),0),
+  COALESCE(r.cost,(SELECT SUM(s.cost) FROM run_stages s WHERE s.run=r.id)),
+  COALESCE((SELECT SUM(s.estimated_cost) FROM run_stages s WHERE s.run=r.id),0),
+  EXISTS (SELECT 1 FROM run_stages s WHERE s.run=r.id AND `+unpricedStage+`)
+  FROM runs r WHERE r.ticket_id=?`, ticket.ID)
+	if err != nil {
+		return Spend{}, err
+	}
+	defer rows.Close()
+	var spend Spend
+	for rows.Next() {
+		var tokens int64
+		var cost sql.NullFloat64
+		var estimated float64
+		var unpriced bool
+		if err := rows.Scan(&tokens, &cost, &estimated, &unpriced); err != nil {
+			return Spend{}, err
+		}
+		spend.Tokens += tokens
+		spend.AgentCost += cost.Float64 + estimated
+		spend.HasAgentPrice = spend.HasAgentPrice || cost.Valid || estimated > 0
+		spend.UnknownStages = spend.UnknownStages || unpriced
+	}
+	if err := rows.Err(); err != nil {
+		return Spend{}, err
+	}
+	ciCost, err := s.TicketCI(ctx, ticket)
+	if err != nil {
+		return Spend{}, err
+	}
+	spend.CICost = ciCost
+	spend.Total = spend.AgentCost + ciCost
+	return spend, nil
+}
+
+func formatUSD(value float64) string {
+	rounded := math.Round(value*100) / 100
+	if rounded < 0 {
+		rounded = 0
+	}
+	raw := fmt.Sprintf("%.2f", rounded)
+	if rounded < 1000 {
+		return "$" + raw
+	}
+	whole, frac, _ := strings.Cut(raw, ".")
+	var grouped strings.Builder
+	for i, ch := range whole {
+		if i > 0 && (len(whole)-i)%3 == 0 {
+			grouped.WriteByte(',')
+		}
+		grouped.WriteRune(ch)
+	}
+	return "$" + grouped.String() + "." + frac
+}
+
+func formatSmallUSD(value float64) string {
+	if value > 0 && value < 0.005 {
+		return "under $0.01"
+	}
+	return formatUSD(value)
+}
+
+// FormatSpendSummary renders a job's spend for GitHub comments without a "+"
+// suffix. It returns "" when no spend or unknown-price stage was recorded.
+func FormatSpendSummary(spend Spend) string {
+	if !spend.HasAgentPrice && spend.CICost <= 0 && !spend.UnknownStages {
+		return ""
+	}
+	if !spend.HasAgentPrice && spend.CICost <= 0 && spend.UnknownStages {
+		return "price not known"
+	}
+	total := formatSmallUSD(spend.Total)
+	if spend.CICost > 0 {
+		if !spend.UnknownStages {
+			return fmt.Sprintf("%s (Agents %s · CI %s)", total, formatUSD(spend.AgentCost), formatSmallUSD(spend.CICost))
+		}
+		return fmt.Sprintf("%s (CI %s; some agent steps had no list price)", total, formatSmallUSD(spend.CICost))
+	}
+	if !spend.UnknownStages {
+		return total
+	}
+	return fmt.Sprintf("%s (some steps had no list price)", total)
 }
 
 // ciStats adds what CI cost to the spend since first and since the month
