@@ -34,15 +34,16 @@ func TestRunEstimatesTheCostAnAgentLeavesOut(t *testing.T) {
 		path := filepath.Join(t.TempDir(), UsageFile)
 		RecordAgent(path, protocol.Agent{Name: "work", Harness: "codex", Model: model})
 		var out bytes.Buffer
-		script := `echo '{"type":"turn.completed","usage":{"input_tokens":1000000,"cached_input_tokens":400000,"output_tokens":100000}}'`
+		script := `echo '{"type":"turn.completed","usage":{"input_tokens":1000000,"cached_input_tokens":400000,"cache_write_input_tokens":200000,"output_tokens":100000}}'`
 		if _, err := Run(context.Background(), Codex{}.Format, []string{"sh", "-c", script}, strings.NewReader(""), &out, &out, path); err != nil {
 			t.Fatal(err)
 		}
 		usage := readUsage(path)
-		// 600k input at $2, 400k cached at $0.10 and 100k output at $10.
+		// 400k input at $2, 400k cached at $0.10, 200k written at $2.50 and
+		// 100k output at $10.
 		want := 0.0
 		if priced {
-			want = 1.2 + 0.04 + 1.0
+			want = 0.8 + 0.04 + 0.5 + 1.0
 		}
 		if math.Abs(usage.Estimate-want) > 1e-9 || usage.NoListPrice == priced || usage.Cost != 0 || !usage.CostUnknown || usage.Tokens != 1100000 {
 			t.Errorf("%s: %+v", model, usage)

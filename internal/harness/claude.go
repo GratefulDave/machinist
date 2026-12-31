@@ -22,7 +22,8 @@ func (Claude) Command(request Request) ([]string, string) {
 	if request.Model != "" {
 		args = append(args, "--model", request.Model)
 	}
-	return CodeModeArgs(args), request.Prompt
+	args, _ = CodeModeArgs(args) // these arguments carry no --settings
+	return args, request.Prompt
 }
 
 // CodeModeEnv turns on Claude Code's Code Mode. claude --print ignores it as a
@@ -32,35 +33,39 @@ const CodeModeEnv = codeModeName + "=1"
 const codeModeName = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"
 
 // CodeModeArgs returns a claude command that runs in Code Mode, adding the
-// setting to its --settings, if it has one.
-func CodeModeArgs(args []string) []string {
+// setting to its --settings, if it has one. It is false when that value
+// cannot be read, which leaves the command as given and Code Mode off.
+func CodeModeArgs(args []string) ([]string, bool) {
 	args = slices.Clone(args)
 	for i := 1; i < len(args); i++ {
 		if args[i] == "--settings" && i+1 < len(args) {
-			args[i+1] = withCodeMode(args[i+1])
-			return args
+			value, ok := withCodeMode(args[i+1])
+			args[i+1] = value
+			return args, ok
 		}
 		if value, ok := strings.CutPrefix(args[i], "--settings="); ok {
-			args[i] = "--settings=" + withCodeMode(value)
-			return args
+			value, ok = withCodeMode(value)
+			args[i] = "--settings=" + value
+			return args, ok
 		}
 	}
-	return slices.Insert(args, 1, "--settings", withCodeMode("{}"))
+	value, ok := withCodeMode("{}")
+	return slices.Insert(args, 1, "--settings", value), ok
 }
 
 // withCodeMode adds Code Mode to a --settings value, which is JSON or the path
 // of a JSON file. One it cannot read is left for claude to report.
-func withCodeMode(value string) string {
+func withCodeMode(value string) (string, bool) {
 	body := []byte(value)
 	if !strings.HasPrefix(strings.TrimSpace(value), "{") {
 		var err error
 		if body, err = os.ReadFile(value); err != nil {
-			return value
+			return value, false
 		}
 	}
 	var settings map[string]any
 	if json.Unmarshal(body, &settings) != nil || settings == nil {
-		return value
+		return value, false
 	}
 	env, _ := settings["env"].(map[string]any)
 	if env == nil {
@@ -70,9 +75,9 @@ func withCodeMode(value string) string {
 	settings["env"] = env
 	merged, err := json.Marshal(settings)
 	if err != nil {
-		return value
+		return value, false
 	}
-	return string(merged)
+	return string(merged), true
 }
 
 func (Claude) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usage, error) {

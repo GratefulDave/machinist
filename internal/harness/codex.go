@@ -58,6 +58,7 @@ type codexEvent struct {
 	Usage struct {
 		Input       int64 `json:"input_tokens"`
 		CachedInput int64 `json:"cached_input_tokens"`
+		CacheWrite  int64 `json:"cache_write_input_tokens"`
 		Output      int64 `json:"output_tokens"`
 	} `json:"usage"`
 	Error struct {
@@ -98,8 +99,9 @@ func (Codex) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*
 				usage = &Usage{CostUnknown: true}
 			}
 			usage.Tokens += e.Usage.Input + e.Usage.Output
-			// Codex's input count includes the cached tokens.
-			usage.Split.Input += e.Usage.Input - e.Usage.CachedInput
+			// Codex's input count includes the cache reads and writes.
+			usage.Split.Input += max(e.Usage.Input-e.Usage.CachedInput-e.Usage.CacheWrite, 0)
+			usage.Split.CacheWrite += e.Usage.CacheWrite
 			usage.Split.CacheRead += e.Usage.CachedInput
 			usage.Split.Output += e.Usage.Output
 			return []string{fmt.Sprintf("Finished turn %d", turns)}, true

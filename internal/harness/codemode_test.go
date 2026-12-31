@@ -18,9 +18,13 @@ func TestCodeModeArgs(t *testing.T) {
 		{[]string{"claude", "--settings", `{"env":{"A":"b"},"model":"opus"}`}, []string{"claude", "--settings", merged}},
 		{[]string{"claude", `--settings={"env":{"A":"b"},"model":"opus"}`}, []string{"claude", "--settings=" + merged}},
 	} {
-		if got := CodeModeArgs(tc.in); !slices.Equal(got, tc.want) {
-			t.Errorf("%v: got %v", tc.in, got)
+		if got, on := CodeModeArgs(tc.in); !on || !slices.Equal(got, tc.want) {
+			t.Errorf("%v: got %v, on %v", tc.in, got, on)
 		}
+	}
+	unreadable := []string{"claude", "--settings", "/no/such/settings.json"}
+	if got, on := CodeModeArgs(unreadable); on || !slices.Equal(got, unreadable) {
+		t.Errorf("unreadable settings: got %v, on %v", got, on)
 	}
 }
 

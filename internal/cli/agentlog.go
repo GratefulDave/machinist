@@ -27,7 +27,11 @@ func newAgentLogCommand(options *commandOptions) *cobra.Command {
 			}
 			var env []string
 			if filepath.Base(args[0]) == "claude" {
-				args, env = harness.CodeModeArgs(args), []string{harness.CodeModeEnv}
+				var on bool
+				if args, on = harness.CodeModeArgs(args); !on {
+					fmt.Fprintln(options.stdout, "Code Mode is off: the --settings value of this step's claude command cannot be read as JSON")
+				}
+				env = []string{harness.CodeModeEnv}
 			}
 			code, err := harness.Run(command.Context(), harness.Format, args, options.stdin, options.stdout, options.stderr, usagePath, env...)
 			if err != nil {
