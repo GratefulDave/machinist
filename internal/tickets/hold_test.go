@@ -32,7 +32,7 @@ func TestTheMergeHoldIsStoredCarriedAndApproved(t *testing.T) {
 	}
 	set(`{"hold":"the review"}`)
 	stale := ticket
-	approved, err := store.ApproveMerge(t.Context(), ticket.ID, 7, MergeApproval{By: "ann", Head: "abc"}, `{"since":"new"}`, "ann approved")
+	approved, err := store.ApproveMerge(t.Context(), ticket.ID, 7, MergeApproval{By: "ann", Head: "abc"}, "held: the review", `{"since":"new"}`, "ann approved")
 	if err != nil || approved.MergeHold.Held() || approved.MergeHold.Reason != "the review" || approved.ApprovedBy != "ann" || approved.MergeState != "waiting for CI" {
 		t.Fatalf("approved = %+v, %v", approved, err)
 	}

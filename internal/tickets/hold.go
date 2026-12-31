@@ -31,6 +31,9 @@ type MergeHold struct {
 	Head string `json:"head,omitempty"`
 	// LeftOpen is why the last wait for its checks ended without a merge.
 	LeftOpen string `json:"left_open,omitempty"`
+	// OnHold is a hold label that was found when nothing watched the pull
+	// request.
+	OnHold string `json:"on_hold,omitempty"`
 }
 
 // MergeApproval is a person's approval to merge.
@@ -68,6 +71,9 @@ func (t Ticket) mergeView() MergeView {
 		OnHold string `json:"on_hold"`
 	}
 	watched := t.Shipping != "" && json.Unmarshal([]byte(t.Shipping), &watch) == nil
+	if watch.OnHold == "" {
+		watch.OnHold = hold.OnHold
+	}
 	switch {
 	case t.PRState == PRMerged || t.MergedAt != nil:
 		view.MergeState = "merged"
@@ -78,9 +84,11 @@ func (t Ticket) mergeView() MergeView {
 	case t.State == StateWorking || t.State == StateWaiting:
 		view.MergeState = "cannot merge: the job is still running"
 		return view
+	case hold.Held() && watch.OnHold != "":
+		view.MergeState = "held: " + hold.Reason + "; " + watch.OnHold
 	case hold.Held():
 		view.MergeState = "held: " + hold.Reason
-	case watched && watch.OnHold != "":
+	case watch.OnHold != "":
 		view.MergeState = "held: " + watch.OnHold
 	case watched && (watch.Hold == "" || hold.Approval != nil):
 		view.MergeState = "waiting for CI"
@@ -150,7 +158,8 @@ func (s *Store) UpdateMergeHold(ctx context.Context, ticketID string, number int
 
 // ApproveMerge records a person's approval to merge pull request number and
 // starts waiting for its checks with shipping, also when an earlier wait ended.
-func (s *Store) ApproveMerge(ctx context.Context, ticketID string, number int, approval MergeApproval, shipping, message string) (Ticket, error) {
+// seen is the merge state they were shown, which must name the hold they lift.
+func (s *Store) ApproveMerge(ctx context.Context, ticketID string, number int, approval MergeApproval, seen, shipping, message string) (Ticket, error) {
 	var updated Ticket
 	err := s.inTx(ctx, func(tx querier) error {
 		ticket, err := s.loadTicketForUpdate(ctx, tx, ticketID)
@@ -164,7 +173,10 @@ func (s *Store) ApproveMerge(ctx context.Context, ticketID string, number int, a
 		if hold.PR != number {
 			hold = MergeHold{PR: number, Reason: UnknownHold}
 		}
-		hold.Approval, hold.Head, hold.LeftOpen = &approval, approval.Head, ""
+		if hold.Held() && !strings.Contains(seen, hold.Reason) {
+			return HoldNotSeen(hold.Reason)
+		}
+		hold.Approval, hold.Head, hold.LeftOpen, hold.OnHold = &approval, approval.Head, "", ""
 		if err = setMergeHold(ctx, tx, ticketID, hold); err != nil {
 			return err
 		}
@@ -182,6 +194,11 @@ func (s *Store) ApproveMerge(ctx context.Context, ticketID string, number int, a
 		return Ticket{}, fmt.Errorf("%w: another job is working on the same issue", ErrCannotMerge)
 	}
 	return updated, err
+}
+
+// HoldNotSeen refuses an approval by a person who was not shown the hold.
+func HoldNotSeen(reason string) error {
+	return fmt.Errorf("%w: a hold that this page did not show is in effect: %s", ErrCannotMerge, reason)
 }
 
 // WorkingTicketsWithPRs lists the jobs that run while they have a pull request.

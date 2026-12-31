@@ -285,7 +285,8 @@ func (s *Server) cancelJob(w http.ResponseWriter, r *http.Request, tokenName str
 // mergeJob approves merging the job's pull request at the head the person saw.
 func (s *Server) mergeJob(w http.ResponseWriter, r *http.Request, name string) {
 	var request struct {
-		HeadSHA string `json:"head_sha"`
+		HeadSHA    string `json:"head_sha"`
+		MergeState string `json:"merge_state"`
 	}
 	if !decodeJSON(w, r, maxRequestBytes, &request) {
 		return
@@ -294,7 +295,7 @@ func (s *Server) mergeJob(w http.ResponseWriter, r *http.Request, name string) {
 		writeError(w, http.StatusBadRequest, errors.New("head_sha is required"))
 		return
 	}
-	ticket, err := s.engine.ApproveMerge(r.Context(), r.PathValue("id"), name, request.HeadSHA)
+	ticket, err := s.engine.ApproveMerge(r.Context(), r.PathValue("id"), name, request.HeadSHA, request.MergeState)
 	switch {
 	case errors.Is(err, tickets.ErrCannotMerge):
 		writeError(w, http.StatusConflict, err)

@@ -119,6 +119,15 @@ func (e *Engine) settleHold(ctx context.Context, ticket tickets.Ticket, number i
 			return ticket, "", err
 		}
 	}
+	if ticket.MergeHold.OnHold != "" && pull.CheckHold(ctx) == nil {
+		ticket, err = e.Store.UpdateMergeHold(ctx, ticket.ID, number, func(hold tickets.MergeHold) (tickets.MergeHold, string) {
+			hold.OnHold = ""
+			return hold, ""
+		})
+		if err != nil {
+			return ticket, "", err
+		}
+	}
 	if err := writeHold(ctx, ticket.MergeHold, pull); err != nil {
 		e.logf("machinist: job %s: pull request #%d: write its hold: %v\n", ticket.ID, number, err)
 	}
@@ -150,8 +159,9 @@ func writeHold(ctx context.Context, hold tickets.MergeHold, pull PullRequest) er
 
 // ApproveMerge records that a person approved merging the job's pull request at
 // head, lifts what holds it and waits for its checks. The pull request then
-// merges like any other.
-func (e *Engine) ApproveMerge(ctx context.Context, ticketID, by, head string) (tickets.Ticket, error) {
+// merges like any other. seen is the merge state the person was shown: a hold
+// that it does not name is not lifted.
+func (e *Engine) ApproveMerge(ctx context.Context, ticketID, by, head, seen string) (tickets.Ticket, error) {
 	ticket, err := e.Store.Ticket(ctx, ticketID)
 	if err != nil {
 		return tickets.Ticket{}, err
@@ -183,12 +193,32 @@ func (e *Engine) ApproveMerge(ctx context.Context, ticketID, by, head string) (t
 		}
 		return tickets.Ticket{}, fmt.Errorf("%w: the pull request changed after this page was loaded and is now at %s; look at the new change first", tickets.ErrCannotMerge, ship.ShortSHA(pr.HeadRefOid))
 	}
+	label := ""
+	if err := pull.CheckHold(ctx); err != nil {
+		hold := (*ship.OnHoldError)(nil)
+		if !errors.As(err, &hold) {
+			return tickets.Ticket{}, fmt.Errorf("%w: read the hold labels: %w", ErrGitHub, err)
+		}
+		if label = hold.Reason; !strings.Contains(seen, label) {
+			if _, err := e.Store.UpdateMergeHold(ctx, ticketID, number, func(hold tickets.MergeHold) (tickets.MergeHold, string) {
+				hold.OnHold = label
+				return hold, ""
+			}); err != nil {
+				return tickets.Ticket{}, err
+			}
+			return tickets.Ticket{}, tickets.HoldNotSeen(label)
+		}
+	}
 	now := e.now()
 	watch := encodeWatch(ship.Watch{Since: now, Head: head, Base: pr.BaseRefName, BaseBranch: ticket.BaseBranch})
 	approval := tickets.MergeApproval{By: by, At: now.UTC(), Head: head}
 	message := fmt.Sprintf("%s approved merging %s. It merges once its checks pass.", by, ship.ShortSHA(head))
-	if ticket, err = e.Store.ApproveMerge(ctx, ticketID, number, approval, watch, message); err != nil {
+	if ticket, err = e.Store.ApproveMerge(ctx, ticketID, number, approval, seen, watch, message); err != nil {
 		return tickets.Ticket{}, err
+	}
+	if label == "" {
+		// A label set from here on is a new hold.
+		return ticket, nil
 	}
 	if err := pull.RemoveHold(ctx); err != nil {
 		return tickets.Ticket{}, fmt.Errorf("%w: the approval is saved, but the hold label could not be removed: %w", ErrGitHub, err)

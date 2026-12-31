@@ -148,13 +148,19 @@ func (j *prJob) wantHeldText(reason string) {
 	}
 }
 
-// merge presses the button as a person signed in to the web app.
+// merge presses the button as a person signed in to the web app, who sees the
+// job as it is now.
 func (j *prJob) merge(head string) (int, string) {
+	j.t.Helper()
+	return j.mergeSeeing(head, j.ticket().MergeState)
+}
+
+func (j *prJob) mergeSeeing(head, state string) (int, string) {
 	j.t.Helper()
 	if j.cookie == nil {
 		j.cookie = j.signInCookie(j.t, j.token)
 	}
-	body, _ := json.Marshal(map[string]string{"head_sha": head})
+	body, _ := json.Marshal(map[string]string{"head_sha": head, "merge_state": state})
 	request, err := http.NewRequest(http.MethodPost, j.http.URL+"/machinist/jobs/"+j.id+"/merge", bytes.NewReader(body))
 	if err != nil {
 		j.t.Fatal(err)
@@ -341,6 +347,11 @@ func TestTheMergeButtonLiftsEveryHold(t *testing.T) {
 	if j.ticket().Shipping != "" {
 		t.Fatal("the wait for the checks should have ended")
 	}
+	// Nothing had looked for the label, so the page did not show it.
+	if status, body := j.merge(reviewedSHA); status != http.StatusConflict || !strings.Contains(body, "the pull request has the label") {
+		t.Fatalf("merge = %d: %s", status, body)
+	}
+	j.wantView(true, "held: "+confidence+"; the pull request has the label", "")
 	j.press()
 	j.check()
 	j.wantMerged(true)
@@ -466,11 +477,45 @@ func TestTheMergeButtonRefuses(t *testing.T) {
 	}
 }
 
+func TestTheMergeButtonDoesNotLiftAHoldThePersonDidNotSee(t *testing.T) {
+	t.Run("merge confidence", func(t *testing.T) {
+		j := newPRJob(t)
+		j.github.SetView(7, view(reviewedSHA, "isDraft", true))
+		j.work(clean)
+		seen := j.ticket().MergeState
+		j.rerun()
+		j.work(held)
+		if status, body := j.mergeSeeing(reviewedSHA, seen); status != http.StatusConflict || !strings.Contains(body, confidence) {
+			t.Fatalf("merge = %d: %s", status, body)
+		}
+		j.wantView(true, "held: "+confidence, "")
+		j.press()
+		j.wantView(false, "waiting for CI", "runner-1")
+	})
+	t.Run("label", func(t *testing.T) {
+		j := newPRJob(t)
+		j.work(held)
+		j.check()
+		seen := j.ticket().MergeState
+		j.github.SetLabels(7, "hold")
+		if status, body := j.mergeSeeing(reviewedSHA, seen); status != http.StatusConflict || !strings.Contains(body, "has the label") {
+			t.Fatalf("merge = %d: %s", status, body)
+		}
+		j.github.SetLabels(7)
+		j.check()
+		j.wantView(true, "held: "+confidence, "")
+		if state := j.ticket().MergeState; state != seen {
+			t.Fatalf("state after the label is gone = %q", state)
+		}
+	})
+}
+
 func TestAHoldLabelThatStaysIsReported(t *testing.T) {
 	j := newPRJob(t)
 	j.work(held)
 	j.check()
 	j.github.SetLabels(7, "hold")
+	_, _ = j.merge(reviewedSHA) // Shows the label.
 	j.github.FailOn("labels/hold", "gh: Forbidden (HTTP 403)")
 	if status, body := j.merge(reviewedSHA); status != http.StatusBadGateway || !strings.Contains(body, "hold label could not be removed") {
 		t.Fatalf("merge = %d: %s", status, body)
