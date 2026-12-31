@@ -79,6 +79,10 @@ var CheckpointControlFiles = []string{
 	"first-review.json",
 	"assumptions.md",
 	"merge-gate.json",
+	// The pull request text says from this whether the job is held. The
+	// scores in confidence.json are not restored: only a run that assessed
+	// them may report them.
+	"confidence.md",
 }
 
 // Checkpoint is the workspace state saved when a step after checkout fails or
