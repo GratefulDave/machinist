@@ -80,6 +80,14 @@ type GitHub interface {
 	// NotBaseUpdate says why pr's head is more than the reviewed commit with
 	// its base branch merged in, or "" when it is not.
 	NotBaseUpdate(ctx context.Context, pr PullRequest, reviewed string) (string, error)
+	// NotConflictFix is NotBaseUpdate, but allows another change to files that
+	// the base branch changed too, as resolving a conflict makes.
+	NotConflictFix(ctx context.Context, pr PullRequest, checked string) (string, error)
+	// BrokenBase says why nothing may merge into the base branch: the newest
+	// finished run there of a workflow that also ran on checked failed. It is
+	// "" when checked already contains that broken commit, because its own CI
+	// run then shows that it repairs the base branch.
+	BrokenBase(ctx context.Context, pr PullRequest, checked string) (string, error)
 	// Merge merges the pull request only if its head and base are still pr's
 	// and no reviewer asked for changes. It returns the merge commit SHA landed
 	// on the base branch when GitHub reports it. Merge and UpdateBranch return
@@ -159,6 +167,11 @@ type Watch struct {
 	OnHold string `json:"on_hold,omitempty"`
 	// HoldChecked is when a waiting draft was last checked for a hold.
 	HoldChecked time.Time `json:"hold_checked,omitzero"`
+	// Green is the head on which the pull request's full CI run passed. The run
+	// also counts for a head that only merged the base branch into it.
+	Green string `json:"green,omitempty"`
+	// Covered is the head found to be such a merge of Green.
+	Covered string `json:"covered,omitempty"`
 }
 
 // NewWatch starts watching a pull request a run handed over. autoMerge is
@@ -204,6 +217,8 @@ type Steward struct {
 	// NewConflict is true when a change on the base branch caused the conflict,
 	// rather than an earlier attempt leaving it unresolved.
 	NewConflict bool
+	// Green is the head whose CI run counts for the resolved conflict too.
+	Green string
 }
 
 // Look is what one look at a pull request found.
@@ -234,8 +249,11 @@ type Look struct {
 // review saw, or one that only merged the base branch into it, may merge: a
 // commit pushed after that leaves the pull request for a person. A draft waits
 // to be marked ready, and its checks then count once they had time to start. A
-// branch behind its base is updated, and its new head's checks must pass in
-// turn.
+// branch behind its base is updated when GitHub refuses to merge it as it is.
+//
+// A pull request gets one full CI run. Once it passed, a head that only merged
+// the base branch, or resolved the conflicts of such a merge, merges as soon as
+// GitHub allows it. Nothing merges while CI on the base branch is broken.
 //
 // When LookOnce returns a non-nil error after normalizing the watch (such as
 // adopting a branch update's new head), Look.Outcome is Waiting with the
@@ -313,7 +331,18 @@ func lookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 		}
 		watch = moved.Watch
 	}
+	covered, err := covers(ctx, github, pr, &watch)
+	if err != nil {
+		return waiting(watch), err
+	}
 	if pr.MergeStateStatus == "DIRTY" {
+		if !covered && !pr.IsDraft {
+			// Let the CI run end first, so that it need not be repeated.
+			running, err := finishRun(ctx, github, pr, &watch, now)
+			if err != nil || running {
+				return waiting(watch), err
+			}
+		}
 		return mergeConflict(ctx, github, pr, watch, baseConflictMessage(watch.BaseBranch), now)
 	}
 	if pr.MergeStateStatus != "UNKNOWN" && pr.MergeStateStatus != "BEHIND" {
@@ -335,6 +364,9 @@ func lookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 	watch.Checked = watch.Checked || len(checks) > 0
 	for i, check := range checks {
 		names[i] = check.Name
+		if check.Bucket == "cancel" && covered {
+			continue
+		}
 		if check.Bucket == "cancel" && settling {
 			pending++
 			continue
@@ -368,7 +400,7 @@ func lookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 			passed++
 		}
 	}
-	if (pr.IsDraft || deferred(checks)) && watch.Hold == "" && pr.ReviewDecision != changesRequested {
+	if (pr.IsDraft || !covered && Deferred(checks)) && watch.Hold == "" && pr.ReviewDecision != changesRequested {
 		// GitHub refuses to merge a draft, and the merge queue may defer the
 		// checks of any head until its turn.
 		if now.Sub(watch.HoldChecked) < holdInterval {
@@ -379,7 +411,12 @@ func lookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 		return unlessOnHold(ctx, github, waitingForChecks(watch, approval), held, pr.URL)
 	}
 	missing := absent(watch.Seen, names)
+	blocked := pr.MergeStateStatus == "BLOCKED"
 	switch {
+	case covered && blocked && (pending > 0 || Deferred(checks) || now.Sub(watch.Since) < StartGrace):
+		// The repository requires a check that has not passed on this head yet.
+		return waitingForChecks(watch, approval), nil
+	case covered:
 	case pending > 0:
 		// Keep waiting while any check is still running. Advance Since when
 		// previously-seen checks have not registered yet (such as an aggregator
@@ -405,17 +442,29 @@ func lookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 	if pr.ReviewDecision == changesRequested {
 		return leaveOpen(pr, changesRequestedMessage), nil
 	}
-	if settling {
+	if settling && !covered {
 		return waiting(watch), nil
 	}
-	if watch.Checked && passed == 0 {
+	if watch.Checked && passed == 0 && !covered {
 		if now.Sub(watch.Since) < StartGrace {
 			return waiting(watch), nil
 		}
 		return leaveOpen(pr, "no check passed on its final commit"), nil
 	}
+	if passed > 0 && !covered {
+		watch.Green = pr.HeadRefOid
+	}
 	if pr.MergeStateStatus == "UNKNOWN" {
 		return waitForMergeState(pr, watch, now), nil
+	}
+	if watch.Green != "" {
+		broken, err := github.BrokenBase(ctx, pr, watch.Green)
+		if err != nil {
+			return waiting(watch), err
+		}
+		if broken != "" {
+			return waitingOnHold(pr.URL, watch, broken), nil
+		}
 	}
 	if pr.MergeStateStatus != "BEHIND" {
 		mergeSHA, err := github.Merge(ctx, pr)
@@ -499,14 +548,72 @@ func lookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 	return Look{Outcome: Waiting, Watch: watch, Log: "updated the branch"}, nil
 }
 
+// covers says whether the CI run that passed on watch.Green also counts for the
+// pull request's newer head.
+func covers(ctx context.Context, github GitHub, pr PullRequest, watch *Watch) (bool, error) {
+	switch watch.Green {
+	case "", pr.HeadRefOid:
+		return false, nil
+	}
+	if watch.Covered == pr.HeadRefOid {
+		return true, nil
+	}
+	reason, err := github.NotConflictFix(ctx, pr, watch.Green)
+	if err != nil && isTransient(ctx, err) {
+		return false, err
+	}
+	if err != nil || reason != "" {
+		// The head needs its own CI run.
+		watch.Green = ""
+		return false, nil
+	}
+	watch.Covered = pr.HeadRefOid
+	return true, nil
+}
+
+// finishRun says whether the CI run of a pull request with a conflict is still
+// going, and records in watch when it passed.
+func finishRun(ctx context.Context, github GitHub, pr PullRequest, watch *Watch, now time.Time) (bool, error) {
+	checks, err := github.Checks(ctx, pr.HeadRefOid)
+	if err != nil {
+		if isTransient(ctx, err) {
+			return false, err
+		}
+		return false, nil
+	}
+	if Deferred(checks) {
+		return false, nil
+	}
+	names := make([]string, len(checks))
+	passed, pending := false, false
+	for i, check := range checks {
+		names[i] = check.Name
+		switch {
+		case check.Bucket == "fail" || check.Bucket == "cancel" || check.NeedsApproval:
+			return false, nil
+		case check.Bucket == "pending":
+			pending = true
+		case check.Bucket == "pass":
+			passed = true
+		}
+	}
+	if pending || passed && now.Sub(pr.UpdatedAt) < StartGrace {
+		return true, nil
+	}
+	if passed && len(absent(watch.Seen, names)) == 0 {
+		watch.Green = pr.HeadRefOid
+	}
+	return false, nil
+}
+
 // deferredCheck finds the real name of a check that a merge queue defers. GitHub
 // names a skipped job by its unevaluated expression, such as
 // mode == 'deferred' && 'Deferred / tests' || 'tests'.
 var deferredCheck = regexp.MustCompile(`(?:^|')Deferred / ([^']+)`)
 
-// deferred says whether the checks have only run in a form that skips the tests:
+// Deferred says whether the checks have only run in a form that skips the tests:
 // some are named as deferred, and none of those passed under its real name.
-func deferred(checks []Check) bool {
+func Deferred(checks []Check) bool {
 	found := false
 	for _, check := range checks {
 		match := deferredCheck.FindStringSubmatch(check.Name)
@@ -630,6 +737,7 @@ func mergeConflict(ctx context.Context, github GitHub, pr PullRequest, watch Wat
 		Detail:      detail,
 		PRURL:       pr.URL,
 		NewConflict: watch.Mergeable,
+		Green:       watch.Green,
 	}
 	return result, nil
 }

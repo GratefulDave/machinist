@@ -547,6 +547,22 @@ func (p pullRequest) NotBaseUpdate(ctx context.Context, pr ship.PullRequest, rev
 	return reason, githubAnswer(err)
 }
 
+func (p pullRequest) NotConflictFix(ctx context.Context, pr ship.PullRequest, checked string) (string, error) {
+	reason, err := p.client.NotConflictFix(ctx, p.repository, pr.BaseRefName, checked, pr.HeadRefOid)
+	return reason, githubAnswer(err)
+}
+
+func (p pullRequest) BrokenBase(ctx context.Context, pr ship.PullRequest, checked string) (string, error) {
+	reason, err := p.client.BrokenBase(ctx, p.repository, pr.BaseRefName, checked, func(jobs []ghclient.Check) bool {
+		checks := make([]ship.Check, len(jobs))
+		for i, job := range jobs {
+			checks[i] = ship.Check(job)
+		}
+		return ship.Deferred(checks)
+	})
+	return reason, githubAnswer(err)
+}
+
 func (p pullRequest) Merge(ctx context.Context, pr ship.PullRequest) (string, error) {
 	// GitHub matches only the head commit, so look again at the rest.
 	latest, err := p.PullRequest(ctx)

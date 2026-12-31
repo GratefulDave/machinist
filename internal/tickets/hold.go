@@ -34,6 +34,8 @@ type MergeHold struct {
 	// OnHold is a hold label that was found when nothing watched the pull
 	// request.
 	OnHold string `json:"on_hold,omitempty"`
+	// Green is the head on which CI passed before an agent resolved a conflict.
+	Green string `json:"green,omitempty"`
 }
 
 // MergeApproval is a person's approval to merge.

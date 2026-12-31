@@ -27,7 +27,7 @@ func TestPRStewardTargetsCustomBaseBranch(t *testing.T) {
 		{
 			name:       "DIRTY merge conflict",
 			mergeState: "DIRTY",
-			checks:     []ship.Check{{Name: "ci", Bucket: "pending"}},
+			checks:     []ship.Check{{Name: "ci", Bucket: "pass"}},
 		},
 		{
 			name:       "UpdateBranch conflict",

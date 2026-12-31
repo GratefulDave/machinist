@@ -605,20 +605,26 @@ func (c *Client) Checks(ctx context.Context, repository string, number int) ([]C
 
 // workflowRun is one run of a workflow on a commit.
 type workflowRun struct {
+	ID         int64  `json:"id"`
 	Name       string `json:"name"`
 	WorkflowID int64  `json:"workflow_id"`
 	Event      string `json:"event"`
 	Status     string `json:"status"`
 	Conclusion string `json:"conclusion"`
 	URL        string `json:"html_url"`
+	HeadSHA    string `json:"head_sha"`
 }
 
 // runs lists the workflow runs on head, newest first.
 func (c *Client) runs(ctx context.Context, repository, head string) ([]workflowRun, error) {
+	return c.findRuns(ctx, repository, "head_sha="+url.QueryEscape(head))
+}
+
+func (c *Client) findRuns(ctx context.Context, repository, filter string) ([]workflowRun, error) {
 	if err := validRepository(repository); err != nil {
 		return nil, err
 	}
-	output, err := c.run(ctx, repository, "read checks", nil, "api", "--method", "GET", "repos/"+repository+"/actions/runs?per_page=100&head_sha="+url.QueryEscape(head))
+	output, err := c.run(ctx, repository, "read checks", nil, "api", "--method", "GET", "repos/"+repository+"/actions/runs?per_page=100&"+filter)
 	if err != nil {
 		return nil, err
 	}
@@ -695,6 +701,75 @@ func (c *Client) UnsuccessfulRuns(ctx context.Context, repository, head string) 
 	return unsuccessful, nil
 }
 
+// BrokenBase says which workflow failed on the base branch, or "" when none did.
+// Only the newest finished run of each workflow that also ran on checked counts,
+// so a failed deployment does not. A failure that checked contains does not
+// count either, because CI passed on checked with it. A run that deferred says
+// skipped its tests does not count as a success.
+func (c *Client) BrokenBase(ctx context.Context, repository, base, checked string, deferred func([]Check) bool) (string, error) {
+	own, err := c.runs(ctx, repository, checked)
+	if err != nil || len(own) == 0 {
+		return "", err
+	}
+	open := map[int64]bool{}
+	for _, run := range own {
+		open[run.WorkflowID] = true
+	}
+	found, err := c.findRuns(ctx, repository, "event=push&branch="+url.QueryEscape(base))
+	if err != nil {
+		return "", err
+	}
+	for _, run := range found {
+		if !open[run.WorkflowID] || run.Status != "completed" {
+			continue
+		}
+		switch run.Conclusion {
+		case "success":
+			jobs, err := c.jobs(ctx, repository, run.ID)
+			if err != nil {
+				return "", err
+			}
+			open[run.WorkflowID] = deferred(jobs)
+		case "failure", "timed_out", "startup_failure":
+			open[run.WorkflowID] = false
+			since, err := c.compare(ctx, repository, run.HeadSHA, checked)
+			if err != nil {
+				return "", err
+			}
+			if since.Status != "ahead" && since.Status != "identical" {
+				return fmt.Sprintf("%s failed on %s: %s", run.Name, base, run.URL), nil
+			}
+		}
+	}
+	return "", nil
+}
+
+// jobs lists the jobs of a workflow run that succeeded.
+func (c *Client) jobs(ctx context.Context, repository string, run int64) ([]Check, error) {
+	output, err := c.run(ctx, repository, "read jobs", nil, "api", "--method", "GET", fmt.Sprintf("repos/%s/actions/runs/%d/jobs?per_page=100", repository, run))
+	if err != nil {
+		return nil, err
+	}
+	var found struct {
+		Jobs []struct {
+			Name       string `json:"name"`
+			Conclusion string `json:"conclusion"`
+		} `json:"jobs"`
+	}
+	if err := decode("read jobs", output, &found); err != nil {
+		return nil, err
+	}
+	var checks []Check
+	for _, job := range found.Jobs {
+		check := Check{Name: job.Name, Bucket: "skipping"}
+		if job.Conclusion == "success" {
+			check.Bucket = "pass"
+		}
+		checks = append(checks, check)
+	}
+	return checks, nil
+}
+
 // maxBaseMerges is how many merges of the base branch NotBaseUpdate follows.
 const maxBaseMerges = 10
 
@@ -703,6 +778,16 @@ const maxBaseMerges = 10
 // merge a commit on base, and together they must leave the pull request's own
 // change as it was.
 func (c *Client) NotBaseUpdate(ctx context.Context, repository, base, reviewed, head string) (string, error) {
+	return c.notBaseUpdate(ctx, repository, base, reviewed, head, false)
+}
+
+// NotConflictFix is NotBaseUpdate, but allows another change to files that the
+// base branch changed too, as resolving a conflict makes.
+func (c *Client) NotConflictFix(ctx context.Context, repository, base, checked, head string) (string, error) {
+	return c.notBaseUpdate(ctx, repository, base, checked, head, true)
+}
+
+func (c *Client) notBaseUpdate(ctx context.Context, repository, base, reviewed, head string, fixes bool) (string, error) {
 	const pushed = "the branch has commits pushed after the review"
 	var merged string
 	for commit, merges := strings.ToLower(head), 0; commit != strings.ToLower(reviewed); merges++ {
@@ -742,7 +827,18 @@ func (c *Client) NotBaseUpdate(ctx context.Context, repository, base, reviewed, 
 	if len(before.Files) >= maxComparedFiles || len(after.Files) >= maxComparedFiles {
 		return "it changes too many files to check the base branch merge pushed after the review", nil
 	}
-	for _, file := range changedFiles(before, after) {
+	changed := changedFiles(before, after)
+	var theirs comparison
+	if fixes && len(changed) > 0 {
+		if theirs, err = c.compare(ctx, repository, reviewed, merged); err != nil {
+			return "", err
+		}
+	}
+	for _, file := range changed {
+		named := func(f comparedFile) bool { return f.Filename == file }
+		if slices.ContainsFunc(before.Files, named) && slices.ContainsFunc(theirs.Files, named) {
+			continue
+		}
 		if isChangelog(file) {
 			same, err := c.sameChangelogChange(ctx, repository, file, before, reviewed, merged, head)
 			if err != nil {

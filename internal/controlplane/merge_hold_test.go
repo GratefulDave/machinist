@@ -70,7 +70,8 @@ func (j *prJob) ticket() tickets.Ticket {
 	return ticket
 }
 
-func (j *prJob) start() {
+// start begins the job's queued run and returns its prompt.
+func (j *prJob) start() string {
 	j.t.Helper()
 	if err := j.server.engine.Tick(j.t.Context()); err != nil {
 		j.t.Fatal(err)
@@ -80,6 +81,7 @@ func (j *prJob) start() {
 		j.t.Fatalf("assign = %+v, %v", run, err)
 	}
 	j.run = run.RunID
+	return run.Prompt
 }
 
 func (j *prJob) finish(state string, request *protocol.Ship) {

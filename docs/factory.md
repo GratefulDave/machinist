@@ -643,6 +643,10 @@ open for a person:
   A base branch merge that changes only a file's mode is not detected. A runner too old to report
   the pull request's base branch also reports the head on GitHub instead of the workspace's commit, so a
   commit pushed between the review and the merge step is not noticed. Update runners to close that gap.
+- CI on the base branch is not broken. When the newest finished push run there of a workflow that
+  also runs on the pull request failed, nothing merges into that branch, and each waiting job
+  says which run failed. Only a pull request that contains the broken commit and passed its own
+  full CI run merges by itself. A person can still merge any other with the Merge button.
 - The pull request still targets the branch it targeted when the merge step ran, and no
   reviewer's request for changes stands.
 - The pull request is not a draft. A draft that may merge stays watched until something,
@@ -665,9 +669,13 @@ control plane also writes the hold into the pull request's text, as a line that 
 the hold by merging on GitHub, or with
 [`POST /machinist/jobs/{id}/merge`](run-api.md#follow-and-decide-a-job).
 
-The merge names the head commit whose checks passed, so GitHub refuses any other. A branch
-that fell behind its base is updated, up to three times, and every check must pass again on
-the new head. It merges with the first of a squash, a merge commit and a rebase that the
+The merge names the head commit that was checked, so GitHub refuses any other. A pull request
+gets one full CI run. When other pull requests merge after that run passed, it merges as it is,
+without an update. Its run still counts after its base branch is merged in, also when
+an agent resolved conflicts in that merge, as long as every file whose change differs was also
+changed on the base branch. It then merges as soon as GitHub allows it: a failed check still
+stops it, but only a check the repository requires is waited for. Any other commit needs a full
+run of its own. A branch is updated, up to three times, only when GitHub refuses to merge it because it fell behind. It merges with the first of a squash, a merge commit and a rebase that the
 repository allows, so squash-only and rebase-only repositories work without a setting. With a
 GitHub App the control plane merges with the app's token, and otherwise with its own
 `GH_TOKEN`, so that token needs to be able to merge.
@@ -686,6 +694,9 @@ of immediately failing or abandoning it:
   conflicts comes from another merge, so it starts the count again. A pull request that
   waits in a queue can then meet any number of conflicts, and only one the steward fails to
   resolve uses up its retries.
+- While the pull request's CI runs, a conflict waits for the run to end, so that it counts. When it
+  passed, the prompt asks for only the type checker, the linter and the tests of the files that
+  had conflicts, and for one merge commit.
 - When both sides changed the same `CHANGELOG.md`, the control plane first waits 15 minutes
   for a merge queue to push the resolved merge, and only then requeues the job.
 - The follow-up prompt tells the agent to fetch `origin`, merge the job's target base ref (`origin/<base_branch>` when `base_branch` is set, or `origin/HEAD` otherwise), resolve any

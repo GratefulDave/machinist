@@ -153,6 +153,10 @@ case "$method $endpoint" in
   sha=${endpoint##*/}
   if [ "$(cat "$dir/commit-$sha" 2>/dev/null)" = missing ]; then echo 'gh: Not Found (HTTP 404)' >&2; exit 1; fi
   if [ -f "$dir/commit-$sha" ]; then cat "$dir/commit-$sha"; else echo 'gh: Not Found (HTTP 404)' >&2; exit 1; fi;;
+"GET repos/"*"/actions/runs/"*"/jobs?"*)
+  run=${endpoint%%/jobs*}
+  show "$dir/jobs-${run##*/}" '{"jobs":[]}';;
+"GET repos/"*"/actions/runs?"*"&branch="*) show "$dir/base-runs" '{"workflow_runs":[]}';;
 "GET repos/"*"/actions/runs?"*) show "$dir/runs" '{"workflow_runs":[]}';;
 "GET repos/"*"/compare/"*) show "$dir/compare-${endpoint##*/compare/}" '{}';;
 "GET repos/"*"/contents/"*"?ref="*)
@@ -394,6 +398,18 @@ func (g *GitHub) SetChecks(checks []map[string]string) {
 func (g *GitHub) SetRuns(runs ...map[string]any) {
 	g.t.Helper()
 	g.write("runs", map[string]any{"workflow_runs": runs})
+}
+
+// SetBaseRuns sets the workflow runs of pushes to the base branch, newest first.
+func (g *GitHub) SetBaseRuns(runs ...map[string]any) {
+	g.t.Helper()
+	g.write("base-runs", map[string]any{"workflow_runs": runs})
+}
+
+// SetJobs sets the jobs of a workflow run.
+func (g *GitHub) SetJobs(run int, jobs ...map[string]string) {
+	g.t.Helper()
+	g.write("jobs-"+strconv.Itoa(run), map[string]any{"jobs": jobs})
 }
 
 // SetCompare sets GET repos/{repo}/compare/{base}...{head}.
