@@ -73,6 +73,16 @@ func shareStage(agents []modelKey, split []protocol.TokenUse, tokens int64, cost
 				matched = append(matched, i)
 			}
 		}
+		// Unnamed, a Gemini model is Antigravity's and another is taken to be
+		// an agent's that recorded none.
+		if len(matched) == 0 {
+			gemini := strings.HasPrefix(bare(use.Model), "gemini-")
+			for i, agent := range agents {
+				if gemini && agent.harness == "agy" || !gemini && agent.model == "" && agent.harness != "agy" {
+					matched = append(matched, i)
+				}
+			}
+		}
 		if len(matched) == 0 {
 			for i, agent := range agents {
 				if agent.harness == "agy" {

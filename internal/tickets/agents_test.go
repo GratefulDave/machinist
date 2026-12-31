@@ -95,4 +95,17 @@ func TestAgyTakesTheCostliestGeminiModelOfItsSplit(t *testing.T) {
 	if got := onlyStage(t, store, mixed); got.Agents[0].Model != "gemini-4-hydrogen" || got.Agents[1].Model != "" {
 		t.Fatalf("agents = %+v", got.Agents)
 	}
+	stats, err := store.Stats(t.Context(), 7, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range stats.Models {
+		// The gpt tokens are the unnamed Codex agent's, not Antigravity's.
+		if want := map[string]int64{"agy": 1_000_000, "codex": 2_000_000}[row.Harness]; row.Tokens != want {
+			t.Errorf("%s has %d tokens, want %d", row.Harness, row.Tokens, want)
+		}
+	}
+	if ompName(protocol.Agent{Name: "review-comp-x", Harness: "pi"}) != "" || ompName(protocol.Agent{Name: "omp-astra", Harness: "pi"}) != "omp-astra" {
+		t.Error("omp- is only a script's name at the start of a word")
+	}
 }

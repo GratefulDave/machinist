@@ -56,6 +56,17 @@ type MergeView struct {
 	ApprovedBy string `json:"approved_by,omitempty"`
 }
 
+// AsksOwner reports whether the job waits for a person: at a gate, or with a
+// pull request that neither CI nor GitHub is finishing by itself. The web app's
+// asksOwner is the same rule.
+func (t Ticket) AsksOwner() bool {
+	if t.State != StatePRReady {
+		return t.State == StateWaiting
+	}
+	state := t.mergeView().MergeState
+	return t.PRState != PRClosed && state != "merged" && state != "waiting for CI" && !strings.HasPrefix(state, "cannot merge")
+}
+
 func (t Ticket) mergeView() MergeView {
 	if t.PRNumber == 0 {
 		return MergeView{}

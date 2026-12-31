@@ -94,7 +94,7 @@ func (s *Store) nameAgents(ctx context.Context, list prices.List) error {
 // ompName is the Oh My Pi script an agent is named after, such as omp-astra
 // for review-omp-astra, or "".
 func ompName(agent protocol.Agent) string {
-	at := strings.Index(agent.Name, "omp-")
+	at := strings.Index("-"+agent.Name, "-omp-")
 	if agent.Harness != "pi" || at < 0 {
 		return ""
 	}

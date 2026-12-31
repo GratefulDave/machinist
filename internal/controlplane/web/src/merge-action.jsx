@@ -46,7 +46,7 @@ function mergeNote({ can_merge: canMerge, merge_state: state, approved_by: appro
 // says whether the pull request can merge and why not.
 // `unassessed` says Merge Confidence should be here and is not, and
 // `reviewHref` is the pull request to read first.
-export function MergeAction({ ticket, canRun, holdShown, unassessed, fromText, reviewHref, compact, onDone, onSignedOut }) {
+export function MergeAction({ ticket, canRun, holdShown, unassessed, fromText, reviewHref, compact, bare, into, onDone, onSignedOut }) {
   const [sent, setSent] = useState(null);
   const [confirming, setConfirming] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -69,8 +69,9 @@ export function MergeAction({ ticket, canRun, holdShown, unassessed, fromText, r
   const waiting = state === "waiting for CI";
   const label = unassessed && !fromText ? `Merge without assessment${waiting ? " when CI passes" : ""}`
     : state.startsWith("held: ") ? "Approve and merge" : waiting ? "Merge when CI passes" : "Merge";
+  const named = into ? `${unassessed && !fromText ? "Merge without assessment" : "Approve and merge"} into ${into}` : label;
   // A held or unassessed pull request is read before it is merged.
-  const reviewFirst = unassessed || state.startsWith("held: ");
+  const reviewFirst = !into && (unassessed || state.startsWith("held: "));
   const review = reviewHref && <Button asChild size="sm" variant={reviewFirst ? "default" : "outline"}>
     <a href={reviewHref} target="_blank" rel="noopener noreferrer">Review PR #{ticket.pr_number}<ArrowUpRight className="size-3.5" aria-hidden="true" /></a>
   </Button>;
@@ -113,8 +114,8 @@ export function MergeAction({ ticket, canRun, holdShown, unassessed, fromText, r
   }
 
   return <div className="merge-action">
-    {note && <span className="merge-note" role="status">{note}</span>}
-    {problems && (compact
+    {!bare && note && <span className="merge-note" role="status">{note}</span>}
+    {!bare && problems && (compact
       // One line on a card; the job page has the whole text.
       ? <a className="merge-problems-line" href={jobHref(ticket.id)} title={problems}>The review found open problems: {problems}</a>
       : <div className="merge-problems">
@@ -126,7 +127,7 @@ export function MergeAction({ ticket, canRun, holdShown, unassessed, fromText, r
       {/* A card does not know the assessment unless the server says so, so it
           sends the person to the job page, where the panel decides. */}
       {offered && compact && !ticket.assessed && <Button asChild size="sm" variant="outline"><a href={jobHref(ticket.id)}>Review</a></Button>}
-      {offered && !confirming && !(compact && !ticket.assessed) && <Button ref={trigger} size="sm" {...look} onClick={() => { setError(""); setConfirming({ head_sha: job.head_sha, merge_state: job.merge_state }); }}><Mark className="size-3.5" aria-hidden="true" />{label}</Button>}
+      {offered && !confirming && !(compact && !ticket.assessed) && <Button ref={trigger} size="sm" {...look} onClick={() => { setError(""); setConfirming({ head_sha: job.head_sha, merge_state: job.merge_state }); }}><Mark className="size-3.5" aria-hidden="true" />{named}</Button>}
       {!reviewFirst && review}
     </div>}
     {confirming && <div ref={confirmation} tabIndex={-1} className="merge-confirm" role="group" aria-label={`Merge pull request #${ticket.pr_number}?`}>
@@ -137,7 +138,7 @@ export function MergeAction({ ticket, canRun, holdShown, unassessed, fromText, r
       <p>Merge pull request #{ticket.pr_number} <strong>{ticket.title || ticket.id}</strong> into {ticket.base_branch ? <code>{ticket.base_branch}</code> : "the default branch"}?</p>
       <Button size="sm" {...(unassessed ? look : {})} onClick={merge} disabled={busy} aria-busy={busy || undefined}>
         {busy && <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />}
-        {busy ? "Sending" : `Confirm: ${label.toLowerCase()}`}
+        {busy ? "Sending" : into ? `Confirm: merge into ${into}` : `Confirm: ${label.toLowerCase()}`}
       </Button>
       <Button variant="outline" size="sm" onClick={() => { cancelled.current = true; setConfirming(null); }} disabled={busy}>Cancel</Button>
     </div>}

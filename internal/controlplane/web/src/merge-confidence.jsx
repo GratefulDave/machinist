@@ -99,12 +99,14 @@ export function findingsLine(review) {
 // checks of Merge Confidence. `earlier` is an earlier attempt's assessment that
 // still applies, `expected` says an assessment should be here, and `ci` is a line for
 // the pull request's checks at the top of the card.
-export function MergePanel({ confidence, earlier, expected, fromText, reading, review, mergeState = "", ci, children }) {
+// `decision`, when the job asks its owner, leads the panel and stands in for its
+// status heading and buttons.
+export function MergePanel({ confidence, earlier, expected, fromText, reading, review, mergeState = "", ci, decision, children }) {
   const [findings, setFindings] = useState(false);
   const current = readableConfidence(confidence) ? confidence : null;
   const carried = !confidence && readableConfidence(earlier) ? earlier : null;
   const unreadable = !current && !carried && !!(confidence || earlier);
-  if (!current && !carried && !unreadable && !expected && !mergeState && !ci) return null;
+  if (!current && !carried && !unreadable && !expected && !mergeState && !ci && !decision) return null;
   // The checks of the stored assessment, or else those the text states.
   const checks = current || fromText;
   const percent = current ? current.confidence_pct : fromText?.percent;
@@ -126,9 +128,9 @@ export function MergePanel({ confidence, earlier, expected, fromText, reading, r
   // The line beside the icon already says whether it is held.
   const said = !!checks && (word === "Held" || word === "Not held");
   const line = review ? findingsLine(review) : null;
-  return <section className="merge-panel" data-tone={tone} data-band={band || undefined} aria-labelledby="job-merge-panel">
+  return <section className="merge-panel" data-tone={tone} data-band={band || undefined} aria-labelledby={decision ? "decision-title" : "job-merge-panel"} data-decision={decision ? "" : undefined}>
     <div className="merge-card">
-      <h2 id="job-merge-panel" className="merge-panel-status"><Icon className="size-4" aria-hidden="true" /><span className={said ? "sr-only" : undefined}>{word}</span><span className="sr-only">: merge status</span></h2>
+      {decision || <h2 id="job-merge-panel" className="merge-panel-status"><Icon className="size-4" aria-hidden="true" /><span className={said ? "sr-only" : undefined}>{word}</span><span className="sr-only">: merge status</span></h2>}
       {ci}
       {summary && <div className="merge-card-head">
         <p className="merge-confidence-overall">{summary}</p>

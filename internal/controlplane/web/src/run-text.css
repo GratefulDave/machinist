@@ -1,0 +1,27 @@
+/* A run's text in the merge panel's manner: quiet controls, hairline rows. */
+.run-text { min-width: 0; }
+.run-tools, .run-json-all { display: flex; justify-content: flex-end; gap: 2px; }
+.run-tools button { height: 22px; border-color: transparent; padding: 0 8px; color: var(--faint); font-size: 11.5px; }
+.run-tools [aria-pressed="true"] { background: color-mix(in srgb, var(--primary) 18%, transparent); }
+.run-text:not(:has(.json-node)) .run-json-all { display: none; }
+.run-raw, .run-plain { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.run-body > * + * { margin-top: 8px; }
+.run-verdict { font-size: 15px; font-weight: 600; }
+.run-result .run-findings { margin: 8px 0 0; padding: 0; border-top: 1px solid var(--border); list-style: none; }
+.run-findings li { position: relative; padding: 8px 0 8px 16px; border-top: 1px solid var(--border-subtle); }
+.run-findings li:first-child { border-top: 0; }
+.run-findings li::before { position: absolute; top: 17px; left: 2px; width: 5px; height: 5px; border-radius: 1px; background: var(--faint); content: ""; }
+.json-tree { overflow-x: auto; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); padding: 8px 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 20px; white-space: normal; }
+.json-node > summary { cursor: pointer; border-radius: 4px; }
+.json-children { margin-left: 5px; border-left: 1px solid var(--border-subtle); padding-left: 14px; }
+.json-leaf { white-space: pre-wrap; overflow-wrap: anywhere; }
+.json-key { color: var(--info); }
+.json-string { color: var(--success); }
+.json-number { color: var(--warning); }
+.json-boolean, .json-null { color: var(--accent); }
+.json-brace, .json-summary { color: var(--faint); }
+.run-log { border-top: 1px solid var(--border-subtle); background: var(--background); }
+.run-log .run-tools { padding: 4px 8px 0; }
+.run-log .step-output { border-top: 0; white-space: normal; }
+.run-action { overflow-wrap: anywhere; color: var(--muted-foreground); }
+.run-action span { color: var(--info); }

@@ -2,6 +2,7 @@
 // stored assessment. It is only shown: what may merge stays on stored data.
 import { useEffect, useState } from "react";
 import { api } from "./api.js";
+import { settingsCacheGeneration } from "./settings.js";
 
 const rows = { "blast radius": "blast_radius", performance: "performance", security: "security", "drift from spec": "drift", "drift from specification": "drift", reversibility: "reversibility" };
 
@@ -40,6 +41,11 @@ export function textConfidence(body = "") {
   };
 }
 
+// A pull request's text is read once per job update and shared by the board and
+// the job page.
+const texts = new Map();
+let textsGeneration = -1;
+
 // usePRText is the pull request's text: undefined before it is asked for, null
 // while it is read, then
 // { body, updated_at } or { failed }.
@@ -48,11 +54,17 @@ export function usePRText(ticket, enabled) {
   const key = enabled && ticket?.pr_number ? `${ticket.id}:${ticket.pr_number}:${ticket.updated_at}` : "";
   useEffect(() => {
     if (!key) return undefined;
+    if (settingsCacheGeneration() !== textsGeneration) {
+      texts.clear();
+      textsGeneration = settingsCacheGeneration();
+    }
     let current = true;
     setFound({ key, text: null });
-    api(`/api/v1/tickets/${encodeURIComponent(ticket.id)}/pr-text`)
-      .then(text => { if (current) setFound({ key, text }); })
-      .catch(() => { if (current) setFound({ key, text: { failed: true } }); });
+    if (!texts.has(key)) {
+      texts.set(key, api(`/api/v1/tickets/${encodeURIComponent(ticket.id)}/pr-text`)
+        .catch(() => { texts.delete(key); return { failed: true }; }));
+    }
+    texts.get(key).then(text => { if (current) setFound({ key, text }); });
     return () => { current = false; };
   }, [key, ticket?.id]);
   // undefined: nothing was asked, as when the page is rendered without a browser.

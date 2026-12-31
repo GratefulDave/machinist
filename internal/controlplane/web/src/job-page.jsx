@@ -10,12 +10,15 @@ import { failureReason, formatDuration, isFinished, jobState, linkParts, mergeGa
 import { RiskBadge } from "./risk-badge.jsx";
 import { MergePanel, readableConfidence, withoutConfidenceReport } from "./merge-confidence.jsx";
 import { MarkdownText } from "./markdown.jsx";
+import { Blocks, LogText, Result, RunFrame, RunText } from "./run-text.jsx";
 import { jobHref } from "./routes.js";
 import { formatUSD } from "./dashboard.js";
 import { Source } from "./source-mark.jsx";
 import { executionDuration, gateDecisionNote, groupExecutions, latestAction, noStepsNote, pipeline, pollEvents, runSpend, spend, stepTime, steps, stitchExecution } from "./step-log.js";
 import { Button } from "@/components/ui/button";
 import { CILine } from "./ci-line.jsx";
+import { Decision } from "./decision.jsx";
+import { asksOwner, holdSentences } from "./decision.js";
 import { MergeAction } from "./merge-action.jsx";
 import { reviewText, textConfidence, usePRText } from "./pr-confidence.js";
 import { ErrorBanner } from "@/components/ui/error-banner";
@@ -200,7 +203,7 @@ function Pipeline({ nodes, onChoose, now = Date.now(), compact = false, ariaLabe
 }
 
 // The output pane follows new lines while the reader is at its end.
-function StepOutput({ text }) {
+function StepOutput({ text, agent }) {
   const pane = useRef(null);
   const following = useRef(true);
   useLayoutEffect(() => {
@@ -210,7 +213,9 @@ function StepOutput({ text }) {
     const node = pane.current;
     following.current = node.scrollHeight - node.scrollTop - node.clientHeight < 24;
   };
-  return <pre ref={pane} className="step-output" onScroll={scrolled}>{text}</pre>;
+  return <RunFrame text={text} className="run-log">
+    <div ref={pane} className="step-output" onScroll={scrolled} tabIndex={0}><LogText text={text} agent={agent} /></div>
+  </RunFrame>;
 }
 
 // WorkspaceRestore tucks behind-the-scenes checkpoint restore (resumed checkout)
@@ -351,7 +356,7 @@ function Step({ step, chosen, now, eventsLoaded = true }) {
       <span className="step-time">{stepStatusText(step, now, false)}</span>
       <ChevronRight className="step-chevron size-4" aria-hidden="true" />
     </button>
-    {open && !empty && <StepOutput text={step.output || step.error} />}
+    {open && !empty && <StepOutput text={step.output || step.error} agent={step.kind === "agent"} />}
     {loadingOutput && <StepOutputSkeleton />}
     {step.restore && <WorkspaceRestore restore={step.restore} now={now} />}
   </li>;
@@ -461,7 +466,7 @@ function History({ entries }) {
     <h2 id="job-history" className="label">History</h2>
     <ol>{shown.map(entry => <li key={entry.id}>
       <div className="history-meta"><strong>{entry.author}</strong><time dateTime={entry.created_at}>{relativeTime(entry.created_at)}</time></div>
-      <MarkdownText text={entry.body} />
+      <RunText text={entry.body || ""} />
     </li>)}</ol>
   </section>;
 }
@@ -647,7 +652,7 @@ function GatePanel({ ticket, canRun, onDone, onSignedOut }) {
       </div>}
     </div>
     {gate.message && <p className="prose gate-panel-message">{gate.message}</p>}
-    {gate.details && <MarkdownText text={gate.details} className="gate-details" />}
+    {gate.details && <Blocks text={gate.details} className="gate-details" />}
     {canRun && <div className="gate-panel-controls">
       <input
         type="text"
@@ -681,11 +686,11 @@ function ReviewFeedback({ review }) {
       <ShieldAlert className="size-4" aria-hidden="true" />
       {needsDecision ? "Review needs your decision" : "Review requested changes"}
     </h2>
-    {review.summary && <MarkdownText text={review.summary} className="prose" />}
+    {review.summary && <RunText text={review.summary} className="prose" />}
     {findings.length > 0 && <ol role="list" aria-label="Open findings">
       {findings.map((finding, index) => <li key={index}>
         {finding.file && <code>{finding.file}{finding.line > 0 && `:${finding.line}`}</code>}
-        <MarkdownText text={finding.text} className="prose" />
+        <Blocks text={finding.text || ""} className="prose" />
       </li>)}
     </ol>}
     {!review.summary && !findings.length && <p className="prose">The reviewer left no further details.</p>}
@@ -767,7 +772,7 @@ function ChainedPipelines({ children = [], parentTitle = "" }) {
           </span>
           <a className="chained-gate-link" href={jobHref(child.id)}>Review gate</a>
         </div>}
-        {!waitingAtGate && child.summary && <MarkdownText text={child.summary} className={`chained-summary${childState === "failed" ? " chained-summary-failed" : ""}`} />}
+        {!waitingAtGate && child.summary && <Blocks text={child.summary} className={`chained-summary${childState === "failed" ? " chained-summary-failed" : ""}`} />}
       </li>;
     })}</ol>
   </section>;
@@ -876,9 +881,21 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
   const shown = readableConfidence(confidence) ? withoutConfidenceReport : text => text;
   const resultText = shown(result);
   const mergeAction = <MergeAction ticket={ticket} canRun={canRun} holdShown={(!unassessed && !!assessment?.hold) || (!!fromText && !!ticket.merge_state?.includes(`${fromText.percent}%`)) || !!fromText?.hold} unassessed={unassessed} fromText={!!fromText} reviewHref={pr} onDone={onChange} onSignedOut={onSignedOut} />;
+  // A job that asks its owner has one block: the question, the assessment and
+  // the buttons. A gate asks in its own block, so the panel only says why the
+  // pull request is held.
+  const gated = asksOwner(ticket) && ticket.state === "waiting";
+  const asks = asksOwner(ticket) && !gated;
+  const decision = asks && <Decision key={ticket.id} ticket={ticket} text={text ?? null} canRun={canRun} unassessed={unassessed} fromText={!!fromText} reviewHref={pr} onDone={onChange} onSignedOut={onSignedOut} />;
+  const panel = !(gated && !confidence && !earlier && !expected) && <MergePanel decision={decision || undefined} confidence={confidence} earlier={earlier} expected={expected} fromText={fromText} reading={expected && text === null} review={review} mergeState={ticket.merge_state} ci={!asks && ticket.ci && ticket.pr_state === "open" ? <CILine ticket={ticket} list /> : null}>{asks ? null
+    : gated ? holdSentences(ticket.merge_state).map(line => <p key={line} className="merge-note">{line}</p>)
+    : mergeAction}</MergePanel>;
   return <div className="page job-page">
     <a className="back-link" href="#/jobs"><ArrowLeft className="size-3.5" aria-hidden="true" />Jobs</a>
     {error && <ErrorBanner message={error} onRetry={onRetry} retrying={retrying} />}
+    {/* What the owner has to answer stands above everything else. */}
+    {gated && <GatePanel key={`${ticket.id}:${ticket.gate?.step || ""}`} ticket={ticket} canRun={canRun} onDone={onChange} onSignedOut={onSignedOut} />}
+    {asks && panel}
     <header className="job-head">
       <div className="job-head-title">
         <h1>{ticket.title || ticket.id}</h1>
@@ -909,18 +926,17 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
     </dl>
     {/* The panel comes first, at full width. */}
     <div className="job-body">
-      <MergePanel confidence={confidence} earlier={earlier} expected={expected} fromText={fromText} reading={expected && text === null} review={review} mergeState={ticket.merge_state} ci={ticket.ci && ticket.pr_state === "open" ? <CILine ticket={ticket} list /> : null}>{mergeAction}</MergePanel>
+      {!asks && panel}
       <div className="job-main">
       {waitingWarning && <p className="page-warning" role="status">{waitingWarning}</p>}
-      {state === "waiting" && <GatePanel key={`${ticket.id}:${ticket.gate?.step || ""}`} ticket={ticket} canRun={canRun} onDone={onChange} onSignedOut={onSignedOut} />}
       {state === "failed" && detail.review && <ReviewFeedback review={detail.review} />}
       {failure && <section className="panel job-failure" aria-labelledby="job-failure">
         <h2 id="job-failure" className="label"><CircleAlert className="size-3.5" aria-hidden="true" />Why it failed</h2>
-        <p className="prose"><Linked text={failure} /></p>
+        <Blocks text={failure} className="prose" />
       </section>}
       <MergeGatePanel ticket={ticket} />
       {state === "waiting_for_ci" && <p className="page-note" role="status">Merge handoff complete. Awaiting CI and GitHub merge confirmation.</p>}
-      {resultText && !failure && isFinished(state) && <section className="panel" aria-labelledby="job-result"><h2 id="job-result" className="label">Result</h2><MarkdownText text={resultText} className="prose" /></section>}
+      {resultText && !failure && isFinished(state) && <section className="panel" aria-labelledby="job-result"><h2 id="job-result" className="label">Result</h2><Result text={resultText} /></section>}
       {prompt && <Prompt text={prompt} />}
       {executions.length ? executions.map(({ runs: execRuns, number, nextExecutionStartedAt }, index) => (
         <Fragment key={execRuns[0].id}>

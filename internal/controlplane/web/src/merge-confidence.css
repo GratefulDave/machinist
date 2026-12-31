@@ -8,6 +8,9 @@
 .merge-panel-status svg { color: var(--tone); }
 .merge-card { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; border: 1px solid color-mix(in srgb, var(--tone) 34%, var(--border)); border-radius: 6px; background: color-mix(in srgb, var(--tone) 7%, transparent); padding: 12px; }
 .merge-card:empty { display: none; }
+/* The decision is part of the panel, which already draws the border. */
+.merge-panel[data-decision] { margin-bottom: 20px; }
+.merge-card > .decision { order: 0; flex: 1 1 100%; margin: 0; padding: 6px 4px; border: 0; background: none; }
 .merge-card-head { order: 1; display: flex; flex: 1 1 32ch; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
 .merge-confidence-overall { min-width: 0; font-size: 15px; font-weight: 600; line-height: 20px; overflow-wrap: anywhere; }
 .merge-badge { --level: var(--success); flex: none; border-radius: 4px; background: color-mix(in srgb, var(--level) 14%, transparent); color: var(--level); padding: 0 6px; font-size: 12px; font-weight: 500; line-height: 20px; }
