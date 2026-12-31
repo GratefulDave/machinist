@@ -1372,6 +1372,7 @@ func TestGitHubIssuesResolveRepositoriesDynamic(t *testing.T) {
 
 func TestGitHubIssuesFinishIncludesJobCostWhenPresent(t *testing.T) {
 	p := newGHPolling(t, "owner/repo")
+	p.poll(t)
 	ctx := t.Context()
 	p.now = p.now.Add(time.Minute)
 	p.fake.addIssue("owner/repo", 501, "Cost issue", "Body", "machinist", "alice", p.now)
@@ -1383,7 +1384,10 @@ func TestGitHubIssuesFinishIncludesJobCostWhenPresent(t *testing.T) {
 	created := listed[0]
 
 	// Run a step with cost and record CI cost on the job's branch.
-	claim, err := p.store.ClaimRun(ctx, "runner-1", []string{created.Harness}, p.now.Add(time.Minute), nil)
+	if _, err := p.store.QueueRun(ctx, created.ID, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	claim, err := p.store.ClaimRun(ctx, "runner-1", []string{"claude"}, p.now.Add(time.Minute), nil)
 	if err != nil || claim == nil {
 		t.Fatalf("ClaimRun = (%+v, %v)", claim, err)
 	}
@@ -1393,7 +1397,7 @@ func TestGitHubIssuesFinishIncludesJobCostWhenPresent(t *testing.T) {
 		Status: tickets.RunSucceeded,
 		Stages: []protocol.StageResult{{Name: "implement", State: tickets.RunSucceeded, Cost: &cost}},
 	}, func(tickets.Ticket, string) tickets.Transition {
-		return tickets.Transition{State: tickets.StateDone, PRNumber: 55}
+		return tickets.Transition{State: tickets.StatePRReady, PRNumber: 55}
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -33,39 +33,6 @@ type postedComment struct {
 	body   string
 }
 
-type autoMergePR struct {
-	head string
-}
-
-func (p autoMergePR) CheckHold(context.Context) error { return nil }
-func (p autoMergePR) PullRequest(context.Context) (ship.PullRequest, error) {
-	return ship.PullRequest{HeadRefOid: p.head, State: "OPEN"}, nil
-}
-func (p autoMergePR) Checks(context.Context, string) ([]ship.Check, error) {
-	return []ship.Check{{Name: "ci", Bucket: "pass"}}, nil
-}
-func (autoMergePR) ChangelogConflict(context.Context, ship.PullRequest) (bool, error) {
-	return false, nil
-}
-func (autoMergePR) DefaultBranch(context.Context) (string, error) { return "main", nil }
-func (autoMergePR) HadRuns(context.Context, string) (bool, error) { return true, nil }
-func (autoMergePR) NotBaseUpdate(context.Context, ship.PullRequest, string) (string, error) {
-	return "", nil
-}
-func (autoMergePR) NotConflictFix(context.Context, ship.PullRequest, string) (string, error) {
-	return "", nil
-}
-func (autoMergePR) BrokenBase(context.Context, ship.PullRequest, string) (string, error) {
-	return "", nil
-}
-func (autoMergePR) Merge(context.Context, ship.PullRequest) (string, error) {
-	return "merge-sha", nil
-}
-func (autoMergePR) UpdateBranch(context.Context) error    { return nil }
-func (autoMergePR) Body(context.Context) (string, error)  { return "", nil }
-func (autoMergePR) SetBody(context.Context, string) error { return nil }
-func (autoMergePR) RemoveHold(context.Context) error      { return nil }
-
 func completeWithCost(t *testing.T, e *Engine, ticket tickets.Ticket, prNumber int, cost float64) {
 	t.Helper()
 	request := assignRun(t, e)
@@ -244,21 +211,35 @@ func TestLookAtAutoMergePostsCostOnce(t *testing.T) {
 		posted = append(posted, postedComment{repo: repo, number: number, body: body})
 		return nil
 	}
+	pull := &fakePull{
+		pr:     ship.PullRequest{Number: 44, URL: "https://github.com/owner/repo/pull/44", State: "OPEN", MergeStateStatus: "CLEAN", HeadRefOid: "head-sha"},
+		checks: []ship.Check{{Name: "ci", Bucket: "pass"}},
+	}
+	e.PullRequests = func(tickets.Ticket, int) PullRequest { return pull }
 	ticket := newTicket(t, e, "api")
-	completeWithCost(t, e, ticket, 44, 7.25)
-	watch := ship.NewWatch(true, protocol.Ship{Head: "head-sha", WithoutReview: true}, now)
+	request := assignRun(t, e)
+	e.FindPR = func(context.Context, string, string) (*PR, error) {
+		return &PR{Number: 44}, nil
+	}
+	cost := 7.25
+	if err := e.Complete(t.Context(), request.RunID, protocol.Completion{
+		State:  tickets.RunSucceeded,
+		Report: &protocol.Report{Outcome: "pr_ready", Summary: "Opened PR"},
+		Ship:   &protocol.Ship{Verdict: ship.Accepted, Head: "head-sha", Base: "main"},
+		Stages: []protocol.StageResult{{Name: "implement", State: tickets.RunSucceeded, Cost: &cost}},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	reloaded, err := e.Store.Ticket(t.Context(), ticket.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	reloaded, _, err = e.Store.SetShipping(t.Context(), reloaded, tickets.Shipped{Shipping: encodeWatch(watch), At: now})
-	if err != nil {
-		t.Fatal(err)
+	if reloaded.Shipping == "" {
+		t.Fatalf("expected Shipping watch on ticket after Complete with Ship, got empty")
 	}
-	reloaded.Shipping = encodeWatch(watch)
-	e.PullRequests = func(tickets.Ticket, int) PullRequest { return autoMergePR{head: "head-sha"} }
-	if err := e.lookAt(t.Context(), reloaded, 44, ""); err != nil {
-		t.Fatal(err)
+	checkPRs(t, e)
+	if len(pull.merged) != 1 {
+		t.Fatalf("merged = %v, want 1 merge", pull.merged)
 	}
 	if len(posted) != 1 || !strings.Contains(posted[0].body, "Machinist job cost: $7.25") {
 		t.Fatalf("posted = %+v, want single $7.25 cost comment", posted)
