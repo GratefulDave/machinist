@@ -65,7 +65,7 @@ test("the Merge button says what it will do, confirms in the page and shows the 
   await showHeld(review);
   assert.equal(block(), `The review found open problems:${summary}`, "the whole summary, without the marker");
   assert.equal(document.querySelector(".merge-note"), null);
-  assert.ok(document.querySelector(".merge-problems + button"), "directly above the button");
+  assert.ok(document.querySelector(".merge-problems + .merge-buttons > button"), "directly above the button");
   calls.length = 0;
   await click("Approve and merge");
   assert.match(document.querySelector(".merge-confirm").textContent, /The review found open problems\. Merge anyway\?/);

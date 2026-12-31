@@ -860,12 +860,14 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
         ? `No online runner has ${labelList(waitingForLabels)}, which this job targets, so it cannot start. Add ${waitingForLabels.length === 1 ? "it" : "them"} to a runner in runner.yaml and restart the runner.`
         : "";
   const held = carriedHold(runs, presetSteps);
-  // A finished job with a pull request and a confidence step should have an assessment.
-  const expected = !confidence && !held && finished && !!pr && presetSteps.some(step => (step.name || step) === "confidence");
+  // A pull request that can merge, or whose job has finished, should have the
+  // assessment its pipeline promises.
+  const expected = !confidence && !held && !!pr && (finished || ticket.can_merge) && presetSteps.some(step => (step.name || step) === "confidence");
+  const unassessed = confidence || held ? !readableConfidence(confidence || held) : expected;
   // The card stands in for any copy of its table in what the agents wrote.
   const shown = readableConfidence(confidence) ? withoutConfidenceReport : text => text;
   const resultText = shown(result);
-  const mergeAction = <MergeAction ticket={ticket} canRun={canRun} holdShown={!!(held || confidence?.hold)} onDone={onChange} onSignedOut={onSignedOut} />;
+  const mergeAction = <MergeAction ticket={ticket} canRun={canRun} holdShown={!!(held || confidence?.hold)} unassessed={unassessed} reviewHref={pr} onDone={onChange} onSignedOut={onSignedOut} />;
   return <div className="page job-page">
     <a className="back-link" href="#/jobs"><ArrowLeft className="size-3.5" aria-hidden="true" />Jobs</a>
     {error && <ErrorBanner message={error} onRetry={onRetry} retrying={retrying} />}
@@ -896,43 +898,48 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       <div><dt>Started by</dt><dd>{ticket.created_by}</dd></div>
       <div><dt>Created</dt><dd><time dateTime={ticket.created_at}>{relativeTime(ticket.created_at)}</time></dd></div>
     </dl>
-    <MergePanel confidence={confidence} held={held} expected={expected} mergeState={ticket.merge_state}>{ticket.merge_state ? mergeAction : null}</MergePanel>
-    {waitingWarning && <p className="page-warning" role="status">{waitingWarning}</p>}
-    {state === "waiting" && <GatePanel key={`${ticket.id}:${ticket.gate?.step || ""}`} ticket={ticket} canRun={canRun} onDone={onChange} onSignedOut={onSignedOut} />}
-    {state === "failed" && detail.review && <ReviewFeedback review={detail.review} />}
-    {failure && <section className="panel job-failure" aria-labelledby="job-failure">
-      <h2 id="job-failure" className="label"><CircleAlert className="size-3.5" aria-hidden="true" />Why it failed</h2>
-      <p className="prose"><Linked text={failure} /></p>
-    </section>}
-    <MergeGatePanel ticket={ticket} />
-    {state === "waiting_for_ci" && <p className="page-note" role="status">Merge handoff complete. Awaiting CI and GitHub merge confirmation.</p>}
-    {resultText && !failure && isFinished(state) && <section className="panel" aria-labelledby="job-result"><h2 id="job-result" className="label">Result</h2><MarkdownText text={resultText} className="prose" /></section>}
-    {prompt && <Prompt text={prompt} />}
-    {executions.length ? executions.map(({ runs: execRuns, number, nextExecutionStartedAt }, index) => (
-      <Fragment key={execRuns[0].id}>
-        <Run
-          runs={execRuns}
-          number={number}
-          presetSteps={index === 0 ? presetSteps : null}
-          knownSteps={presetSteps}
-          waitingFor={index === 0 ? waitingFor : []}
-          waitingForLabels={index === 0 ? waitingForLabels : []}
-          held={index === 0 && state === "needs_you"}
-          awaitingCI={index === 0 && state === "waiting_for_ci"}
-          ticket={ticket}
-          entries={entries}
-          isLatest={index === 0}
-          nextExecutionStartedAt={nextExecutionStartedAt}
-          onSignedOut={onSignedOut}
-        />
-        {index === 0 && <ChainedPipelines children={children} parentTitle={ticket.title} />}
-      </Fragment>
-    )) : <>
-      {presetSteps.length > 0 && <Pipeline nodes={pipeline(presetSteps, [], "")} onChoose={() => {}} />}
-      <p className="page-note">Waiting for a runner.</p>
-      <ChainedPipelines children={children} parentTitle={ticket.title} />
-    </>}
-    <History entries={entries.map(entry => entry.kind === "request" || !entry.body ? entry : { ...entry, body: shown(entry.body) })} />
+    {/* The panel comes first: on top when narrow, a column on the right when wide. */}
+    <div className="job-body">
+      <MergePanel confidence={confidence} held={held} expected={expected} mergeState={ticket.merge_state}>{mergeAction}</MergePanel>
+      <div className="job-main">
+      {waitingWarning && <p className="page-warning" role="status">{waitingWarning}</p>}
+      {state === "waiting" && <GatePanel key={`${ticket.id}:${ticket.gate?.step || ""}`} ticket={ticket} canRun={canRun} onDone={onChange} onSignedOut={onSignedOut} />}
+      {state === "failed" && detail.review && <ReviewFeedback review={detail.review} />}
+      {failure && <section className="panel job-failure" aria-labelledby="job-failure">
+        <h2 id="job-failure" className="label"><CircleAlert className="size-3.5" aria-hidden="true" />Why it failed</h2>
+        <p className="prose"><Linked text={failure} /></p>
+      </section>}
+      <MergeGatePanel ticket={ticket} />
+      {state === "waiting_for_ci" && <p className="page-note" role="status">Merge handoff complete. Awaiting CI and GitHub merge confirmation.</p>}
+      {resultText && !failure && isFinished(state) && <section className="panel" aria-labelledby="job-result"><h2 id="job-result" className="label">Result</h2><MarkdownText text={resultText} className="prose" /></section>}
+      {prompt && <Prompt text={prompt} />}
+      {executions.length ? executions.map(({ runs: execRuns, number, nextExecutionStartedAt }, index) => (
+        <Fragment key={execRuns[0].id}>
+          <Run
+            runs={execRuns}
+            number={number}
+            presetSteps={index === 0 ? presetSteps : null}
+            knownSteps={presetSteps}
+            waitingFor={index === 0 ? waitingFor : []}
+            waitingForLabels={index === 0 ? waitingForLabels : []}
+            held={index === 0 && state === "needs_you"}
+            awaitingCI={index === 0 && state === "waiting_for_ci"}
+            ticket={ticket}
+            entries={entries}
+            isLatest={index === 0}
+            nextExecutionStartedAt={nextExecutionStartedAt}
+            onSignedOut={onSignedOut}
+          />
+          {index === 0 && <ChainedPipelines children={children} parentTitle={ticket.title} />}
+        </Fragment>
+      )) : <>
+        {presetSteps.length > 0 && <Pipeline nodes={pipeline(presetSteps, [], "")} onChoose={() => {}} />}
+        <p className="page-note">Waiting for a runner.</p>
+        <ChainedPipelines children={children} parentTitle={ticket.title} />
+      </>}
+      <History entries={entries.map(entry => entry.kind === "request" || !entry.body ? entry : { ...entry, body: shown(entry.body) })} />
+      </div>
+    </div>
   </div>;
 }
 

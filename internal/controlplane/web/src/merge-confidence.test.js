@@ -61,3 +61,21 @@ test("the job page shows Merge Confidence once, and keeps the text when it has n
   assert.match(page({}), /Copied\./);
   assert.match(page({}), /Merge Confidence is missing/);
 });
+
+test("an unassessed change is never offered as an ordinary merge, and the pull request can be read first", { timeout: 30000 }, async context => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  context.after(() => server.close());
+  const { JobView } = await server.ssrLoadModule("/src/job-page.jsx");
+  const controls = (extra, ticket) => [...new JSDOM(renderToStaticMarkup(React.createElement(JobView, { role: "admin", detail: {
+    ticket: { id: "t_1", state: "done", pr_number: 7, pr_url: "https://github.com/o/r/pull/7", created_at: "2026-01-01T00:00:00Z", merge_state: "ready", can_merge: true, head_sha: "abc", ...ticket },
+    entries: [], steps: [{ name: "confidence" }],
+    runs: [{ id: "run_1", kind: "agent", status: "succeeded", stages: [], ...extra }],
+  } }))).window.document.querySelectorAll(".merge-buttons > *")].map(node => node.textContent);
+
+  assert.deepEqual(controls({ confidence }), ["Merge", "Review PR #7"]);
+  assert.deepEqual(controls({ confidence: { ...confidence, hold: true } }, { merge_state: "held: Security is critical" }), ["Review PR #7", "Approve and merge"]);
+  assert.deepEqual(controls({}), ["Review PR #7", "Merge without assessment"]);
+  assert.deepEqual(controls({ confidence: { confidence_pct: 92 } }), ["Review PR #7", "Merge without assessment"]);
+  assert.deepEqual(controls({}, { state: "running", merge_state: "waiting for CI" }), ["Review PR #7", "Merge without assessment when CI passes"]);
+  assert.deepEqual(controls({ confidence }, { merge_state: "", can_merge: false }), ["Review PR #7"]);
+});
