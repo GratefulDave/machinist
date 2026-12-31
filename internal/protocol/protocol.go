@@ -213,6 +213,8 @@ type TokenUse struct {
 type CI struct {
 	State string `json:"state"`
 	Draft bool   `json:"draft,omitempty"`
+	// Deferred is true when the run left its tests for later.
+	Deferred bool `json:"deferred,omitempty"`
 	// Passed and Total leave out skipped checks.
 	Passed int `json:"passed"`
 	Total  int `json:"total"`

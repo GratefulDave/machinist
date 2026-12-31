@@ -45,11 +45,31 @@ func (c rollupCheck) state() string {
 	return "failed"
 }
 
+// order sorts the runs of a check by start. One that has not finished and has
+// no start yet is the newest.
+func (c rollupCheck) order() string {
+	if c.Status != "COMPLETED" && (c.StartedAt == "" || strings.HasPrefix(c.StartedAt, "0001-")) {
+		return "~"
+	}
+	return c.StartedAt
+}
+
+// deferred reports whether a skipped check stands for a job this run left for
+// later: its name offers "Deferred / <job>" and no check ran under <job>.
+func deferred(name, workflow string, latest map[[2]string]rollupCheck) bool {
+	_, job, found := strings.Cut(name, "Deferred / ")
+	if !found {
+		return false
+	}
+	real, ran := latest[[2]string{workflow, strings.TrimSuffix(job, "'")}]
+	return !ran || real.state() == "skipped"
+}
+
 // summarizeCI says where a pull request's checks stand. A check that ran again
 // counts once, as its latest run.
 func summarizeCI(rollup []rollupCheck, draft bool) *protocol.CI {
 	rollup = slices.Clone(rollup)
-	slices.SortStableFunc(rollup, func(a, b rollupCheck) int { return cmp.Compare(a.StartedAt, b.StartedAt) })
+	slices.SortStableFunc(rollup, func(a, b rollupCheck) int { return cmp.Compare(a.order(), b.order()) })
 	latest := map[[2]string]rollupCheck{}
 	for _, check := range rollup {
 		latest[[2]string{check.WorkflowName, cmp.Or(check.Name, check.Context)}] = check
@@ -61,6 +81,9 @@ func summarizeCI(rollup []rollupCheck, draft bool) *protocol.CI {
 			link = ""
 		}
 		ci.Checks = append(ci.Checks, protocol.CICheck{Name: key[1], State: check.state(), URL: link})
+		if check.state() == "skipped" && deferred(key[1], key[0], latest) {
+			ci.Deferred = true
+		}
 	}
 	slices.SortFunc(ci.Checks, func(a, b protocol.CICheck) int { return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.URL, b.URL)) })
 	skipped, running, waiting := 0, 0, 0
@@ -85,6 +108,9 @@ func summarizeCI(rollup []rollupCheck, draft bool) *protocol.CI {
 	switch {
 	case ci.Failed != "":
 		ci.State = "failed"
+	// Checks that only choose what to run must not read as a pass.
+	case ci.Deferred:
+		ci.State = "not started"
 	// A draft that skips its heavy jobs has not had its CI yet.
 	case ci.Total == 0 || (draft && skipped > 0 && running+waiting == 0):
 		ci.State = "not started"

@@ -30,6 +30,11 @@ func TestFindPRReadsWhereCIStands(t *testing.T) {
 		{checks: []map[string]any{run("test", "COMPLETED", "FAILURE", "2026-12-31T01:00:00Z"), run("test", "COMPLETED", "SUCCESS", "2026-12-31T02:00:00Z")}, state: "passed", passed: 1, total: 1},
 		{checks: []map[string]any{run("test", "IN_PROGRESS", "", ""), {"__typename": "StatusContext", "context": "deploy", "state": "ERROR", "targetUrl": "javascript:alert(1)"}}, state: "failed", failed: "deploy", total: 2},
 		{draft: true, checks: []map[string]any{run("classify", "COMPLETED", "SUCCESS", ""), run("test", "COMPLETED", "SKIPPED", "")}, state: "not started", passed: 1, total: 1},
+		// A deferred run skips each job under the unexpanded name.
+		{checks: []map[string]any{run("classify", "COMPLETED", "SUCCESS", ""), run("mode && 'lint' || 'Deferred / lint'", "COMPLETED", "SKIPPED", "")}, state: "not started", passed: 1, total: 1},
+		{checks: []map[string]any{run("mode && 'lint' || 'Deferred / lint'", "COMPLETED", "SKIPPED", ""), run("lint", "COMPLETED", "SUCCESS", "")}, state: "passed", passed: 1, total: 1},
+		// GitHub gives a queued rerun no start time.
+		{checks: []map[string]any{run("test", "QUEUED", "", "0001-01-01T00:00:00Z"), run("test", "COMPLETED", "SUCCESS", "2026-12-31T02:00:00Z")}, state: "waiting in line", total: 1},
 	} {
 		github.SetBranchPRs("machinist/t_1", []map[string]any{{"number": 4, "state": "OPEN", "isDraft": test.draft, "statusCheckRollup": test.checks}})
 		found, err := New().FindPR(t.Context(), "owner/repo", "machinist/t_1")

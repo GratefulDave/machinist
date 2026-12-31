@@ -1478,6 +1478,7 @@ test("the job page offers Merge beside the pull request", async context => {
   assert.match(line({ merge_state: "ready", ci: { state: "passed" } }), /^CI: passed · waiting for your approval/);
   assert.doesNotMatch(line({ merge_state: "waiting for CI", ci: { state: "failed", failed: "test" } }), /merges by itself/);
   assert.match(line({ ci: { state: "not started", draft: true } }), /^CI: not started: the pull request is a draft/);
+  assert.equal(line({ merge_state: "waiting for CI", ci: { state: "not started", deferred: true } }).split(" · ")[0], "CI: tests not started, waiting for the merge queue");
   assert.match(line({ ci: { state: "waiting in line" } }), /^CI: waiting for a runner or in the queue/);
   const open = { ...ticket, state: "done", pr_number: 7, pr_state: "open", merge_state: "ready", can_merge: true, head_sha: "abc" };
   const { document } = new JSDOM(renderToStaticMarkup(React.createElement(JobView, { detail: { ticket: open, runs: [], entries: [] }, role: "admin" }))).window;
