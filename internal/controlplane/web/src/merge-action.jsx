@@ -26,7 +26,7 @@ function holdText(state, holdShown) {
   const review = needsDecision.test(reason);
   const problems = review ? reason.replace(needsDecision, "").trim() : "";
   if (problems) return { problems, held: other };
-  const percent = /^Merge Confidence is \d+%$/.test(reason);
+  const percent = /^(Merge Confidence is \d+%|\d+% \((Low|Medium|High)\))$/.test(reason);
   // Without the marker, only a percent the page already gives is left out.
   if (!(review && marked) && !(percent && (marked || holdShown))) return { problems: "", held: state.slice("held: ".length) };
   return { problems: "", held: [holdShown ? "" : "Merge Confidence found a critical risk", other].filter(Boolean).join("; ") };

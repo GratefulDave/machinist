@@ -43,11 +43,17 @@ test("a job with nothing stored shows the text's table and never says it is miss
   const ticket = { id: "t_1", title: "Order rows", repo: "owner/repo", state: "pr_ready", pr_state: "open", pr_number: 7, can_merge: true, head_sha: "abc", merge_state: "held: 65% (Low)", created_at: now, updated_at: now };
   const page = prText => renderToStaticMarkup(React.createElement(JobView, { detail: { ticket, steps: [{ name: "confidence" }] }, prText }));
   const shown = page({ body, updated_at: now });
-  assert.match(shown, /65% · Held for human review, says the pull request\./);
+  assert.match(shown, /merge-confidence-overall">65% · Held for human review</);
+  assert.ok(shown.indexOf("Drift from") < shown.indexOf("Blast radius"), "the failed check comes first");
   assert.match(shown, /From the pull request text, last changed <time/);
   assert.match(shown, /Rows stay unclickable\./);
   assert.match(shown, /Review findings/);
   assert.match(page({ body: body.replace("Frontend only.", "Only `__init__.py` changes."), updated_at: now }), /Only <code>__init__\.py<\/code> changes\./);
   assert.doesNotMatch(shown, /missing|not been assessed|without assessment/);
   assert.match(page({ failed: true }), /Merge Confidence is missing/);
+  // A hold Machinist keeps is never contradicted by text that says it is clear.
+  ticket.merge_state = "held: 78% (Medium)";
+  const clear = page({ body: body.replace("65%", "78%").replace(/held for human review/i, "not held for human review"), updated_at: now });
+  assert.doesNotMatch(clear, /overall">[^<]*Not held/);
+  assert.doesNotMatch(clear, /Held: 78%/);
 });

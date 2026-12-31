@@ -13,22 +13,25 @@
 .merge-badge { --level: var(--success); flex: none; border-radius: 4px; background: color-mix(in srgb, var(--level) 14%, transparent); color: var(--level); padding: 0 6px; font-size: 12px; font-weight: 500; line-height: 20px; }
 .merge-badge[data-level="caution"] { --level: var(--warning); }
 .merge-badge[data-level="critical"] { --level: var(--danger); }
-.merge-confidence { padding: 4px 12px 0; }
-.merge-confidence summary { display: flex; align-items: center; gap: 10px; min-height: 44px; border-radius: 4px; padding: 8px 0; cursor: pointer; list-style: none; }
-.merge-confidence summary::-webkit-details-marker { display: none; }
-.merge-confidence-title { display: flex; flex: 1; flex-direction: column; min-width: 0; color: var(--muted-foreground); font-size: 13px; line-height: 20px; }
-.merge-confidence-title h3 { color: var(--foreground); font-size: 15px; font-weight: 600; }
-.merge-squares { display: inline-flex; flex: none; gap: 2.5px; }
+.merge-confidence { padding: 4px 0 0; }
+.merge-confidence ul { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; margin: 0; padding: 0; list-style: none; }
+.merge-confidence li { position: relative; display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; grid-template-rows: auto auto 1fr; align-items: center; column-gap: 8px; border: 1px solid var(--border-subtle); border-radius: 6px; padding: 10px 12px; }
+.merge-confidence li h4 { font-size: 13px; font-weight: 500; line-height: 20px; }
+.merge-confidence li h4 button { border: 0; background: none; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.merge-confidence li p { display: -webkit-box; grid-column: 1 / -1; align-self: start; overflow: hidden; margin-top: 4px; -webkit-box-orient: vertical; -webkit-line-clamp: 4; color: var(--muted-foreground); font-size: 12.5px; line-height: 18px; overflow-wrap: anywhere; }
+.merge-confidence li[data-open] p { display: block; }
+.merge-more { grid-column: 1 / -1; justify-self: start; border: 0; background: none; padding: 4px 0 0; color: var(--foreground); font-size: 12px; text-decoration: underline; cursor: pointer; }
+.merge-confidence li.merge-findings { grid-template-columns: minmax(0, 1fr) auto; }
+.merge-findings h4 button::after { content: ""; position: absolute; inset: 0; }
+.merge-findings button[aria-expanded="true"] { text-decoration: underline; }
+.merge-chevron { flex: none; color: var(--muted-foreground); }
+.merge-findings:has([aria-expanded="true"]) .merge-chevron { transform: rotate(90deg); }
+.merge-findings-body { margin-top: 4px; border: 1px solid var(--border-subtle); border-radius: 6px; padding: 10px 14px; font-size: 13px; overflow-wrap: anywhere; }
+.merge-squares { display: inline-flex; flex: none; align-self: center; gap: 2.5px; }
 .merge-squares span { width: 9px; height: 9px; border-radius: 1px; background: var(--success); }
 .merge-squares span[data-level="caution"] { background: var(--warning); }
 .merge-squares span[data-level="critical"] { background: var(--danger); }
-.merge-chevron { flex: none; color: var(--muted-foreground); transition: transform .15s; }
-.merge-confidence[open] .merge-chevron { transform: rotate(90deg); }
-.merge-confidence ul { margin: 0; border-top: 1px solid var(--border); padding: 0; list-style: none; }
-.merge-confidence li { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; column-gap: 10px; border-top: 1px solid var(--border-subtle); padding: 12px 0; }
-.merge-confidence li:first-child { border-top: 0; }
-.merge-confidence li h4 { font-size: 13px; font-weight: 500; line-height: 20px; }
-.merge-confidence li p { grid-column: 2 / -1; margin-top: 2px; color: var(--muted-foreground); font-size: 12.5px; line-height: 18px; overflow-wrap: anywhere; }
+.merge-confidence code { border-radius: 4px; background: color-mix(in srgb, var(--foreground) 9%, transparent); padding: 0 4px; color: var(--foreground); font-size: .92em; }
 .merge-card .merge-problems strong { display: flex; align-items: center; gap: 6px; }
 .merge-card .merge-problems svg { flex: none; color: var(--warning); }
 /* Status icons are solid discs and triangles with a white mark. */
@@ -48,21 +51,17 @@ li[data-level="critical"] > .merge-check-icon { fill: #dc2626; }
 
 /* The panel is first on the page, at its full width. */
 .job-body, .job-main { display: flex; min-width: 0; flex-direction: column; gap: 18px; }
-.merge-source { margin: 6px 0 0; color: var(--muted-foreground); font-size: 12px; }
-.merge-findings { padding: 10px 14px; overflow-wrap: anywhere; font-size: 13px; }
-.merge-findings summary { cursor: pointer; font-weight: 600; }
-/* One header line: state, percent, buttons. Anything else takes a line of its own. */
+.merge-source { color: var(--muted-foreground); font-size: 12px; }
+/* One line: state, percent, meter, then the buttons at the right end. */
 .merge-card > * { order: 3; flex-basis: 100%; }
 .merge-card > .merge-panel-status { order: 0; flex-basis: auto; }
-.merge-card > .merge-card-head { order: 1; flex-basis: 32ch; }
-.merge-card > .merge-action { order: 2; flex-basis: auto; margin-left: auto; align-items: flex-end; }
-.merge-confidence code { border-radius: 4px; background: color-mix(in srgb, var(--foreground) 9%, transparent); padding: 0 4px; color: var(--foreground); font-size: .92em; }
-@media (min-width: 900px) {
-  .merge-confidence li { grid-template-columns: 16px 190px minmax(0, 1fr) auto; align-items: start; }
-  .merge-confidence li > * { grid-row: 1; }
-  .merge-confidence li p { grid-column: 3; margin-top: 1px; }
-  .merge-confidence li .merge-badge { grid-column: 4; }
-}
+.merge-card > .merge-card-head { order: 1; flex-basis: 32ch; align-items: center; }
+.merge-card > .merge-action { order: 2; flex-basis: auto; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: flex-end; margin-left: auto; }
+.merge-card > .merge-action:has(.merge-confirm, .merge-problems, .form-error) { flex-basis: 100%; flex-direction: column; align-items: flex-end; }
+@media (min-width: 641px) { .merge-confidence ul { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 1100px) { .merge-confidence ul { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 640px) {
-  .merge-card > .merge-action { flex-basis: 100%; align-items: stretch; }
+  .merge-card > .merge-action { flex-basis: 100%; justify-content: stretch; }
+  .merge-confidence li[data-level="ok"]:not([data-open]) :is(p, .merge-more) { display: none; }
+  .merge-confidence li[data-level="ok"] h4 button::after { content: ""; position: absolute; inset: 0; }
 }

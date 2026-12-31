@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { ChevronRight, CircleCheck, CircleDashed, CirclePause, CircleX, GitMerge, TriangleAlert } from "lucide-react";
 import { MarkdownText } from "./markdown.jsx";
 import "./merge-confidence.css";
@@ -48,18 +48,59 @@ function status(mergeState, hold, assessed) {
   return ["clear", "Not held", CircleCheck];
 }
 
-// Review findings longer than this start closed.
-const longFindings = 600;
-
 // A check's sentence names code in backticks; it shows as code.
 const inlineCode = text => String(text).split(/`([^`]+)`/).map((part, index) => index % 2 ? <code key={index}>{part}</code> : part);
+
+// The checks that need review come first.
+const urgency = { critical: 0, caution: 1, ok: 2 };
+
+// One check: its sentence stops at four lines, and on a phone a passed check
+// shows only its name and result until it is tapped.
+function Check({ label, axis }) {
+  const [open, setOpen] = useState(false);
+  const [clipped, setClipped] = useState(false);
+  const sentence = useRef(null);
+  useEffect(() => {
+    const measure = () => { const node = sentence.current; if (node && !open) setClipped(node.scrollHeight > node.clientHeight + 1); };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [open, axis.reason]);
+  const [name, StatusIcon] = statuses[axis.status];
+  return <li data-level={axis.status} data-open={open || undefined}>
+    <StatusIcon className="size-4 merge-check-icon" aria-hidden="true" />
+    <h4><button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>{label}</button></h4>
+    <span className="merge-badge" data-level={axis.status}>{name}</span>
+    {axis.reason && <p ref={sentence}>{inlineCode(axis.reason)}</p>}
+    {(clipped || open) && <button type="button" className="merge-more" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Show less" : "Show more"}</button>}
+  </li>;
+}
+
+// findingsLine says how many findings a review lists, and how it sums them up.
+export function findingsLine(review) {
+  const lines = review.split("\n");
+  const at = lines.findIndex(line => /finding/i.test(line) && /:(\*\*)?\s*$/.test(line));
+  let count = 0;
+  let indent = null;
+  for (const line of at < 0 ? [] : lines.slice(at + 1)) {
+    const item = /^(\s*)(?:[-*]|\d+[.)])\s/.exec(line);
+    if (item) {
+      indent ??= item[1].length;
+      if (item[1].length === indent) count += 1;
+      else if (item[1].length < indent) break;
+    } else if (line.trim() && !/^\s/.test(line)) break;
+  }
+  const summed = /\*\*Summary:?\*\*:?\s*(.+)/.exec(review)?.[1] ?? lines.find(line => line.trim()) ?? "";
+  return { count, first: summed.replace(/[*`]/g, "").replace(/^\s*-\s*/, "").trim() };
+}
 
 // MergePanel is where a job's pull request is decided: a card with the overall
 // result, the review's open problems and the Merge button, above the five
 // checks of Merge Confidence. `earlier` is an earlier attempt's assessment that
 // still applies, `expected` says an assessment should be here, and `ci` is a line for
 // the pull request's checks at the top of the card.
-export function MergePanel({ confidence, earlier, expected, fromText, reading, mergeState = "", ci, children }) {
+export function MergePanel({ confidence, earlier, expected, fromText, reading, review, mergeState = "", ci, children }) {
+  const [findings, setFindings] = useState(false);
   const current = readableConfidence(confidence) ? confidence : null;
   const carried = !confidence && readableConfidence(earlier) ? earlier : null;
   const unreadable = !current && !carried && !!(confidence || earlier);
@@ -68,8 +109,8 @@ export function MergePanel({ confidence, earlier, expected, fromText, reading, m
   const checks = current || fromText;
   const percent = current ? current.confidence_pct : fromText?.percent;
   const band = current ? current.band : fromText?.band;
-  const summary = fromText
-    ? `${percent == null ? "" : `${percent}% · `}${fromText.hold ? "Held for human review" : "Not held for human review"}, says the pull request.`
+  const assessed = fromText
+    ? `${percent == null ? "" : `${percent}% · `}${fromText.hold ? "Held for human review" : "Not held for human review"}`
     : reading ? "Reading Merge Confidence from the pull request."
     : current
     ? `${current.confidence_pct}% · ${current.hold ? `Held for human review: ${holdReason(current)}` : "Not held for human review"}.`
@@ -78,41 +119,39 @@ export function MergePanel({ confidence, earlier, expected, fromText, reading, m
       : unreadable ? "Merge Confidence could not be read. This change has not been assessed."
         : expected ? "Merge Confidence is missing. This change has not been assessed." : "";
   const [tone, word, Icon] = status(mergeState, checks?.hold || carried?.hold || unreadable, checks || carried);
+  // Machinist can hold a change that its assessment or the text calls clear.
+  const heldHere = !!checks && !checks.hold && mergeState.startsWith("held: ");
+  const summary = heldHere ? `${percent == null ? "" : `${percent}% · `}Held for human review` : assessed;
   const attention = checks ? axes.filter(([key]) => checks.axes[key].status !== "ok").length : 0;
+  // The line beside the icon already says whether it is held.
+  const said = !!checks && (word === "Held" || word === "Not held");
+  const line = review ? findingsLine(review) : null;
   return <section className="merge-panel" data-tone={tone} data-band={band || undefined} aria-labelledby="job-merge-panel">
     <div className="merge-card">
-      <h2 id="job-merge-panel" className="merge-panel-status"><Icon className="size-4" aria-hidden="true" />{word}<span className="sr-only">: merge status</span></h2>
+      <h2 id="job-merge-panel" className="merge-panel-status"><Icon className="size-4" aria-hidden="true" /><span className={said ? "sr-only" : undefined}>{word}</span><span className="sr-only">: merge status</span></h2>
       {ci}
       {summary && <div className="merge-card-head">
         <p className="merge-confidence-overall">{summary}</p>
         {band && <span className="merge-badge" data-level={band === "high" ? "ok" : band === "medium" ? "caution" : "critical"}>{bands[band]} confidence</span>}
+        {checks && <>
+          <span className="merge-squares" aria-hidden="true">{axes.map(([key]) => <span key={key} data-level={checks.axes[key].status} />)}</span>
+          <span className="sr-only">{attention === 0 ? "All checks passed" : attention === 1 ? "1 check needs review" : `${attention} checks need review`}</span>
+        </>}
       </div>}
-      {fromText && <p className="merge-source">From the pull request text{fromText.at && <>, last changed <time dateTime={fromText.at}>{new Date(fromText.at).toLocaleString()}</time></>}. Machinist has not checked it.</p>}
       {children}
+      {fromText && <p className="merge-source">From the pull request text{fromText.at && <>, last changed <time dateTime={fromText.at}>{new Date(fromText.at).toLocaleString()}</time></>}. Machinist has not checked it.{heldHere && " The text itself says it is not held."}</p>}
     </div>
-    {checks && <details className="merge-confidence" open>
-      <summary>
-        <span className="merge-confidence-title">
-          <h3>Merge confidence</h3>
-          <span>{attention === 0 ? "All checks passed" : attention === 1 ? "1 check needs review" : `${attention} checks need review`}</span>
-        </span>
-        <span className="merge-squares" aria-hidden="true">{axes.map(([key]) => <span key={key} data-level={checks.axes[key].status} />)}</span>
-        <ChevronRight className="size-4 merge-chevron" aria-hidden="true" />
-      </summary>
-      <ul role="list">{axes.map(([key, label]) => {
-        const axis = checks.axes[key];
-        const [name, StatusIcon] = statuses[axis.status];
-        return <li key={key} data-level={axis.status}>
-          <StatusIcon className="size-4 merge-check-icon" aria-hidden="true" />
-          <h4>{label}</h4>
-          <span className="merge-badge" data-level={axis.status}>{name}</span>
-          {axis.reason && <p>{inlineCode(axis.reason)}</p>}
-        </li>;
-      })}</ul>
-    </details>}
-    {fromText?.review && <details className="merge-findings" open={fromText.review.length <= longFindings}>
-      <summary>Review findings</summary>
-      <MarkdownText text={fromText.review} />
-    </details>}
+    {(checks || line) && <div className="merge-confidence">
+      <ul role="list" aria-label="Merge confidence">
+        {checks && axes.toSorted(([a], [b]) => urgency[checks.axes[a].status] - urgency[checks.axes[b].status])
+          .map(([key, label]) => <Check key={key} label={label} axis={checks.axes[key]} />)}
+        {line && <li className="merge-findings">
+          <h4><button type="button" aria-expanded={findings} onClick={() => setFindings(!findings)}>Review findings{line.count > 0 && ` (${line.count})`}</button></h4>
+          <ChevronRight className="size-4 merge-chevron" aria-hidden="true" />
+          <p>{line.first}</p>
+        </li>}
+      </ul>
+      {line && <div className="merge-findings-body" hidden={!findings}><MarkdownText text={review} /></div>}
+    </div>}
   </section>;
 }

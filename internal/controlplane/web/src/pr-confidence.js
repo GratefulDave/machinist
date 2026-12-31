@@ -6,7 +6,7 @@ import { api } from "./api.js";
 const rows = { "blast radius": "blast_radius", performance: "performance", security: "security", "drift from spec": "drift", "drift from specification": "drift", reversibility: "reversibility" };
 
 // reviewText is what the text says under Review, a heading or a bold label.
-function reviewText(body) {
+export function reviewText(body) {
   const lines = body.split(/\r?\n/);
   const at = lines.findIndex(line => /^(#{1,4}\s+Review|\*\*Review:?\*\*:?)\s*$/i.test(line));
   if (at < 0) return "";
