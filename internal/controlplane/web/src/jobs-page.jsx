@@ -410,6 +410,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
             hasMore: typeof data.has_more === "boolean" ? data.has_more : offset + list.length < total,
             doneTotal: typeof data.done_total === "number" ? data.done_total : null,
             counts: data.counts || null,
+            running: Array.isArray(data.running) ? data.running : [],
             sources: Array.isArray(data.sources) ? data.sources : null,
             repos: Array.isArray(data.repos) ? data.repos : null,
           };
@@ -436,7 +437,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
   }, [controlled, queryKey, view, source, repos, quick, page, pageSize]);
 
   const progress = runningJobs(runners);
-  const running = new Set(progress.keys());
+  let running = new Set(progress.keys());
 
   function choose(next) {
     setView(next);
@@ -506,6 +507,8 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
     hasAnyJobs = all.length > 0;
   } else {
     const activeList = activeFetched.tickets;
+    // The server's runs say what runs; a runner may not be listed yet.
+    running = new Set([...running, ...(activeFetched.running || [])]);
     counts = activeFetched.counts || quickCounts(activeList, source, running);
     sources = activeFetched.sources || sourcesOf(activeList);
     knownRepos = latestRepos ?? (activeFetched.repos ? normalizeRepos(activeFetched.repos) : reposOf(activeList));

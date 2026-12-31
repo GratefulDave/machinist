@@ -880,14 +880,14 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
   // The card stands in for any copy of its table in what the agents wrote.
   const shown = readableConfidence(confidence) ? withoutConfidenceReport : text => text;
   const resultText = shown(result);
-  const mergeAction = <MergeAction ticket={ticket} canRun={canRun} holdShown={(!unassessed && !!assessment?.hold) || (!!fromText && !!ticket.merge_state?.includes(`${fromText.percent}%`)) || !!fromText?.hold} unassessed={unassessed} fromText={!!fromText} reviewHref={pr} onDone={onChange} onSignedOut={onSignedOut} />;
+  const mergeAction = <MergeAction headed ticket={ticket} canRun={canRun} holdShown={(!unassessed && !!assessment?.hold) || (!!fromText && !!ticket.merge_state?.includes(`${fromText.percent}%`)) || !!fromText?.hold} unassessed={unassessed} fromText={!!fromText} reviewHref={pr} onDone={onChange} onSignedOut={onSignedOut} />;
   // A job that asks its owner has one block: the question, the assessment and
   // the buttons. A gate asks in its own block, so the panel only says why the
   // pull request is held.
   const gated = asksOwner(ticket) && ticket.state === "waiting";
   const asks = asksOwner(ticket) && !gated;
   const decision = asks && <Decision key={ticket.id} ticket={ticket} text={text ?? null} canRun={canRun} unassessed={unassessed} fromText={!!fromText} reviewHref={pr} onDone={onChange} onSignedOut={onSignedOut} />;
-  const panel = !(gated && !confidence && !earlier && !expected) && <MergePanel decision={decision || undefined} confidence={confidence} earlier={earlier} expected={expected} fromText={fromText} reading={expected && text === null} review={review} mergeState={ticket.merge_state} ci={!asks && ticket.ci && ticket.pr_state === "open" ? <CILine ticket={ticket} list /> : null}>{asks ? null
+  const panel = !(gated && !confidence && !earlier && !expected) && <MergePanel decision={decision || undefined} waits={asksOwner(ticket)} confidence={confidence} earlier={earlier} expected={expected} fromText={fromText} reading={expected && text === null} review={review} mergeState={ticket.merge_state} ci={!asks && ticket.ci && ticket.pr_state === "open" ? <CILine ticket={ticket} list /> : null}>{asks ? null
     : gated ? holdSentences(ticket.merge_state).map(line => <p key={line} className="merge-note">{line}</p>)
     : mergeAction}</MergePanel>;
   return <div className="page job-page">

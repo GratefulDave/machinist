@@ -94,6 +94,14 @@ export function findingsLine(review) {
   return { count, first: summed.replace(/[*`]/g, "").replace(/^\s*-\s*/, "").trim() };
 }
 
+const verdicts = { accepted: "Approved", approve: "Approved", approved: "Approved", revision_needed: "Changes requested", request_changes: "Changes requested", changes_requested: "Changes requested", human_decision_needed: "Needs your decision" };
+
+// plainVerdicts says a review's "Verdict: code_word" line in words.
+export const plainVerdicts = review => review.replace(/(\*\*)?verdict:?(\*\*)?:?[ \t]*`?\b([a-z]+(?:[_-][a-z]+)*)\b`?(?=[ \t]*(?:[.;,(]|$))/gim, (_, a, b, code) => {
+  const word = code.toLowerCase().replace(/-/g, "_");
+  return verdicts[word] || word.replace(/_/g, " ").replace(/^./, first => first.toUpperCase());
+});
+
 // MergePanel is where a job's pull request is decided: a card with the overall
 // result, the review's open problems and the Merge button, above the five
 // checks of Merge Confidence. `earlier` is an earlier attempt's assessment that
@@ -101,7 +109,7 @@ export function findingsLine(review) {
 // the pull request's checks at the top of the card.
 // `decision`, when the job asks its owner, leads the panel and stands in for its
 // status heading and buttons.
-export function MergePanel({ confidence, earlier, expected, fromText, reading, review, mergeState = "", ci, decision, children }) {
+export function MergePanel({ confidence, earlier, expected, fromText, reading, review, mergeState = "", ci, decision, waits, children }) {
   const [findings, setFindings] = useState(false);
   const current = readableConfidence(confidence) ? confidence : null;
   const carried = !confidence && readableConfidence(earlier) ? earlier : null;
@@ -127,21 +135,24 @@ export function MergePanel({ confidence, earlier, expected, fromText, reading, r
   const attention = checks ? axes.filter(([key]) => checks.axes[key].status !== "ok").length : 0;
   // The line beside the icon already says whether it is held.
   const said = !!checks && (word === "Held" || word === "Not held");
-  const line = review ? findingsLine(review) : null;
+  // Beside a job that waits for its owner, "not held" would contradict it.
+  const scored = waits && (!!checks || percent != null);
+  const shownReview = plainVerdicts(review || "");
+  const line = shownReview ? findingsLine(shownReview) : null;
   return <section className="merge-panel" data-tone={tone} data-band={band || undefined} aria-labelledby={decision ? "decision-title" : "job-merge-panel"} data-decision={decision ? "" : undefined}>
     <div className="merge-card">
       {decision || <h2 id="job-merge-panel" className="merge-panel-status"><Icon className="size-4" aria-hidden="true" /><span className={said ? "sr-only" : undefined}>{word}</span><span className="sr-only">: merge status</span></h2>}
       {ci}
       {summary && <div className="merge-card-head">
-        <p className="merge-confidence-overall">{summary}</p>
+        <p className="merge-confidence-overall">{scored ? `Merge Confidence${percent == null ? "" : ` ${percent}%`}` : summary}</p>
         {band && <span className="merge-badge" data-level={band === "high" ? "ok" : band === "medium" ? "caution" : "critical"}>{bands[band]} confidence</span>}
-        {checks && <>
+        {checks && !waits && <>
           <span className="merge-squares" aria-hidden="true">{axes.map(([key]) => <span key={key} data-level={checks.axes[key].status} />)}</span>
           <span className="sr-only">{attention === 0 ? "All checks passed" : attention === 1 ? "1 check needs review" : `${attention} checks need review`}</span>
         </>}
       </div>}
       {children}
-      {fromText && <p className="merge-source">From the pull request text{fromText.at && <>, last changed <time dateTime={fromText.at}>{new Date(fromText.at).toLocaleString()}</time></>}. Machinist has not checked it.{heldHere && " The text itself says it is not held."}</p>}
+      {fromText && <p className="merge-source">From the pull request text{fromText.at && <>, last changed <time dateTime={fromText.at}>{new Date(fromText.at).toLocaleString()}</time></>}. Machinist has not checked it.{heldHere && !waits && " The text itself says it is not held."}</p>}
     </div>
     {(checks || line) && <div className="merge-confidence">
       <ul role="list" aria-label="Merge confidence">
@@ -153,7 +164,7 @@ export function MergePanel({ confidence, earlier, expected, fromText, reading, r
           <p>{line.first}</p>
         </li>}
       </ul>
-      {line && <div className="merge-findings-body" hidden={!findings}><MarkdownText text={review} /></div>}
+      {line && <div className="merge-findings-body" hidden={!findings}><MarkdownText text={shownReview} /></div>}
     </div>}
   </section>;
 }

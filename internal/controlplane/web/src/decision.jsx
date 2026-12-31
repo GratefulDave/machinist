@@ -95,7 +95,7 @@ export function Decision({ ticket, text, canRun, unassessed, fromText, reviewHre
     {canRun && <div className="decision-actions">
       {open && <SendBack {...reply} asked={asked} />}
       <div className="decision-merge">
-        <MergeAction bare into={branch} ticket={ticket} canRun={canRun} unassessed={unassessed} fromText={fromText} reviewHref={reviewHref} onDone={onDone} onSignedOut={onSignedOut} />
+        <MergeAction bare quiet={!!open} into={branch} ticket={ticket} canRun={canRun} unassessed={unassessed} fromText={fromText} reviewHref={reviewHref} onDone={onDone} onSignedOut={onSignedOut} />
         {ticket.can_merge && <p className="decision-effect">{open ? "Merging now leaves the question open. " : ""}{reply.labelled ? "Approving removes the hold label. " : ""}Merges pull request #{ticket.pr_number} into {branch} once its checks pass.</p>}
       </div>
       {!open && ticket.pr_number > 0 && <SendBack {...reply} />}

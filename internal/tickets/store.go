@@ -1426,6 +1426,9 @@ type TicketPage struct {
 	DoneLimit *int         `json:"done_limit,omitempty"`
 	Counts    TicketCounts `json:"counts"`
 	Sources   []string     `json:"sources"`
+	// Running names the jobs with a running run, so the board files them as the
+	// Running count does.
+	Running []string `json:"running"`
 	// Repos lists every repo that has jobs, ignoring the repo filter so a
 	// picker can offer repos that are not currently selected.
 	Repos []string `json:"repos"`
@@ -1516,6 +1519,23 @@ func scanTickets(rows *sql.Rows) ([]Ticket, error) {
 		found = append(found, ticket)
 	}
 	return found, rows.Err()
+}
+
+func runningTicketIDs(ctx context.Context, q querier) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT ticket_id FROM runs WHERE status='running'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func ticketSummary(ctx context.Context, q querier, repos []string, source string) (TicketCounts, []string, []string, error) {
@@ -1652,6 +1672,10 @@ func (s *Store) ListTicketsPage(ctx context.Context, filter TicketFilter) (Ticke
 		if err != nil {
 			return err
 		}
+		running, err := runningTicketIDs(ctx, tx)
+		if err != nil {
+			return err
+		}
 		page = TicketPage{
 			Tickets: found,
 			Total:   total,
@@ -1659,6 +1683,7 @@ func (s *Store) ListTicketsPage(ctx context.Context, filter TicketFilter) (Ticke
 			Offset:  offset,
 			HasMore: offset+len(found) < total,
 			Counts:  counts,
+			Running:   running,
 			Sources: sources,
 			Repos:   repos,
 		}
@@ -1714,6 +1739,10 @@ func (s *Store) ListBoardTickets(ctx context.Context, filter TicketFilter, doneL
 		if err != nil {
 			return err
 		}
+		running, err := runningTicketIDs(ctx, tx)
+		if err != nil {
+			return err
+		}
 
 		combined := make([]Ticket, 0, len(active)+len(done))
 		combined = append(combined, active...)
@@ -1727,6 +1756,7 @@ func (s *Store) ListBoardTickets(ctx context.Context, filter TicketFilter, doneL
 			DoneTotal: &doneTotal,
 			DoneLimit: &doneLimit,
 			Counts:    counts,
+			Running:   running,
 			Sources:   sources,
 			Repos:     repos,
 		}

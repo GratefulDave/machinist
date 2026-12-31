@@ -46,7 +46,7 @@ function mergeNote({ can_merge: canMerge, merge_state: state, approved_by: appro
 // says whether the pull request can merge and why not.
 // `unassessed` says Merge Confidence should be here and is not, and
 // `reviewHref` is the pull request to read first.
-export function MergeAction({ ticket, canRun, holdShown, unassessed, fromText, reviewHref, compact, bare, into, onDone, onSignedOut }) {
+export function MergeAction({ ticket, canRun, holdShown, unassessed, fromText, reviewHref, compact, bare, into, quiet, headed, onDone, onSignedOut }) {
   const [sent, setSent] = useState(null);
   const [confirming, setConfirming] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -76,7 +76,7 @@ export function MergeAction({ ticket, canRun, holdShown, unassessed, fromText, r
     <a href={reviewHref} target="_blank" rel="noopener noreferrer">Review PR #{ticket.pr_number}<ArrowUpRight className="size-3.5" aria-hidden="true" /></a>
   </Button>;
   if (!state) return review ? <div className="merge-action"><div className="merge-buttons">{review}</div></div> : null;
-  const look = unassessed ? { variant: "outline", className: "merge-unassessed" } : { variant: reviewFirst && review ? "outline" : "default" };
+  const look = unassessed ? { variant: "outline", className: "merge-unassessed" } : { variant: quiet || (reviewFirst && review) ? "outline" : "default" };
   const Mark = unassessed ? TriangleAlert : GitMerge;
   const { problems, held } = state.startsWith("held: ") ? holdText(state, holdShown) : { problems: "", held: "" };
   const note = mergeNote(job, held);
@@ -114,7 +114,8 @@ export function MergeAction({ ticket, canRun, holdShown, unassessed, fromText, r
   }
 
   return <div className="merge-action">
-    {!bare && note && <span className="merge-note" role="status">{note}</span>}
+    {/* The job page's panel is headed "Merged" already. */}
+    {!bare && note && !(headed && note === "Merged") && <span className="merge-note" role="status">{note}</span>}
     {!bare && problems && (compact
       // One line on a card; the job page has the whole text.
       ? <a className="merge-problems-line" href={jobHref(ticket.id)} title={problems}>The review found open problems: {problems}</a>
