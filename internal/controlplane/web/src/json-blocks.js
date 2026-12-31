@@ -51,7 +51,16 @@ export function splitJSON(text) {
     if (fence) continue;
     const start = match.index + match[2].length;
     const end = closing(text, start, budget);
-    if (end < 0) continue;
+    if (end < 0) {
+      // JSON that was cut off keeps its lines, up to the next action.
+      if (!/^[[{][ \t]*(?:["{[]|\r?\n)/.test(text.slice(start, start + 40))) continue;
+      const action = text.indexOf("\n▸ ", start);
+      const stop = action < 0 ? text.length : action;
+      blocks.push({ text: text.slice(written, match.index) }, { plain: text.slice(match.index, stop) });
+      written = stop;
+      lines.lastIndex = stop;
+      continue;
+    }
     const rest = text.indexOf("\n", end + 1);
     if (text.slice(end + 1, rest < 0 ? text.length : rest).trim()) continue;
     const value = parseJSON(text.slice(start, end + 1));
@@ -61,7 +70,7 @@ export function splitJSON(text) {
     lines.lastIndex = written;
   }
   blocks.push({ text: text.slice(written) });
-  return blocks.filter(block => block.json !== undefined || block.text.trim());
+  return blocks.filter(block => block.text === undefined || block.text.trim());
 }
 
 // sentences splits one long paragraph, keeping inline code whole.

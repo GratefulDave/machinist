@@ -28,6 +28,7 @@ export function Blocks({ text, className }) {
   const blocks = useMemo(() => splitJSON(text), [text]);
   return blocks.map((block, index) => block.json !== undefined
     ? <JsonTree key={index} value={block.json} />
+    : block.plain !== undefined ? <pre key={index} className="run-plain">{block.plain}</pre>
     : <MarkdownText key={index} text={block.text} className={className} />);
 }
 
@@ -54,7 +55,7 @@ export function Result({ text }) {
 export function LogText({ text, agent }) {
   const markdown = agent || text.startsWith(actionPrefix) || text.includes(`\n${actionPrefix}`);
   const blocks = useMemo(() => splitJSON(text).flatMap(block => {
-    if (block.json !== undefined) return [block];
+    if (block.text === undefined) return [block];
     if (!markdown) return [{ plain: block.text.replace(/^\n+|\n+$/g, "") }];
     // Action lines are their own rows; the message between them is one block.
     return block.text.split(/^(▸ .*)$/m).filter(part => part.trim())
