@@ -160,14 +160,13 @@ function StepExecutionDetails({ step, pipeline = false }) {
   const shell = step.shell || (recorded && (step.kind === "step" || step.kind === "script"));
   // A running step that should have an agent may not have named it yet.
   const starting = step.state === "running" && step.plannedAgents > 0;
-  const executor = hasAgents
-    ? recorded ? "Recorded · model" : "Planned · requested model"
+  const executor = hasAgents ? ""
     : step.kind === "gate" ? "Approval gate"
     : step.kind === "trigger" ? "Trigger"
     : shell && !starting ? "Script"
     : "";
   return <span className={pipeline ? "step-executor pipeline-executor" : "step-executor"}>
-    {executor && <span className="step-executor-label" title={hasAgents ? (recorded ? "What ran in this step. Hover an agent to see where its model came from." : "Planned harness and requested model; execution not yet recorded.") : undefined}>{executor}</span>}
+    {executor && <span className="step-executor-label">{executor}</span>}
     {hasAgents && <AgentBadges agents={step.agents} step={step.name} showHarness />}
     {step.executionRecorded && step.runner && <span className="step-executor-runner">Runner: {step.runner}</span>}
   </span>;
