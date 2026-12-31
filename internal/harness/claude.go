@@ -29,7 +29,12 @@ func (Claude) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (
 
 // claudeEvents are the event types Claude Code's stream-json writes. A JSON
 // line of any other type is not Claude Code's, so it passes through.
-var claudeEvents = map[string]bool{"system": true, "assistant": true, "user": true, "result": true, "rate_limit_event": true}
+var claudeEvents = map[string]bool{
+	"system": true, "assistant": true, "user": true, "result": true, "rate_limit_event": true,
+	"tool_progress": true, "tool_use_summary": true, "auth_status": true, "stream_event": true,
+	"prompt_suggestion": true, "conversation_reset": true, "keep_alive": true,
+	"control_request": true, "control_response": true, "control_cancel_request": true,
+}
 
 type event struct {
 	Type    string `json:"type"`
@@ -54,6 +59,10 @@ type event struct {
 		Type        string  `json:"rateLimitType"`
 		Utilization float64 `json:"utilization"`
 	} `json:"rate_limit_info"`
+	ToolUseID   string  `json:"tool_use_id"`
+	ToolName    string  `json:"tool_name"`
+	Elapsed     float64 `json:"elapsed_time_seconds"`
+	Description string  `json:"description"`
 }
 
 type block struct {
@@ -69,6 +78,8 @@ type block struct {
 // lines. cwd shortens file paths in actions.
 func Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usage, error) {
 	var usage *Usage
+	// next is the minute at which each subagent is next reported.
+	next := map[string]int{}
 	err := eachLine(r, w, cwd, func(line string) ([]string, bool) {
 		var parsed event
 		if json.Unmarshal([]byte(line), &parsed) != nil || !claudeEvents[parsed.Type] {
@@ -85,6 +96,9 @@ func Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usage, e
 			} else {
 				usage.CostUnknown = usage.Tokens > 0
 			}
+		}
+		if parsed.Type == "tool_progress" {
+			return subagentProgress(parsed, next), true
 		}
 		return describe(parsed, cwd), true
 	})
@@ -131,6 +145,37 @@ func describe(e event, cwd string) []string {
 		return []string{summary}
 	}
 	return nil
+}
+
+// subagentProgress says a subagent is still working after 5, 15 and 30
+// minutes, then every 30. Claude Code's heartbeats come every 30 seconds.
+func subagentProgress(e event, next map[string]int) []string {
+	if e.ToolName != "Agent" && e.ToolName != "Task" {
+		return nil
+	}
+	due := func(minutes int) int {
+		switch {
+		case minutes < 5:
+			return 5
+		case minutes < 15:
+			return 15
+		}
+		return (minutes/30 + 1) * 30
+	}
+	minutes := int(e.Elapsed) / 60
+	at, seen := next[e.ToolUseID]
+	if !seen {
+		at = 5
+	}
+	if minutes < at {
+		return nil
+	}
+	next[e.ToolUseID] = due(minutes)
+	work := firstLine(e.Description, 120)
+	if work == "" {
+		work = "no description"
+	}
+	return []string{fmt.Sprintf("Subagent still working: %s (%d min)", work, minutes)}
 }
 
 // rateLimit says when Claude Code is near or over its rate limit. Within the

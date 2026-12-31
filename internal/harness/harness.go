@@ -196,6 +196,28 @@ func isLinkBoundary(b byte) bool {
 // The runner reads it after the step and adds it to the step's result.
 const UsageFile = "usage.json"
 
+// ActivityFile is touched in the control directory while an agent writes
+// output, so a step that prints nothing for a while is not taken to be stuck.
+const ActivityFile = "activity"
+
+// activity touches a file, at most once a second, when its reader yields data.
+type activity struct {
+	io.Reader
+	path string
+	last time.Time
+}
+
+func (a *activity) Read(p []byte) (int, error) {
+	n, err := a.Reader.Read(p)
+	if n > 0 && time.Since(a.last) >= time.Second {
+		a.last = time.Now()
+		if os.Chtimes(a.path, a.last, a.last) != nil {
+			_ = os.WriteFile(a.path, nil, 0o600)
+		}
+	}
+	return n, err
+}
+
 // addUsage adds usage to what earlier agents in the same step left at path,
 // so a step that runs two agents reports both.
 func addUsage(path string, usage Usage) {
@@ -277,7 +299,11 @@ func Run(ctx context.Context, format Formatter, command []string, stdin io.Reade
 		return 127, err
 	}
 	cwd, _ := os.Getwd()
-	usage, formatErr := format(output, stdout, cwd, func(model, source string) {
+	var events io.Reader = output
+	if usagePath != "" {
+		events = &activity{Reader: output, path: filepath.Join(filepath.Dir(usagePath), ActivityFile)}
+	}
+	usage, formatErr := format(events, stdout, cwd, func(model, source string) {
 		if usagePath != "" {
 			recordModel(usagePath, model, source)
 		}

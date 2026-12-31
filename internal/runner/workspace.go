@@ -666,7 +666,7 @@ func runStep(ctx context.Context, request RunRequest, step Step, workspace Works
 		Environment:   stepOverrideEnvironment(workspace.Environment, step),
 		Prompt:        request.Prompt,
 		RunID:         request.RunID,
-		Command:       Command{Name: step.Name, Args: []string{"sh", "-e", "-c", step.Run}, Timeout: timeout, IdleTimeout: idle},
+		Command:       Command{Name: step.Name, Args: []string{"sh", "-e", "-c", step.Run}, Timeout: timeout, IdleTimeout: idle, ActivityFile: filepath.Join(workspace.Control, harness.ActivityFile)},
 		Directory:     workspace.Directory,
 		DataDirectory: dataDirectory,
 		Stdout:        io.Discard,

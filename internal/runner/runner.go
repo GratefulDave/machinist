@@ -45,6 +45,9 @@ type Command struct {
 	// IdleTimeout stops the process once it has printed nothing for this
 	// long. Zero means no idle limit.
 	IdleTimeout time.Duration
+	// ActivityFile, when set, is a file whose modification also counts as
+	// output for IdleTimeout, for a step that works without printing.
+	ActivityFile string
 }
 
 type Options struct {
@@ -233,7 +236,7 @@ func Execute(ctx context.Context, options Options) (result Result, returnErr err
 
 	closeInput := func() { _ = stdinWriter.Close() }
 	closeStreams := func() { closeFiles(stdoutReader, stderrReader) }
-	state, exitCode, outcome := supervise(ctx, command.Process, processOwner, options.Command.Timeout, options.Command.IdleTimeout, &lastOutput, processResult, inputResult, streamErrors, streamsDone, closeInput, closeStreams, options.Stdout, options.Stderr)
+	state, exitCode, outcome := supervise(ctx, command.Process, processOwner, options.Command.Timeout, options.Command.IdleTimeout, options.Command.ActivityFile, &lastOutput, processResult, inputResult, streamErrors, streamsDone, closeInput, closeStreams, options.Stdout, options.Stderr)
 	var cleanupFailure *processCleanupError
 	result.CleanupUnconfirmed = errors.As(outcome, &cleanupFailure)
 	result.ProcessStopped = !result.CleanupUnconfirmed
@@ -249,7 +252,7 @@ func Execute(ctx context.Context, options Options) (result Result, returnErr err
 	return result, nil
 }
 
-func supervise(ctx context.Context, process *os.Process, processOwner string, timeout, idleTimeout time.Duration, lastOutput *atomic.Int64, processResult <-chan processWait, inputResult <-chan error, streamErrors <-chan error, streamsDone <-chan struct{}, closeInput, closeStreams func(), outputWriters ...io.Writer) (State, int, error) {
+func supervise(ctx context.Context, process *os.Process, processOwner string, timeout, idleTimeout time.Duration, activityFile string, lastOutput *atomic.Int64, processResult <-chan processWait, inputResult <-chan error, streamErrors <-chan error, streamsDone <-chan struct{}, closeInput, closeStreams func(), outputWriters ...io.Writer) (State, int, error) {
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	timeoutAt := time.Now().Add(timeout)
@@ -354,6 +357,9 @@ func supervise(ctx context.Context, process *os.Process, processOwner string, ti
 			return StateTimedOut, 124, fmt.Errorf("command exceeded timeout %s", timeout)
 		case now := <-idle:
 			if now.Sub(time.Unix(0, lastOutput.Load())) < idleTimeout {
+				continue
+			}
+			if info, err := os.Lstat(activityFile); err == nil && now.Sub(info.ModTime()) < idleTimeout {
 				continue
 			}
 			waited := stop()

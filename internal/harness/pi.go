@@ -51,7 +51,15 @@ type piEvent struct {
 	} `json:"message"`
 }
 
-var piEvents = map[string]bool{"agent_start": true, "agent_end": true, "turn_start": true, "turn_end": true, "message_start": true, "message_update": true, "message_end": true, "tool_execution_start": true, "tool_execution_update": true, "tool_execution_end": true}
+var piEvents = map[string]bool{"agent_start": true, "agent_end": true, "turn_start": true, "turn_end": true, "message_start": true, "message_update": true, "message_end": true, "tool_execution_start": true, "tool_execution_update": true, "tool_execution_end": true,
+	// Session bookkeeping of Pi and omp, which says nothing to a reader.
+	"session": true, "session_info_changed": true, "agent_settled": true, "agent_pause": true, "queue_update": true, "entry_appended": true,
+	"bash_execution_update": true, "thinking_level_changed": true, "model_changed": true, "goal_updated": true, "notice": true, "irc_message": true,
+	"compaction_start": true, "compaction_end": true, "auto_compaction_start": true, "auto_compaction_end": true,
+	"auto_retry_start": true, "auto_retry_end": true, "retry_fallback_applied": true, "retry_fallback_succeeded": true,
+	"summarization_retry_scheduled": true, "summarization_retry_attempt_start": true, "summarization_retry_finished": true,
+	"todo_reminder": true, "todo_updated": true, "ttsr_triggered": true, "ttsr_injection": true,
+	"extension_error": true, "extension_ui_request": true, "extension_ui_response": true}
 
 // Format copies Pi's JSON events from r to w as readable lines.
 func (Pi) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usage, error) {
