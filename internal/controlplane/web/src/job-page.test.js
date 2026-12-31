@@ -1482,6 +1482,14 @@ test("a running step shows the agents the runner named, with their command and m
   const [node] = pipeline([{ name: "review", agents: [{ name: "planned", harness: "pi" }] }], running, "running");
   assert.equal(node.agentSource, "recorded");
   assert.deepEqual(node.agents, [agent]);
+  const second = { name: "revise", harness: "claude" };
+  const [grown] = steps([
+    { type: "step.started", message: "name=review" },
+    { type: "step.agents", message: JSON.stringify([agent]) },
+    { type: "step.agents", message: JSON.stringify([{ ...second, index: 1 }]) },
+    { type: "step.agents", message: JSON.stringify([{ ...second, model: "opus", index: 1 }]) },
+  ], [], "running");
+  assert.deepEqual(grown.agents, [agent, { ...second, model: "opus" }]);
   assert.equal(runsOn(agent), "omp-astra.sh");
   assert.match(agentTitle(agent), /Model reported by omp-astra\.sh/);
   assert.match(agentTitle({ ...agent, model_source: "settings" }), /settings file, not reported/);

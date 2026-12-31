@@ -29,7 +29,12 @@ export function steps(events = [], stages = [], runStatus = "") {
     }
     // The runner names the agents of the step that is running.
     if (current && event.type === "step.agents") {
-      try { current.agents = JSON.parse(event.message); } catch { /* The planned agents still show. */ }
+      // Each event carries the agents that are new or changed, at their index.
+      try {
+        const agents = [...(current.agents || [])];
+        JSON.parse(event.message).forEach(({ index, ...agent }, position) => { agents[index ?? position] = agent; });
+        current.agents = agents;
+      } catch { /* The planned agents still show. */ }
       continue;
     }
     if (!current || event.type !== "process.output" || event.encoding !== "base64") continue;

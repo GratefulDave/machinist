@@ -57,10 +57,10 @@ func TestToolActionsNameTheToolAndWhatItDoes(t *testing.T) {
 	}
 	for input, want := range map[string]string{
 		`{"description":"Count failures","code":"print(1)"}`: ActionPrefix + "Use ctx_execute: Count failures\n",
-		`{"code":"print(1)\nprint(2)"}`:                      ActionPrefix + "Use ctx_execute: print(1)\n",
-		`{"command":"ls -la"}`:                               ActionPrefix + "Use ctx_execute: ls -la\n",
+		`{"code":"print(1)\nprint(2)"}`:                      ActionPrefix + "Use ctx_execute\n",
+		`{"command":"curl -H token:s3cret"}`:                 ActionPrefix + "Use ctx_execute\n",
 		`{}`:                                                 ActionPrefix + "Use ctx_execute\n",
-		`{"code":"` + strings.Repeat("x", 500) + `"}`:        ActionPrefix + "Use ctx_execute: " + strings.Repeat("x", 159) + "…\n",
+		`{"description":"` + strings.Repeat("x", 500) + `"}`: ActionPrefix + "Use ctx_execute: " + strings.Repeat("x", 159) + "…\n",
 	} {
 		if got := formatted(t, Format, line(input)); got != want {
 			t.Errorf("%s: got %q, want %q", input, got, want)

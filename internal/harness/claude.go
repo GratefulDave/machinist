@@ -240,19 +240,18 @@ func action(b block, cwd string) string {
 	case "TodoWrite":
 		return "Update the plan"
 	}
-	return toolUse(b.Name, text("description"), text("code"), text("command"))
+	return toolUse(b.Name, text("description"))
 }
 
-// toolUse names another tool by the last part of its name, with the first of
-// its details that is set, shortened as a command is.
-func toolUse(name string, details ...string) string {
+// toolUse names another tool by the last part of its name, with its
+// description shortened. Its code or command is never shown, since it can hold
+// secrets.
+func toolUse(name, description string) string {
 	if at := strings.LastIndex(name, "__"); at >= 0 {
 		name = name[at+2:]
 	}
-	for _, detail := range details {
-		if line := firstLine(detail, 160); line != "" {
-			return "Use " + name + ": " + line
-		}
+	if line := firstLine(description, 160); line != "" {
+		return "Use " + name + ": " + line
 	}
 	return "Use " + name
 }

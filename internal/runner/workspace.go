@@ -492,15 +492,24 @@ func watchAgents(control string, log *eventLog) func() {
 		defer wait.Done()
 		ticker := time.NewTicker(agentsPoll)
 		defer ticker.Stop()
-		var last string
+		// logged is each agent as last recorded.
+		var logged []protocol.Agent
 		for {
 			// A file caught half written does not parse; the next tick reads it.
 			var usage harness.Usage
 			body, err := readControlFile(control, harness.UsageFile)
 			if err == nil && json.Unmarshal([]byte(body), &usage) == nil && len(usage.Agents) > 0 {
-				if agents, err := json.Marshal(usage.Agents); err == nil && string(agents) != last {
-					last = string(agents)
-					_ = log.append(protocol.EventStepAgents, "", last)
+				var changed []protocol.Agent
+				for index, agent := range usage.Agents {
+					if index < len(logged) && logged[index] == agent {
+						continue
+					}
+					logged = append(logged[:min(index, len(logged))], agent)
+					agent.Index = index
+					changed = append(changed, agent)
+				}
+				if agents, err := json.Marshal(changed); err == nil && len(changed) > 0 {
+					_ = log.append(protocol.EventStepAgents, "", string(agents))
 				}
 			}
 			select {
