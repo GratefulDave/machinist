@@ -31,6 +31,9 @@ export function formatTokens(value) {
 }
 
 // formatUSD formats a dollar amount: $0.42, $12.50, $1,234.50.
+// ciAmount is a CI cost, which can be real and still round to no cents.
+export const ciAmount = usd => usd > 0 && usd < 0.005 ? "under $0.01" : formatUSD(usd);
+
 export function formatUSD(value) {
   if (!Number.isFinite(value)) return "None yet";
   if (value >= 1000) {

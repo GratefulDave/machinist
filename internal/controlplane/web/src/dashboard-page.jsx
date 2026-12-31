@@ -11,7 +11,7 @@ import { formatDuration } from "./jobs.js";
 import { jobHref } from "./routes.js";
 import {
   autoMergeRate, availableRepos, dailyTouchTrend, dashboardEmptyState, dayLabel, doneRate, formatCostPerPR, formatCount,
-  formatMedianCost, mergedTotals, formatMillis, formatPercent, formatRatio, formatSpend, formatTokens, formatUSD,
+  ciAmount, formatMedianCost, mergedTotals, formatMillis, formatPercent, formatRatio, formatSpend, formatTokens, formatUSD,
   handsFreeDetail, handsFreeMerges, jobsDetail, linePoints, mergeGateRiskParts, mergedWindow, modelLabel, monthLabel, monthSpendOf,
   niceMax, outcomes, plural, ranges, runsActiveDetail, runsOn, sortBySpend, sparkPoints, spendShare, statsPath, stepDays,
   stepSeries, tabs, touchParts,
@@ -175,7 +175,7 @@ function MergedJobs({ jobs = [], days }) {
             <td>{new Date(job.merged_at).toLocaleString()}</td>
             <td>{formatDuration(job.millis)}</td>
             <td>{job.priced ? formatSpend({ cost: job.cost, has_cost: true, estimated_cost: job.estimated_cost }) : "Price not known"}
-              {job.ci_cost > 0 && <span className="spend-parts">{job.priced && `Agents ${formatUSD(job.cost + job.estimated_cost - job.ci_cost)} · `}CI {formatUSD(job.ci_cost)}</span>}</td>
+              {job.ci_cost > 0 && <span className="spend-parts">{job.priced && `Agents ${formatUSD(job.cost + job.estimated_cost - job.ci_cost)} · `}CI {ciAmount(job.ci_cost)}</span>}</td>
           </tr>)}</tbody>
         </table></div>
     </div>
@@ -438,7 +438,7 @@ function SpendingTab({ current }) {
   const tokenOnlyPerPR = !Number.isFinite(current.cost_per_merged_pr) && !(current.estimated_cost > 0) && (current.tokens || 0) > 0 && (current.prs?.merged || 0) > 0;
   const modelsBySpend = [...(current.models || [])].sort((a, b) => totalSpend(b) - totalSpend(a) || (b.tokens || 0) - (a.tokens || 0));
   const totalModelCost = modelsBySpend.reduce((sum, row) => sum + totalSpend(row), 0);
-  const ciPart = usd => usd > 0 ? [`CI ${formatUSD(usd)}`] : [];
+  const ciPart = usd => usd > 0 ? [`CI ${ciAmount(usd)}`] : [];
   const mtdDetail = [monthLabel(mtd.month), `${formatTokens(mtd.tokens)} tokens`, ...ciPart(mtd.ci_cost)].join(" · ");
   const rangeDetail = [plural(current.runs?.total || 0, "run"), `${formatTokens(current.tokens)} tokens`, ...ciPart(current.ci_cost)].join(" · ");
   const perPRDetail = current.prs?.merged ? `${plural(current.prs.merged, "merged PR")} in last ${current.days} days` : "No merged PRs in range";
@@ -453,7 +453,7 @@ function SpendingTab({ current }) {
         detail={perPRDetail} />
       <StatTile label={`Tokens (${current.days} days)`} value={formatTokens(current.tokens)} detail={tokensDetail} />
     </div>
-    {current.ci_outside > 0 && <p className="chart-note">CI outside jobs: {formatUSD(current.ci_outside)}, not in the totals.</p>}
+    {current.ci_outside > 0 && <p className="chart-note">CI outside jobs: {ciAmount(current.ci_outside)}, not in the totals.</p>}
     <ColumnChart id="spend-chart" title="Daily spend" days={current.daily.map(day => ({ ...day, spend: totalSpend(day) }))} series={spendSeries}
       formatTick={tick => formatUSD(tick)}
       formatValue={(_, day) => formatSpend(day)}

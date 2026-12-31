@@ -12,7 +12,7 @@ import { MergePanel, readableConfidence, withoutConfidenceReport } from "./merge
 import { MarkdownText } from "./markdown.jsx";
 import { Blocks, LogText, Result, RunFrame, RunText } from "./run-text.jsx";
 import { jobHref } from "./routes.js";
-import { formatUSD } from "./dashboard.js";
+import { ciAmount, formatUSD } from "./dashboard.js";
 import { Source } from "./source-mark.jsx";
 import { executionDuration, gateDecisionNote, groupExecutions, latestAction, noStepsNote, pipeline, pollEvents, runSpend, spend, stepTime, steps, stitchExecution } from "./step-log.js";
 import { Button } from "@/components/ui/button";
@@ -920,7 +920,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       <div><dt>Pull request</dt><dd>{pr ? <PullRequest ticket={ticket} link={pr} /> : noPullRequest(state)}</dd></div>
       {totalElapsed && <div><dt>Run time</dt><dd title="Combined run time across attempts, excluding wait time">{totalElapsed}</dd></div>}
       {ticket.merged_at && <div><dt>Start to merge</dt><dd>{formatDuration(Date.parse(ticket.merged_at) - Date.parse(ticket.created_at))}</dd></div>}
-      {totalSpend && <div><dt>Spend</dt><dd>{ciCost > 0 ? <span>{totalSpend}<span className="spend-parts">{agentsKnown && `Agents ${formatUSD(agentSpend)} · `}CI {formatUSD(ciCost)}</span></span> : totalSpend}</dd></div>}
+      {totalSpend && <div><dt>Spend</dt><dd>{ciCost > 0 ? <span>{totalSpend}<span className="spend-parts">{agentsKnown && `Agents ${formatUSD(agentSpend)} · `}CI {ciAmount(ciCost)}</span></span> : totalSpend}</dd></div>}
       <div><dt>Started by</dt><dd>{ticket.created_by}</dd></div>
       <div><dt>Created</dt><dd><time dateTime={ticket.created_at}>{relativeTime(ticket.created_at)}</time></dd></div>
     </dl>
