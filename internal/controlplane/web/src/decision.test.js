@@ -70,7 +70,7 @@ test("the job page puts the decision first, and only when there is one", { timeo
   for (const item of [waiting, closed]) assert.doesNotMatch(page(item), /Your decision/);
 
   const asked = renderToStaticMarkup(React.createElement(Decision, { ticket: labelled, text: { body }, canRun: true }));
-  assert.match(asked, /<h2[^>]*>nothing records the end\. Who or what marks the end\?</);
+  assert.match(asked, /<h2[^>]*>Nothing records the end\. Who or what marks the end\?</);
   assert.match(asked, /<button type="button" aria-pressed="false"><b>a<\/b>/);
   assert.match(asked, /The hold label stays\./);
   assert.match(asked, /Your answer/);
