@@ -117,7 +117,7 @@ function JobCard({ ticket, state, showState, progress, now, canRetry = false, on
       <PRChip ticket={ticket} />
       <RiskBadge ticket={ticket} />
     </div>}
-    {ticket.pr_state !== "merged" && ticket.pr_state !== "closed" && <MergeAction ticket={ticket} canRun={canRetry} onSignedOut={onSignedOut} />}
+    {ticket.pr_state !== "merged" && ticket.pr_state !== "closed" && <MergeAction compact ticket={ticket} canRun={canRetry} onSignedOut={onSignedOut} />}
     {canRetry && state === "failed" && <div className="board-card-actions"><RetryAction ticket={ticket} /></div>}
   </li>;
 }

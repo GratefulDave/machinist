@@ -55,16 +55,46 @@ test("the Merge button says what it will do, confirms in the page and shows the 
     assert.deepEqual(buttons(), wantButtons, fields.merge_state);
     assert.equal(text(), wantText + (wantButtons[0] || ""), fields.merge_state);
   }
-  const marker = "held: the review needs a person's decision: Fine. [Held by Merge Confidence: critical risk axis detected.]";
-  const showHeld = (state, holdShown) => act(async () => root.render(React.createElement(MergeAction, { key: ++key, holdShown, canRun: true, ticket: { ...job, merge_state: state } })));
-  await showHeld(marker, true);
-  assert.equal(text(), "Approve and merge", "the headline already says this hold");
-  await showHeld(`${marker}; it has the hold label`, true);
-  assert.match(text(), /it has the hold label/);
-  await showHeld("held: it has the hold label", true);
+  // The review's summary on lexgenius-frontend #1251, as the server sends it.
+  const summary = "Server-owned checkout and the four lifecycle fixes have substantial regression coverage, but three reproduced correctness defects remain blocking. Billing (118), teams (14) and affected-caller (20) tests passed; authorization ran 572 tests with four assertion failures and one error, all reproduced on `launch/checkout`; CI-scoped Ruff, generated-client typechecking, billing OpenAPI comparison and migration checks passed, while full frontend lint did not complete.";
+  const marker = " [Held by Merge Confidence: critical risk axis detected.]";
+  const review = `held: the review needs a person's decision: ${summary}${marker}`;
+  const showHeld = (state, more = {}) => act(async () => root.render(React.createElement(MergeAction, { key: ++key, canRun: true, holdShown: true, ticket: { ...job, merge_state: state }, ...more })));
+  const block = () => document.querySelector(".merge-problems")?.textContent;
+
+  await showHeld(review);
+  assert.equal(block(), `The review found open problems:${summary}`, "the whole summary, without the marker");
+  assert.equal(document.querySelector(".merge-note"), null);
+  assert.ok(document.querySelector(".merge-problems + button"), "directly above the button");
+  calls.length = 0;
+  await click("Approve and merge");
+  assert.match(document.querySelector(".merge-confirm").textContent, /The review found open problems\. Merge anyway\?/);
+  answer = { ok: true, status: 200, json: async () => ({ ...job, merge_state: "merged", can_merge: false }) };
+  await click("Confirm: approve and merge");
+  assert.equal(JSON.parse(calls[0].body).merge_state, review, "the state is sent as the server wrote it");
+
+  await showHeld(`${review}; it has the hold label`);
+  assert.equal(document.querySelector(".merge-note").textContent, "Held: it has the hold label");
+  assert.equal(block(), `The review found open problems:${summary}`);
+
+  await showHeld(review, { compact: true });
+  const line = document.querySelector("a.merge-problems-line");
+  assert.equal(line.textContent, `The review found open problems: ${summary}`);
+  assert.equal(line.getAttribute("href"), "#/jobs/t_1", "the line opens the job, which shows it all");
+  await click("Approve and merge");
+  assert.match(text(), /The review found open problems\. Merge anyway\?/);
+
+  for (const state of ["held: Merge Confidence is 62%", `held: the review needs a person's decision: ${marker}`]) {
+    await showHeld(state);
+    assert.equal(text(), "Approve and merge", "the headline already says this hold");
+    await showHeld(state, { holdShown: false });
+    assert.match(text(), /Held: Merge Confidence found a critical risk/, "nothing else on the page says it");
+  }
+  await showHeld("held: it has the hold label");
   assert.match(text(), /Held: it has the hold label/);
-  await showHeld(marker, false);
-  assert.match(text(), /Held by Merge Confidence/, "nothing else on the page says it");
+  await click("Approve and merge");
+  assert.doesNotMatch(text(), /open problems/);
+  calls.length = 0;
 
   await show({}, false);
   assert.deepEqual(buttons(), [], "a viewer gets no button");

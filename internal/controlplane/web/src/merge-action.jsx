@@ -2,28 +2,46 @@ import React, { useEffect, useRef, useState } from "react";
 import { GitMerge, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { api, SignedOutError } from "./api.js";
+import { jobHref } from "./routes.js";
 
 const fields = job => ({ can_merge: job.can_merge, merge_state: job.merge_state, head_sha: job.head_sha, approved_by: job.approved_by });
 const capitalize = text => text.charAt(0).toUpperCase() + text.slice(1);
 
-// A hold that only the confidence step put on ends with the marker that the
-// factory's confidence script adds to the review. A further hold follows it.
-const confidenceHoldOnly = /\[Held by Merge Confidence[^\]]*\]$/;
+// The factory's confidence script ends the review's summary with this marker.
+const marker = /\s*\[Held by Merge Confidence[^\]]*\]/;
+const needsDecision = /^the review needs a person's decision(?::|$)/;
+
+// holdText reads a "held: ..." state: what the review found, and any other
+// hold. holdShown says the page already gives the confidence hold.
+function holdText(state, holdShown) {
+  let reason = state.slice("held: ".length);
+  const marked = marker.exec(reason);
+  let other = "";
+  if (marked) {
+    other = reason.slice(marked.index + marked[0].length).replace(/^; /, "");
+    reason = reason.slice(0, marked.index);
+  }
+  const review = needsDecision.test(reason);
+  const problems = review ? reason.replace(needsDecision, "").trim() : "";
+  if (!review && !/^Merge Confidence is \d+%$/.test(reason)) return { problems: "", held: state.slice("held: ".length) };
+  if (problems) return { problems, held: other };
+  if (review && !marked) return { problems: "", held: state.slice("held: ".length) };
+  return { problems: "", held: [holdShown ? "" : "Merge Confidence found a critical risk", other].filter(Boolean).join("; ") };
+}
 
 // mergeNote says where a job's pull request stands, when that needs words
-// beyond the button.
-function mergeNote({ can_merge: canMerge, merge_state: state, approved_by: approvedBy }, holdShown) {
+// beyond the button and the review's problems.
+function mergeNote({ can_merge: canMerge, merge_state: state, approved_by: approvedBy }, held) {
   if (state === "merged") return "Merged";
   const waiting = state === "waiting for CI";
-  if (holdShown && confidenceHoldOnly.test(state)) return approvedBy ? `Approved by ${approvedBy}` : "";
-  if (approvedBy) return waiting ? `Approved by ${approvedBy}, waiting for CI` : `Approved by ${approvedBy}. ${capitalize(state)}`;
-  if (state === "ready" || (waiting && canMerge)) return "";
-  return capitalize(state);
+  if (approvedBy && waiting) return `Approved by ${approvedBy}, waiting for CI`;
+  const stands = state.startsWith("held: ") ? held && `Held: ${held}` : state === "ready" || (waiting && canMerge) ? "" : capitalize(state);
+  return [approvedBy && `Approved by ${approvedBy}`, stands].filter(Boolean).join(". ");
 }
 
 // MergeAction is a job's Merge button with an in-page confirmation. The server
 // says whether the pull request can merge and why not.
-export function MergeAction({ ticket, canRun, holdShown, onDone, onSignedOut }) {
+export function MergeAction({ ticket, canRun, holdShown, compact, onDone, onSignedOut }) {
   const [sent, setSent] = useState(null);
   const [confirming, setConfirming] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -45,7 +63,8 @@ export function MergeAction({ ticket, canRun, holdShown, onDone, onSignedOut }) 
   const state = job.merge_state;
   const offered = canRun && job.can_merge && !!job.head_sha;
   const label = state.startsWith("held: ") ? "Approve and merge" : state === "waiting for CI" ? "Merge when CI passes" : "Merge";
-  const note = mergeNote(job, holdShown);
+  const { problems, held } = state.startsWith("held: ") ? holdText(state, holdShown) : { problems: "", held: "" };
+  const note = mergeNote(job, held);
 
   async function merge() {
     setBusy(true);
@@ -81,8 +100,16 @@ export function MergeAction({ ticket, canRun, holdShown, onDone, onSignedOut }) 
 
   return <div className="merge-action">
     {note && <span className="merge-note" role="status">{note}</span>}
+    {problems && (compact
+      // One line on a card; the job page has the whole text.
+      ? <a className="merge-problems-line" href={jobHref(ticket.id)} title={problems}>The review found open problems: {problems}</a>
+      : <div className="merge-problems">
+        <strong>The review found open problems:</strong>
+        <p>{problems}</p>
+      </div>)}
     {offered && !confirming && <Button ref={trigger} size="sm" onClick={() => { setError(""); setConfirming({ head_sha: job.head_sha, merge_state: job.merge_state }); }}><GitMerge className="size-3.5" aria-hidden="true" />{label}</Button>}
     {confirming && <div ref={confirmation} tabIndex={-1} className="merge-confirm" role="group" aria-label={`Merge pull request #${ticket.pr_number}?`}>
+      {problems && <p><strong>The review found open problems. Merge anyway?</strong></p>}
       <p>Merge pull request #{ticket.pr_number} <strong>{ticket.title || ticket.id}</strong> into {ticket.base_branch ? <code>{ticket.base_branch}</code> : "the default branch"}?</p>
       <Button size="sm" onClick={merge} disabled={busy} aria-busy={busy || undefined}>
         {busy && <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />}
