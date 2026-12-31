@@ -35,6 +35,8 @@ test("numbers read plainly, and missing ones say so", () => {
 test("an Oh My Pi row without a reported model is named by its profile", () => {
   assert.equal(modelLabel({ harness: "pi", model: "", command: "omp-astra.sh" }), "openai-astra");
   assert.equal(modelLabel({ harness: "pi", model: "", command: "omp-default.sh" }), "Oh My Pi");
+  assert.equal(modelLabel({ harness: "omp", model: "", command: "omp-astra.sh" }), "openai-astra");
+  assert.equal(modelLabel({ harness: "omp", model: "" }), "Oh My Pi");
   assert.equal(modelLabel({ harness: "pi", model: "" }), "model not recorded");
 });
 

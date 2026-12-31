@@ -103,15 +103,18 @@ test("pipelineInputs, initialInputValues, canStart and runRequest handle declare
 });
 
 test("harness labels show online status and model placeholders match the selected harness", () => {
-  assert.deepEqual(supportedHarnesses, ["agy", "claude", "codex", "pi"]);
+  assert.deepEqual(supportedHarnesses, ["agy", "claude", "codex", "omp", "pi"]);
   assert.equal(harnessOptionLabel("claude", new Set()), "Claude Code");
   assert.equal(harnessOptionLabel("claude", new Set(["claude"])), "Claude Code");
   assert.equal(harnessOptionLabel("codex", new Set(["claude"])), "Codex (no online runner)");
+  assert.equal(harnessOptionLabel("omp", new Set(["omp"])), "Oh My Pi");
+  assert.equal(harnessOptionLabel("omp", new Set(["claude"])), "Oh My Pi (no online runner)");
 
   assert.equal(modelPlaceholder(""), "Pipeline / harness default");
   assert.match(modelPlaceholder("claude"), /sonnet|opus/);
   assert.match(modelPlaceholder("codex"), /gpt-5-codex/);
   assert.match(modelPlaceholder("agy"), /gemini/);
+  assert.match(modelPlaceholder("omp"), /Harness default/);
   assert.match(modelPlaceholder("pi"), /Harness default/);
 
   const now = Date.parse("2026-11-29T12:00:00Z");
@@ -251,6 +254,7 @@ test("NewJobPage lets you pick an optional harness and model and clears model wh
     "Antigravity (no online runner)",
     "Claude Code",
     "Codex (no online runner)",
+    "Oh My Pi (no online runner)",
     "Pi (no online runner)",
   ]);
 
@@ -299,7 +303,7 @@ test("NewJobPage still loads when /api/v1/runners fails", { timeout: 30000 }, as
 
   await eventually(() => assert.ok(document.querySelector("#new-job-harness")));
   const harnessOptions = [...document.querySelectorAll("#new-job-harness option")].map(opt => opt.textContent);
-  assert.deepEqual(harnessOptions, ["Pipeline default", "Antigravity", "Claude Code", "Codex", "Pi"]);
+  assert.deepEqual(harnessOptions, ["Pipeline default", "Antigravity", "Claude Code", "Codex", "Oh My Pi", "Pi"]);
   assert.equal(document.querySelector(".page-warning"), null, "runners fetch error must not show false 0-runner warning");
 });
 
@@ -347,7 +351,7 @@ test("NewJobPage replaces form with role-aware empty state when 0 repos exist, a
   assert.match(warning.textContent, /No runners are online/);
   assert.ok(warning.querySelector('a[href="#/runners"]'), "warning links to #/runners");
   const staleHarnessOptions = [...document.querySelectorAll("#new-job-harness option")].map(opt => opt.textContent);
-  assert.deepEqual(staleHarnessOptions, ["Pipeline default", "Antigravity", "Claude Code", "Codex", "Pi"], "stale offline runner must not populate onlineHarnesses");
+  assert.deepEqual(staleHarnessOptions, ["Pipeline default", "Antigravity", "Claude Code", "Codex", "Oh My Pi", "Pi"], "stale offline runner must not populate onlineHarnesses");
   await type("#new-job-prompt", "Queue even while offline");
   assert.equal(document.querySelector('form.new-job button[type="submit"]').disabled, false, "0-runner warning is non-blocking");
 

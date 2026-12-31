@@ -233,6 +233,8 @@ func TestStatsModelRowsCarryTheOmpCommand(t *testing.T) {
 	for i, agent := range []protocol.Agent{
 		{Name: "implement-astra", Harness: "pi", Command: "omp-astra.sh"},
 		{Name: "implement-sol", Harness: "pi", Command: "omp-sol.sh"},
+		{Name: "review-omp-astra", Harness: "omp", Command: "omp-astra.sh"},
+		{Name: "review-omp", Harness: "omp"},
 		{Name: "review-pi", Harness: "pi"},
 		{Name: "implement-agy-orch-neon-hydrogen", Harness: "agy", Command: "agy-orch-neon-hydrogen.sh"},
 	} {
@@ -248,7 +250,7 @@ func TestStatsModelRowsCarryTheOmpCommand(t *testing.T) {
 		got = append(got, row.Harness+" "+row.Command)
 	}
 	slices.Sort(got)
-	if want := []string{"agy ", "pi ", "pi omp-astra.sh", "pi omp-sol.sh"}; !slices.Equal(got, want) {
+	if want := []string{"agy ", "omp ", "omp omp-astra.sh", "pi ", "pi omp-astra.sh", "pi omp-sol.sh"}; !slices.Equal(got, want) {
 		t.Fatalf("model rows = %q, want %q", got, want)
 	}
 	// Rows equal in all else keep one order between refreshes.

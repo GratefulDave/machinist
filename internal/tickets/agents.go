@@ -95,7 +95,7 @@ func (s *Store) nameAgents(ctx context.Context, list prices.List) error {
 // for review-omp-astra, or "".
 func ompName(agent protocol.Agent) string {
 	at := strings.Index("-"+agent.Name, "-omp-")
-	if agent.Harness != "pi" || at < 0 {
+	if (agent.Harness != "pi" && agent.Harness != "omp") || at < 0 {
 		return ""
 	}
 	return agent.Name[at:]

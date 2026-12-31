@@ -29,7 +29,7 @@ func TestParseAgentRejectsBadFiles(t *testing.T) {
 	for _, test := range []struct{ name, body, want string }{
 		{"no front matter", "Review.\n", "must start with ---"},
 		{"unclosed", "---\nharness: claude\nReview.\n", "not closed"},
-		{"no harness", "---\nmodel: x\n---\nReview.\n", "harness must be one of agy, claude, codex, pi"},
+		{"no harness", "---\nmodel: x\n---\nReview.\n", "harness must be one of agy, claude, codex, omp, pi"},
 		{"unknown harness", "---\nharness: gemini\n---\nReview.\n", `not "gemini"`},
 		{"unknown key", "---\nharness: claude\nsteps: 3\n---\nReview.\n", "steps"},
 		{"empty prompt", "---\nharness: claude\n---\n\n", "prompt after the front matter is empty"},
@@ -51,6 +51,7 @@ func TestEachHarnessBuildsItsCommand(t *testing.T) {
 	}{
 		{Claude{}, []string{"claude", "--settings", codeModeValue, "--print", "--verbose", "--output-format", "stream-json", "--dangerously-skip-permissions", "--append-system-prompt", "Rules.", "--model", "m"}, "Fix it."},
 		{Codex{}, []string{"codex", "exec", "--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", "--model", "m", "-"}, "Rules.\n\n# The task\n\nFix it."},
+		{Omp{}, []string{"omp", "--print", "--mode", "json", "--no-session", "--append-system-prompt", "Rules.", "--model", "m", "--", "Fix it."}, ""},
 		{Pi{}, []string{"pi", "--print", "--mode", "json", "--no-session", "--append-system-prompt", "Rules.", "--model", "m", "--", "Fix it."}, ""},
 		{Agy{}, []string{"agy", "--print", "Rules.\n\n# The task\n\nFix it.", "--output-format", "stream-json", "--dangerously-skip-permissions", "--model", "m"}, ""},
 	} {
@@ -67,6 +68,9 @@ func TestEachHarnessBuildsItsCommand(t *testing.T) {
 	}
 	if args, stdin := (Pi{}).Command(Request{System: "Rules.", Prompt: "--help\n- list item"}); stdin != "" || len(args) < 2 || args[len(args)-2] != "--" || args[len(args)-1] != "--help\n- list item" {
 		t.Fatalf("pi flag-like prompt: args = %q, stdin = %q", args, stdin)
+	}
+	if args, stdin := (Omp{}).Command(Request{System: "Rules.", Prompt: "--help\n- list item"}); stdin != "" || len(args) < 2 || args[len(args)-2] != "--" || args[len(args)-1] != "--help\n- list item" {
+		t.Fatalf("omp flag-like prompt: args = %q, stdin = %q", args, stdin)
 	}
 }
 
@@ -166,6 +170,28 @@ func TestPiFormatTurnsEventsIntoLines(t *testing.T) {
 	}
 }
 
+func TestOmpFormatTurnsEventsIntoLines(t *testing.T) {
+	var out bytes.Buffer
+	usage, err := Omp{}.Format(strings.NewReader(piStream), &out, "/work", noReport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Join([]string{
+		"Oh My Pi started",
+		ActionPrefix + "Read upload.go",
+		ActionPrefix + "Run go test ./...",
+		"  failed: bash",
+		"Fixed the retry.",
+		"Finished after 1 turns",
+	}, "\n") + "\n"
+	if out.String() != want {
+		t.Fatalf("output =\n%s\nwant\n%s", out.String(), want)
+	}
+	if usage == nil || usage.Tokens != 130 || usage.Cost != 0.25 {
+		t.Fatalf("usage = %+v", usage)
+	}
+}
+
 // agyStream is a real agy 1.5.14 run with gemini-4-neon-high, with the init
 // tool list cut short, a failing command and an edit added.
 const agyStream = `{"event":"init","conversation_id":"c1","init":{"model":"gemini-4-neon-high","cwd":"/work","tools":["run_command","view_file"],"permission_mode":"always-proceed"}}
@@ -249,6 +275,15 @@ func TestInstalledListsTheHarnessesOnPath(t *testing.T) {
 	}
 	if got := Installed(lookPath); strings.Join(got, ",") != "agy,claude" {
 		t.Fatalf("installed = %v", got)
+	}
+	ompOnly := func(name string) (string, error) {
+		if name == "omp" {
+			return "/Users/test/.local/bin/omp", nil
+		}
+		return "", errors.New("not found")
+	}
+	if got := Installed(ompOnly); strings.Join(got, ",") != "omp" {
+		t.Fatalf("omp-only installed = %v, want [omp]", got)
 	}
 }
 

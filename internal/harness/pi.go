@@ -73,6 +73,10 @@ var piEvents = map[string]bool{"agent_start": true, "agent_end": true, "turn_sta
 
 // Format copies Pi's JSON events from r to w as readable lines.
 func (Pi) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usage, error) {
+	return formatPiEvents(r, w, cwd, report, "Pi started")
+}
+
+func formatPiEvents(r io.Reader, w io.Writer, cwd string, report ModelReport, started string) (*Usage, error) {
 	var usage *Usage
 	turns := 0
 	err := eachLine(r, w, cwd, func(line string) ([]string, bool) {
@@ -113,7 +117,7 @@ func (Pi) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usa
 		case "compaction_end", "auto_compaction_end":
 			return failed(e.ErrorMessage)
 		case "agent_start":
-			return []string{"Pi started"}, true
+			return []string{started}, true
 		case "agent_end":
 			return []string{fmt.Sprintf("Finished after %d turns", turns)}, true
 		case "turn_end":

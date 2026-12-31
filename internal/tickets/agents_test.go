@@ -105,7 +105,9 @@ func TestAgyTakesTheCostliestGeminiModelOfItsSplit(t *testing.T) {
 			t.Errorf("%s has %d tokens, want %d", row.Harness, row.Tokens, want)
 		}
 	}
-	if ompName(protocol.Agent{Name: "review-comp-x", Harness: "pi"}) != "" || ompName(protocol.Agent{Name: "omp-astra", Harness: "pi"}) != "omp-astra" {
+	if ompName(protocol.Agent{Name: "review-comp-x", Harness: "pi"}) != "" ||
+		ompName(protocol.Agent{Name: "omp-astra", Harness: "pi"}) != "omp-astra" ||
+		ompName(protocol.Agent{Name: "review-omp-astra", Harness: "omp"}) != "omp-astra" {
 		t.Error("omp- is only a script's name at the start of a word")
 	}
 }

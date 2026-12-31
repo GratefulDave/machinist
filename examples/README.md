@@ -5,7 +5,7 @@
 - `config.yaml` configures the control plane.
 - `runner.yaml` configures a local runner.
 - `factory/agents/` holds the agents (`implement`, `review`, `revise`, `publish`, and
-  `merge-gate`). Each file names its harness (`agy`, `claude`, `codex`, or `pi`), an optional
+  `merge-gate`). Each file names its harness (`agy`, `claude`, `codex`, `omp`, or `pi`), an optional
   model, and the agent's prompt.
 - `factory/prompts/` holds shared prompts (`rules.md` for every agent, and `merge-policy.md`
   for `merge-gate`).

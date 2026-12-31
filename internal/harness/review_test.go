@@ -12,6 +12,7 @@ func TestToolEventsWithUnexpectedTypesAreNotPrintedRaw(t *testing.T) {
 	}{
 		"codex description": {Codex{}.Format, `{"type":"item.completed","item":{"type":"mcp_tool_call","server":"ctx","tool":"ctx_execute","arguments":{"description":["s3cret"]}}}`, ActionPrefix + "Use ctx ctx_execute\n"},
 		"codex arguments":   {Codex{}.Format, `{"type":"item.completed","item":{"type":"mcp_tool_call","server":"ctx","tool":"ctx_execute","arguments":"s3cret"}}`, ActionPrefix + "Use ctx ctx_execute\n"},
+		"omp args":          {Omp{}.Format, `{"type":"tool_execution_start","toolName":"deploy","args":"s3cret"}`, ActionPrefix + "Use deploy\n"},
 		"pi args":           {Pi{}.Format, `{"type":"tool_execution_start","toolName":"deploy","args":"s3cret"}`, ActionPrefix + "Use deploy\n"},
 		"agy parameters":    {Agy{}.Format, `{"event":"step_update","step_update":{"step_type":"tool","state":"ACTIVE","tool_name":"deploy","tool_info":{"parameters":"s3cret"}}}`, ActionPrefix + "Use deploy\n"},
 		"claude input":      {Format, `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"deploy","input":"s3cret"}]}}`, ActionPrefix + "Use deploy\n"},
@@ -29,6 +30,7 @@ func TestOnlyKnownToolsShowTheirDescription(t *testing.T) {
 	}{
 		"claude": {Format, `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__x__send","input":{"description":"token s3cret"}}]}}`},
 		"codex":  {Codex{}.Format, `{"type":"item.completed","item":{"type":"mcp_tool_call","server":"x","tool":"send","arguments":{"description":"token s3cret"}}}`},
+		"omp":    {Omp{}.Format, `{"type":"tool_execution_start","toolName":"send","args":{"description":"token s3cret"}}`},
 		"pi":     {Pi{}.Format, `{"type":"tool_execution_start","toolName":"send","args":{"description":"token s3cret"}}`},
 		"agy":    {Agy{}.Format, `{"event":"step_update","step_update":{"step_type":"tool","state":"ACTIVE","tool_name":"send","tool_info":{"parameters":{"Description":"token s3cret"}}}}`},
 	} {

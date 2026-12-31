@@ -53,13 +53,13 @@ a login made on that machine. See [Credentials](credentials.md).
 
 ### Which jobs a runner takes
 
-When a local runner starts, it looks for `agy`, `claude`, `codex` and `pi` on its `PATH`.
+When a local runner starts, it looks for `agy`, `claude`, `codex`, `omp` and `pi` on its `PATH`.
 It takes only jobs whose pipeline's agents all use a harness it found, so a job that needs
 Antigravity waits for a runner that has it instead of failing on one that doesn't. An agent
 with its own `command` is not checked. Install a harness and restart the runner for it to
 count.
 
-A Docker runner probes its image at startup for `agy`, `claude`, `codex` and `pi` (unless
+A Docker runner probes its image at startup for `agy`, `claude`, `codex`, `omp` and `pi` (unless
 `docker.harnesses` lists them explicitly), so it reports the image's harnesses on the Runners
 page and only takes jobs its image can run.
 

@@ -28,6 +28,29 @@ test("a pi agent that runs omp is Oh My Pi, with its profile until a model is re
   assert.equal(runsOn({ name: "implement", harness: "agy", command: "agy-orch-neon-hydrogen.sh" }), "agy-orch-neon-hydrogen.sh");
 });
 
+test("the native omp harness is Oh My Pi with or without a wrapper command", () => {
+  const bare = { name: "implement", harness: "omp" };
+  assert.equal(agentHarness(bare), "Oh My Pi");
+  assert.equal(runsOn(bare), "Oh My Pi");
+  assert.equal(agentSummary(bare), "default model");
+  assert.equal(agentTitle(bare), "Agent implement, on Oh My Pi, default model");
+
+  const withProfile = { name: "review", harness: "omp", command: "omp-astra.sh" };
+  assert.equal(agentHarness(withProfile), "Oh My Pi");
+  assert.equal(runsOn(withProfile), "Oh My Pi");
+  assert.equal(agentSummary(withProfile), "openai-astra");
+  assert.equal(agentTitle(withProfile), "Agent review, on Oh My Pi, profile openai-astra");
+  assert.equal(agentSummary({ ...withProfile, model: "openai-codex/gpt-6.3-astra" }), "openai-codex/gpt-6.3-astra");
+
+  const defaultCmd = { name: "review", harness: "omp", command: "omp-default.sh" };
+  assert.equal(agentSummary(defaultCmd), "");
+  assert.equal(runsOn(defaultCmd), "Oh My Pi");
+
+  const customCmd = { name: "review", harness: "omp", command: "/opt/bin/my-omp-wrapper.sh" };
+  assert.equal(runsOn(customCmd), "my-omp-wrapper.sh");
+  assert.equal(agentSummary(customCmd), "default model");
+});
+
 test("a pipeline's agents are listed once each, in the order steps run them", () => {
   const review = { name: "review", harness: "agy", model: "gemini-4-neon-high" };
   const revise = { name: "revise", harness: "claude" };

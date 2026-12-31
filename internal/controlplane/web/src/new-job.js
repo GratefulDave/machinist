@@ -7,6 +7,7 @@ const modelPlaceholders = {
   agy: "Harness default (e.g. gemini-4-neon-high)",
   claude: "Harness default (e.g. sonnet, opus, haiku)",
   codex: "Harness default (e.g. gpt-5-codex, gpt-5)",
+  omp: "Harness default (e.g. openai/gpt-5.2, grok)",
   pi: "Harness default (e.g. claude-sonnet-4-5)",
 };
 

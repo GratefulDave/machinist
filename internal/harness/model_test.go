@@ -33,9 +33,12 @@ func writeTestFile(t *testing.T, path, body string) {
 }
 
 func TestPiReportsTheProviderAndModelOfItsMessages(t *testing.T) {
-	got := reportedModels(t, Pi{}.Format, `{"type":"message_start","message":{"role":"assistant","content":[],"provider":"openai-codex","model":"gpt-6.3-astra"}}`+"\n")
-	if !slices.Equal(got, []string{"reported openai-codex/gpt-6.3-astra"}) {
-		t.Fatalf("reports = %q", got)
+	stream := `{"type":"message_start","message":{"role":"assistant","content":[],"provider":"openai-codex","model":"gpt-6.3-astra"}}` + "\n"
+	for name, format := range map[string]Formatter{"pi": Pi{}.Format, "omp": Omp{}.Format} {
+		got := reportedModels(t, format, stream)
+		if !slices.Equal(got, []string{"reported openai-codex/gpt-6.3-astra"}) {
+			t.Fatalf("%s reports = %q", name, got)
+		}
 	}
 }
 

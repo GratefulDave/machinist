@@ -1,5 +1,5 @@
 // The harnesses Machinist runs, by the name an agent file gives.
-const harnesses = { claude: "Claude Code", codex: "Codex", agy: "Antigravity", pi: "Pi" };
+const harnesses = { claude: "Claude Code", codex: "Codex", agy: "Antigravity", omp: "Oh My Pi", pi: "Pi" };
 
 export function harnessLabel(harness = "") {
   return harnesses[harness] || harness;
@@ -9,13 +9,17 @@ export function harnessLabel(harness = "") {
 // differ from the name. omp-default.sh sets none.
 const ompProfiles = { astra: "openai-astra", sol: "openai-sol", terra: "openai-terra", luna: "openai-luna", default: "" };
 
-// isOmp is whether an agent runs Oh My Pi: the pi harness with an omp command.
+function isOmpCommand(command = "") {
+  return /^omp\b/.test(command.split("/").pop() || "");
+}
+
+// isOmp is whether an agent runs Oh My Pi: the omp harness, or the pi harness with an omp command.
 function isOmp(agent) {
-  return agent?.harness === "pi" && /^omp\b/.test(agent.command?.split("/").pop() || "");
+  return agent?.harness === "omp" || (agent?.harness === "pi" && isOmpCommand(agent?.command));
 }
 
 export function ompProfile(agent) {
-  if (!isOmp(agent)) return "";
+  if (!isOmp(agent) || !isOmpCommand(agent?.command)) return "";
   const name = agent.command.split("/").pop().replace(/^omp-?|\.sh$/g, "");
   return ompProfiles[name] ?? name;
 }
@@ -52,13 +56,13 @@ export function waitingForRunner(harnesses = [], labels = []) {
 // "default model" when neither the agent, the harness nor its settings name
 // one. An omp agent with no profile has nothing to add to its name.
 export function agentSummary(agent) {
-  return agent.model || ompProfile(agent) || (isOmp(agent) ? "" : "default model");
+  return agent.model || ompProfile(agent) || (isOmp(agent) && isOmpCommand(agent?.command) ? "" : "default model");
 }
 
 // runsOn names the program that runs an agent: the command its file sets, such
 // as omp-astra.sh, else its harness.
 export function runsOn(agent) {
-  return agent.command && !isOmp(agent) ? agent.command.split("/").pop() : agentHarness(agent);
+  return agent.command && !(isOmp(agent) && isOmpCommand(agent.command)) ? agent.command.split("/").pop() : agentHarness(agent);
 }
 
 // modelNote says where an agent's model came from, when the harness named it

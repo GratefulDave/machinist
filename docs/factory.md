@@ -556,7 +556,7 @@ An agent file says which harness runs it, which model to ask for, and what to te
 
 ```markdown
 ---
-harness: codex        # agy, claude, codex or pi (optional when factory.yaml sets agent_defaults.harness)
+harness: codex        # agy, claude, codex, omp or pi (optional when factory.yaml sets agent_defaults.harness)
 model: gpt-5-codex    # optional; inherits agent_defaults.model for the same harness, or the harness's default
 command: /opt/codex   # optional; the program to run, if it is not on PATH
 codex_sandbox: workspace-write # optional; native Codex workspace sandbox, approval never
@@ -857,7 +857,7 @@ timezone: UTC
 repo: owner/name
 base_branch: develop      # optional; defaults to the repository's default branch
 pipeline: default         # legacy alias: preset
-harness: codex            # optional; agy, claude, codex or pi
+harness: codex            # optional; agy, claude, codex, omp or pi
 model: gpt-5-codex        # optional
 runs_on: [linux, gpu]     # optional; overrides the pipeline's runs_on
 vars:                     # optional; pipeline input values (validated against pipeline inputs)

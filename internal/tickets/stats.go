@@ -836,14 +836,14 @@ type modelKey struct {
 	step    string
 	harness string
 	model   string
-	// command is set only for Oh My Pi, which the pi harness runs.
+	// command is set only for Oh My Pi, which the omp or pi harness runs.
 	command string
 }
 
-// ompCommand is the omp script an agent runs through the pi harness, if any.
+// ompCommand is the omp script an agent runs through the omp or pi harness, if any.
 func ompCommand(agent protocol.Agent) string {
 	name := path.Base(agent.Command)
-	if agent.Harness != "pi" || !strings.HasPrefix(name, "omp") {
+	if (agent.Harness != "pi" && agent.Harness != "omp") || !strings.HasPrefix(name, "omp") {
 		return ""
 	}
 	return name
