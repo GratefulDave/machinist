@@ -771,7 +771,7 @@ func TestStatsRouteFiltersByRepoAndReportsModelsAndSpend(t *testing.T) {
 	tok2 := int64(25_000)
 	complete(appTicket, true, &tickets.MergeGate{Decision: "approve", Risk: "low", Reason: "Small test-backed fix."},
 		protocol.StageResult{Name: "implement", State: tickets.RunSucceeded, DurationMillis: 40_000, Tokens: &tok1, Cost: &cost1, Agents: []protocol.Agent{{Name: "coder", Harness: "claude", Model: "claude-opus-5-5"}}},
-		protocol.StageResult{Name: "review", State: tickets.RunSucceeded, DurationMillis: 20_000, Tokens: &tok2, CostUnknown: true, Agents: []protocol.Agent{{Name: "review", Harness: "agy", Model: "gemini-4-neon-high"}}})
+		protocol.StageResult{Name: "review", State: tickets.RunSucceeded, DurationMillis: 20_000, Tokens: &tok2, CostUnknown: true, Agents: []protocol.Agent{{Name: "review", Harness: "agy", Model: "gemini-7-nova"}}})
 	tok3, cost3 := int64(5_000), 0.50
 	complete(apiTicket, false, &tickets.MergeGate{Decision: "human_review", Risk: "high", Reason: "Tripwire: touches auth middleware."},
 		protocol.StageResult{Name: "implement", State: tickets.RunSucceeded, DurationMillis: 15_000, Tokens: &tok3, Cost: &cost3, Agents: []protocol.Agent{{Name: "coder", Harness: "claude", Model: "claude-opus-5-5"}}})

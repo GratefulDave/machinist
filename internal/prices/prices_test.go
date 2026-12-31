@@ -1,0 +1,59 @@
+package prices
+
+import (
+	"math"
+	"testing"
+
+	"github.com/owainlewis/machinist/internal/protocol"
+)
+
+// providers is a small models.dev file with every provider Parse requires.
+const providers = `{
+ "openai":{"models":{"gpt-6.2-sol":{"cost":{"input":2,"output":10,"cache_read":0.1,"cache_write":2.5}},
+   "bad":{"cost":{"input":-1,"output":10}},"text":{"cost":{"input":"2","output":10}},"huge":{"cost":{"input":1e9,"output":1}},"free":{}}},
+ "google":{"models":{"gemini-4-neon":{"cost":{"input":3,"output":15,"cache_read":0.15}}}},
+ "anthropic":{"models":{"claude-opus-5-6":{"cost":{"input":4,"output":20}}}},
+ "xai":{"models":{"grok-4.7":{"cost":{"input":2,"output":6}}}},
+ "reseller":{"models":{"gpt-6.2-sol":{"cost":{"input":99,"output":99}}}}}`
+
+func TestParseKeepsOnlySensiblePrices(t *testing.T) {
+	list, err := Parse([]byte(providers))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, model := range []string{"openai/bad", "openai/text", "openai/huge", "openai/free"} {
+		if _, ok := list[model]; ok {
+			t.Errorf("kept %s", model)
+		}
+	}
+	for model, want := range map[string]float64{
+		"gpt-6.2-sol": 2, "openai-codex/gpt-6.2-sol": 2, "reseller/gpt-6.2-sol": 99,
+		"gemini-4-neon-high": 3, "Gemini 4 Neon (Low)": 3, "claude-opus-5-6": 4, "xai-oauth/grok-4.7": 2,
+	} {
+		if price, ok := list.Find(model); !ok || price.Input != want {
+			t.Errorf("%s: %v %v, want input %v", model, price, ok, want)
+		}
+	}
+	// A cache price that is not listed is the input price.
+	if price, _ := list.Find("gemini-4-neon"); price.CacheWrite != 3 || price.CacheRead != 0.15 {
+		t.Errorf("neon = %+v", price)
+	}
+	for _, model := range []string{"Gemini Neon (High)", "openrouter/gpt-6.2-sol", ""} {
+		if _, ok := list.Find(model); ok {
+			t.Errorf("%q has a price", model)
+		}
+	}
+	for _, body := range []string{"", "[]", `{"openai":{"models":{}}}`, string(make([]byte, MaxBytes+1))} {
+		if _, err := Parse([]byte(body)); err == nil {
+			t.Errorf("accepted %d bytes", len(body))
+		}
+	}
+}
+
+func TestCost(t *testing.T) {
+	price, ok := Builtin().Find("openai-codex/gpt-6.2-sol")
+	got := price.Cost(protocol.TokenUse{Input: 400_000, CacheRead: 400_000, CacheWrite: 200_000, Output: 100_000})
+	if !ok || math.Abs(got-2.34) > 1e-9 {
+		t.Fatalf("cost = %v %v", got, ok)
+	}
+}

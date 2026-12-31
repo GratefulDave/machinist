@@ -178,11 +178,26 @@ type StageResult struct {
 	// It is never part of Cost.
 	EstimatedCost *float64 `json:"estimated_cost,omitempty"`
 	// NoListPrice is true when such an agent's model has no list price.
-	NoListPrice    bool   `json:"no_list_price,omitempty"`
-	DurationMillis int64  `json:"duration_millis,omitempty"`
-	Error          string `json:"error,omitempty"`
+	NoListPrice bool `json:"no_list_price,omitempty"`
+	// Unpriced is the tokens by kind that the control plane prices. A runner
+	// sends it; reads leave it out.
+	Unpriced []TokenUse `json:"unpriced,omitempty"`
+	// EstimatedCostHigh is set when only the step's token total is known, so
+	// the estimate is a range from EstimatedCost to this.
+	EstimatedCostHigh *float64 `json:"estimated_cost_high,omitempty"`
+	DurationMillis    int64    `json:"duration_millis,omitempty"`
+	Error             string   `json:"error,omitempty"`
 	// Agents are the factory agents the step ran, in order.
 	Agents []Agent `json:"agents,omitempty"`
+}
+
+// TokenUse is one agent's tokens by the kinds that are priced apart.
+type TokenUse struct {
+	Model      string `json:"model"`
+	Input      int64  `json:"input,omitempty"`
+	CacheRead  int64  `json:"cache_read,omitempty"`
+	CacheWrite int64  `json:"cache_write,omitempty"`
+	Output     int64  `json:"output,omitempty"`
 }
 
 // Agent names one of the factory's agents and what runs it. Model is empty

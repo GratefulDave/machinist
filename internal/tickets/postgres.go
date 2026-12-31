@@ -441,6 +441,15 @@ var postgresMigrations = []postgresMigration{
 			`ALTER TABLE run_stages ADD COLUMN IF NOT EXISTS no_list_price INTEGER NOT NULL DEFAULT 0`,
 		},
 	},
+	// 17 is the merge hold's, on its own branch.
+	{
+		version: 18,
+		statements: []string{
+			`ALTER TABLE run_stages ADD COLUMN IF NOT EXISTS estimated_cost_high DOUBLE PRECISION`,
+			`ALTER TABLE run_stages ADD COLUMN IF NOT EXISTS token_split TEXT NOT NULL DEFAULT ''`,
+			`CREATE TABLE IF NOT EXISTS price_list (id INTEGER PRIMARY KEY, fetched_at TEXT NOT NULL, body TEXT NOT NULL)`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

@@ -255,7 +255,7 @@ func TestStatsModelRowsCarryTheOmpCommand(t *testing.T) {
 
 func TestStatsCostUnknownCountsOnlySpendWithNoCostOrEstimate(t *testing.T) {
 	store := openStore(t)
-	agy := []protocol.Agent{{Name: "coder", Harness: "agy", Model: "gemini-4-neon-high"}}
+	agy := []protocol.Agent{{Name: "coder", Harness: "agy", Model: "gemini-7-nova"}}
 	stage := protocol.StageResult{Name: "implement", State: RunSucceeded, Tokens: int64Ptr(1000), CostUnknown: true, Agents: agy}
 	estimated, partial := stage, stage
 	estimated.EstimatedCost = float64Ptr(0.02)
@@ -297,7 +297,7 @@ func TestStatsMonthToDateSpendCostPerMergedPRAndCostUnknown(t *testing.T) {
 	recentMerged := at.Add(time.Hour)
 	runTo(t, store, recent, Transition{State: StateDone, PRNumber: 2, PROpenedAt: &at, MergedAt: &recentMerged},
 		protocol.StageResult{Name: "implement", State: RunSucceeded, Tokens: int64Ptr(20_000), Cost: float64Ptr(1.50), Agents: []protocol.Agent{{Name: "coder", Harness: "claude", Model: "claude-opus-5-5"}}},
-		protocol.StageResult{Name: "review", State: RunSucceeded, Tokens: int64Ptr(30_000), CostUnknown: true, Agents: []protocol.Agent{{Name: "review", Harness: "agy", Model: "gemini-4-neon-high"}}})
+		protocol.StageResult{Name: "review", State: RunSucceeded, Tokens: int64Ptr(30_000), CostUnknown: true, Agents: []protocol.Agent{{Name: "review", Harness: "agy", Model: "gemini-7-nova"}}})
 
 	// Purely unmetered run on May 20.
 	at = time.Date(2026, 5, 20, 10, 0, 0, 0, time.UTC)
@@ -309,7 +309,7 @@ func TestStatsMonthToDateSpendCostPerMergedPRAndCostUnknown(t *testing.T) {
 	}
 	unmeteredMerged := at.Add(20 * time.Minute)
 	runTo(t, store, unmeteredTicket, Transition{State: StateDone, PRNumber: 3, PROpenedAt: &at, MergedAt: &unmeteredMerged},
-		protocol.StageResult{Name: "implement", State: RunSucceeded, Tokens: int64Ptr(40_000), CostUnknown: true, Agents: []protocol.Agent{{Name: "coder", Harness: "agy", Model: "gemini-4-neon-high"}}})
+		protocol.StageResult{Name: "implement", State: RunSucceeded, Tokens: int64Ptr(40_000), CostUnknown: true, Agents: []protocol.Agent{{Name: "coder", Harness: "agy", Model: "gemini-7-nova"}}})
 
 	// 7-day stats on May 20: rolling window is May 14..20, MTD is May 1..20.
 	stats, err := store.Stats(ctx, 7, "")
@@ -360,7 +360,7 @@ func TestStatsComparesModelsAndStepsAndFiltersByRepo(t *testing.T) {
 	store.SetClock(func() time.Time { return at })
 
 	claude := []protocol.Agent{{Name: "coder", Harness: "claude", Model: "claude-opus-5-5"}}
-	gemini := []protocol.Agent{{Name: "coder", Harness: "agy", Model: "gemini-4-neon-high"}}
+	gemini := []protocol.Agent{{Name: "coder", Harness: "agy", Model: "gemini-7-nova"}}
 
 	// Repo A, Job 1: Claude implement (succeeded, 60s, $0.40) + Gemini review (succeeded, 30s, cost_unknown).
 	// Needed 1 reply and 1 human review before merging.
@@ -454,7 +454,7 @@ func TestStatsComparesModelsAndStepsAndFiltersByRepo(t *testing.T) {
 		t.Fatalf("claude spend = %+v", gotClaude)
 	}
 
-	if gotGemini.Harness != "agy" || gotGemini.Model != "gemini-4-neon-high" || gotGemini.Steps != 2 || gotGemini.Runs != 2 || gotGemini.Passed != 2 || gotGemini.Failed != 0 {
+	if gotGemini.Harness != "agy" || gotGemini.Model != "gemini-7-nova" || gotGemini.Steps != 2 || gotGemini.Runs != 2 || gotGemini.Passed != 2 || gotGemini.Failed != 0 {
 		t.Fatalf("gemini = %+v", gotGemini)
 	}
 	if gotGemini.HasCost || gotGemini.Cost != 0 || gotGemini.MedianCost != nil || gotGemini.CostUnknown != 2 || gotGemini.Tokens != 37_000 {

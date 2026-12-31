@@ -42,8 +42,14 @@ export function formatUSD(value) {
 
 // joinSpend shows reported dollars and list-price estimates apart: agents on a
 // subscription are not charged the estimate.
-function joinSpend(reported, estimated, plus) {
-  return [reported, estimated > 0 ? `est. ${formatUSD(estimated)}${reported ? "" : plus}` : ""].filter(Boolean).join(" + ");
+// formatEstimate shows one estimate, or the range of one when only token
+// totals are known.
+export function formatEstimate(low = 0, high = 0) {
+  return high > low ? `est. ${formatUSD(low)}–${formatUSD(high)}` : `est. ${formatUSD(low)}`;
+}
+
+function joinSpend(reported, estimated, plus, high = 0) {
+  return [reported, estimated > 0 || high > 0 ? `${formatEstimate(estimated, high)}${reported ? "" : plus}` : ""].filter(Boolean).join(" + ");
 }
 
 function tokensOnly(tokens) {
@@ -52,11 +58,11 @@ function tokensOnly(tokens) {
 
 // formatSpend displays reported and estimated USD spend, never presenting
 // unpriced runs as $0.00.
-export function formatSpend({ cost = 0, has_cost: hasCost = false, cost_unknown: unknown = 0, estimated_cost: estimated = 0, tokens = 0 } = {}) {
+export function formatSpend({ cost = 0, has_cost: hasCost = false, cost_unknown: unknown = 0, estimated_cost: estimated = 0, estimated_cost_high: high = 0, tokens = 0 } = {}) {
   // A plus marks a total that leaves out spend with no cost and no estimate.
   const plus = unknown > 0 ? "+" : "";
   const reported = cost > 0 ? `${formatUSD(cost)}${plus}` : hasCost && !unknown ? "$0.00" : "";
-  return joinSpend(reported, estimated, plus) || tokensOnly(tokens);
+  return joinSpend(reported, estimated, plus, high) || tokensOnly(tokens);
 }
 
 // formatMedianCost displays median per-step cost: reported, else estimated,
@@ -69,9 +75,9 @@ export function formatMedianCost({ median_cost: medianCost, median_estimate: med
 
 // formatCostPerPR formats cost per merged PR, falling back to tokens per merged
 // PR when no dollars are reported or estimated.
-export function formatCostPerPR(value, { mergedPRs = 0, costUnknown = 0, estimated = 0, tokens = 0 } = {}) {
+export function formatCostPerPR(value, { mergedPRs = 0, costUnknown = 0, estimated = 0, estimatedHigh = 0, tokens = 0 } = {}) {
   const plus = costUnknown > 0 ? "+" : "";
-  const spent = joinSpend(Number.isFinite(value) ? `${formatUSD(value)}${plus}` : "", mergedPRs > 0 ? estimated / mergedPRs : 0, plus);
+  const spent = joinSpend(Number.isFinite(value) ? `${formatUSD(value)}${plus}` : "", mergedPRs > 0 ? estimated / mergedPRs : 0, plus, mergedPRs > 0 ? estimatedHigh / mergedPRs : 0);
   if (spent) return spent;
   if (mergedPRs > 0 && tokens > 0) return `${formatTokens(Math.round(tokens / mergedPRs))} tokens / PR`;
   return "None yet";
@@ -170,6 +176,7 @@ export function monthSpendOf(stats) {
     runs: stats?.runs?.total || 0,
     cost_unknown: stats?.cost_unknown || 0,
     estimated_cost: stats?.estimated_cost || 0,
+    estimated_cost_high: stats?.estimated_cost_high || 0,
     merged_prs: stats?.prs?.merged || 0,
     cost_per_merged_pr: stats?.cost_per_merged_pr ?? null,
   };

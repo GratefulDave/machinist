@@ -47,7 +47,7 @@ export function steps(events = [], stages = [], runStatus = "") {
     const step = started.get(stage.name) || { name: stage.name, output: "" };
     let state = stage.state;
     if (!state) state = going && index === named.length - 1 ? "running" : going ? "succeeded" : "unknown";
-    const result = { ...step, kind: stage.kind || "", state, outcome: stage.outcome || "", duration_millis: stage.duration_millis, error: stage.error || "", tokens: stage.tokens, cost: stage.cost, cost_unknown: !!stage.cost_unknown, estimated_cost: stage.estimated_cost, no_list_price: !!stage.no_list_price };
+    const result = { ...step, kind: stage.kind || "", state, outcome: stage.outcome || "", duration_millis: stage.duration_millis, error: stage.error || "", tokens: stage.tokens, cost: stage.cost, cost_unknown: !!stage.cost_unknown, estimated_cost: stage.estimated_cost, estimated_cost_high: stage.estimated_cost_high, no_list_price: !!stage.no_list_price };
     // Only a recorded result of a step that ran says which agents ran. A state
     // inferred while the run goes, or a skip, leaves agents unset, so the
     // pipeline shows the planned ones.
@@ -390,34 +390,44 @@ export function stitchExecution(runs = [], eventsByRun = {}, { ticket = null, en
 
 // unpriced is whether a step spent money that is in neither its reported cost
 // nor its estimate, in part or whole.
-export function unpriced({ cost_unknown: unknown, estimated_cost: estimated, no_list_price: noPrice } = {}) {
-  return !!unknown && (!(estimated > 0) || !!noPrice);
+export function unpriced({ cost_unknown: unknown, estimated_cost: estimated, estimated_cost_high: high, no_list_price: noPrice } = {}) {
+  return !!unknown && (!(estimated > 0 || high > 0) || !!noPrice);
+}
+
+// unlisted names the models of steps that have no list price.
+function unlisted(stages) {
+  const names = stages.filter(stage => stage.no_list_price).flatMap(stage => (stage.agents || []).map(agent => agent.model || agent.name));
+  return [...new Set(names)].join(", ");
 }
 
 // spend says what a step or a run spent: its tokens, the reported cost and,
 // for agents that report none, the list price as an estimate.
 export function spend(figures = {}) {
-  const { tokens, cost, estimated_cost: estimated, no_list_price: noPrice } = figures;
+  const { tokens, cost, estimated_cost: estimated = 0, estimated_cost_high: high = 0, no_list_price: noPrice } = figures;
+  const models = figures.unlisted ?? unlisted([figures]);
   const plus = (figures.unpriced ?? unpriced(figures)) ? "+" : "";
   const parts = [];
   if (tokens) parts.push(`${formatTokens(tokens)} tokens`);
   if (cost != null) parts.push(`$${cost.toFixed(2)}${plus}`);
-  if (estimated > 0) parts.push(`est. $${estimated.toFixed(2)}${cost == null ? plus : ""}`);
-  if (noPrice) parts.push("no list price");
+  const range = high > estimated ? `–$${high.toFixed(2)}` : "";
+  if (estimated > 0 || range) parts.push(`est. $${estimated.toFixed(2)}${range}${cost == null ? plus : ""}`);
+  if (noPrice) parts.push(models ? `no list price for ${models}` : "no list price");
   return parts.join(" · ");
 }
 
 // runSpend adds up the spend of a run's steps.
-export function runSpend(stages = []) {
-  let tokens = 0, cost = null, estimated = 0, noPrice = false, missing = false;
+export function runSpend(stages = [], totals) {
+  let tokens = 0, cost = null, estimated = 0, high = 0, noPrice = false, missing = false;
   for (const stage of stages) {
     tokens += stage.tokens || 0;
     if (stage.cost != null) cost = (cost || 0) + stage.cost;
     estimated += stage.estimated_cost || 0;
+    high += stage.estimated_cost_high ?? stage.estimated_cost ?? 0;
     noPrice ||= !!stage.no_list_price;
     missing ||= unpriced(stage);
   }
-  return spend({ tokens, cost, estimated_cost: estimated, no_list_price: noPrice, unpriced: missing });
+  if (totals) ({ tokens, cost } = totals);
+  return spend({ tokens, cost, estimated_cost: estimated, estimated_cost_high: high, no_list_price: noPrice, unpriced: missing, unlisted: unlisted(stages) });
 }
 
 // spendTitle explains a cost that leaves part of the spend out.
