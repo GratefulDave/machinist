@@ -689,14 +689,14 @@ function ReviewFeedback({ review }) {
   </section>;
 }
 
-// carriedHold is an earlier attempt's assessment whose hold still stands: every
+// carriedAssessment is an earlier attempt's assessment that still applies: every
 // run since it resumed after the confidence step, keeping that step's verdict.
-function carriedHold(runs, presetSteps) {
+function carriedAssessment(runs, presetSteps) {
   const names = presetSteps.map(step => typeof step === "string" ? step : step.name);
   const at = runs.findLastIndex(run => run.confidence);
   const assessed = names.indexOf("confidence");
   const carried = at >= 0 && assessed >= 0 && runs.slice(at + 1).every(run => names.indexOf(run.resume_from_step) > assessed);
-  return carried && runs[at].confidence.hold ? runs[at].confidence : null;
+  return carried ? runs[at].confidence : null;
 }
 
 // MergeGatePanel shows the merge gate's decision, risk badge, and explanation
@@ -859,15 +859,16 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       : waitingForLabels.length > 0
         ? `No online runner has ${labelList(waitingForLabels)}, which this job targets, so it cannot start. Add ${waitingForLabels.length === 1 ? "it" : "them"} to a runner in runner.yaml and restart the runner.`
         : "";
-  const held = carriedHold(runs, presetSteps);
+  const earlier = confidence ? null : carriedAssessment(runs, presetSteps);
+  const assessment = confidence || earlier;
   // A pull request that can merge, or whose job has finished, should have the
   // assessment its pipeline promises.
-  const expected = !confidence && !held && !!pr && (finished || ticket.can_merge) && presetSteps.some(step => (step.name || step) === "confidence");
-  const unassessed = confidence || held ? !readableConfidence(confidence || held) : expected;
+  const expected = !assessment && !!pr && (finished || ticket.can_merge) && presetSteps.some(step => (step.name || step) === "confidence");
+  const unassessed = assessment ? !readableConfidence(assessment) : expected;
   // The card stands in for any copy of its table in what the agents wrote.
   const shown = readableConfidence(confidence) ? withoutConfidenceReport : text => text;
   const resultText = shown(result);
-  const mergeAction = <MergeAction ticket={ticket} canRun={canRun} holdShown={!!(held || confidence?.hold)} unassessed={unassessed} reviewHref={pr} onDone={onChange} onSignedOut={onSignedOut} />;
+  const mergeAction = <MergeAction ticket={ticket} canRun={canRun} holdShown={!unassessed && !!assessment?.hold} unassessed={unassessed} reviewHref={pr} onDone={onChange} onSignedOut={onSignedOut} />;
   return <div className="page job-page">
     <a className="back-link" href="#/jobs"><ArrowLeft className="size-3.5" aria-hidden="true" />Jobs</a>
     {error && <ErrorBanner message={error} onRetry={onRetry} retrying={retrying} />}
@@ -900,7 +901,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
     </dl>
     {/* The panel comes first: on top when narrow, a column on the right when wide. */}
     <div className="job-body">
-      <MergePanel confidence={confidence} held={held} expected={expected} mergeState={ticket.merge_state}>{mergeAction}</MergePanel>
+      <MergePanel confidence={confidence} earlier={earlier} expected={expected} mergeState={ticket.merge_state}>{mergeAction}</MergePanel>
       <div className="job-main">
       {waitingWarning && <p className="page-warning" role="status">{waitingWarning}</p>}
       {state === "waiting" && <GatePanel key={`${ticket.id}:${ticket.gate?.step || ""}`} ticket={ticket} canRun={canRun} onDone={onChange} onSignedOut={onSignedOut} />}

@@ -28,7 +28,7 @@ function holdReason(confidence) {
 // A confidence table that an agent also wrote into its text: a marked block, or
 // a "merge confidence" heading with the Check, Status, Summary table.
 const markedReport = /<!--\s*[\w-]*:?merge-confidence:start\s*-->[\s\S]*?<!--\s*[\w-]*:?merge-confidence:end\s*-->/gi;
-const tableReport = /^#{1,6}[^\n]*merge confidence[^\n]*\n(?:\s*\n)*\|\s*Check\s*\|\s*Status\s*\|\s*Summary\s*\|[^\n]*(?:\n\|[^\n]*)+(?:\s*\nReviewed commit:[^\n]*)?/gim;
+const tableReport = /^#{1,6}[^\n]*merge confidence[^\n]*\n(?:[ \t]*\n)*\|\s*Check\s*\|\s*Status\s*\|\s*Summary\s*\|[^\n]*(?:\n\|[^\n]*)+(?:(?:\n[ \t]*)+Reviewed commit:[^\n]*)?/gim;
 
 // withoutConfidenceReport drops that copy, for a page that shows the card.
 // The copy's "Reviewed commit" line stays: the card has no commit of its own.
@@ -49,20 +49,21 @@ function status(mergeState, hold, assessed) {
 
 // MergePanel is where a job's pull request is decided: a card with the overall
 // result, the review's open problems and the Merge button, above the five
-// checks of Merge Confidence. `held` is an earlier attempt's hold that still
-// stands, `expected` says an assessment should be here, and `ci` is a line for
+// checks of Merge Confidence. `earlier` is an earlier attempt's assessment that
+// still applies, `expected` says an assessment should be here, and `ci` is a line for
 // the pull request's checks at the top of the card.
-export function MergePanel({ confidence, held, expected, mergeState = "", ci, children }) {
+export function MergePanel({ confidence, earlier, expected, mergeState = "", ci, children }) {
   const current = readableConfidence(confidence) ? confidence : null;
-  const carried = !confidence && readableConfidence(held) ? held : null;
-  const unreadable = !current && !carried && !!(confidence || held);
+  const carried = !confidence && readableConfidence(earlier) ? earlier : null;
+  const unreadable = !current && !carried && !!(confidence || earlier);
   if (!current && !carried && !unreadable && !expected && !mergeState) return null;
   const summary = current
     ? `${current.confidence_pct}% · ${current.hold ? `Held for human review: ${holdReason(current)}` : "Not held for human review"}.`
-    : carried ? `Held for human review by the confidence step of an earlier attempt: ${holdReason(carried)}.`
+    : carried ? carried.hold ? `Held for human review by the confidence step of an earlier attempt: ${holdReason(carried)}.`
+      : "Not held for human review by the confidence step of an earlier attempt."
       : unreadable ? "Merge Confidence could not be read. This change has not been assessed."
         : expected ? "Merge Confidence is missing. This change has not been assessed." : "";
-  const [tone, word, Icon] = status(mergeState, current?.hold || carried || unreadable, current);
+  const [tone, word, Icon] = status(mergeState, current?.hold || carried?.hold || unreadable, current || carried);
   const attention = current ? axes.filter(([key]) => current.axes[key].status !== "ok").length : 0;
   return <section className="merge-panel" data-tone={tone} data-band={current?.band} aria-labelledby="job-merge-panel">
     <h2 id="job-merge-panel" className="merge-panel-status"><Icon className="size-4" aria-hidden="true" />{word}<span className="sr-only">: merge status</span></h2>

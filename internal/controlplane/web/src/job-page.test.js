@@ -1461,7 +1461,8 @@ test("a job shows its latest Merge Confidence, and why it is held", async contex
   assert.match(retried("publish").textContent, /Held for human review.*earlier attempt.*Security is critical/);
   assert.doesNotMatch(retried("publish").textContent, /62%|2\/5/);
   assert.equal(retried("review"), null, "a re-run confidence step decides again");
-  assert.equal(retried("publish", false), null);
+  assert.match(retried("publish", false).textContent, /^Not held.*Not held for human review by the confidence step of an earlier attempt\./);
+  assert.doesNotMatch(retried("publish", false).textContent, /missing|not been assessed|62%/);
 });
 
 test("the job page offers Merge beside the pull request", async context => {

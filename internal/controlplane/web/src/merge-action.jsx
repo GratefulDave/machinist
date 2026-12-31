@@ -123,7 +123,10 @@ export function MergeAction({ ticket, canRun, holdShown, unassessed, reviewHref,
       </div>)}
     {(review || (offered && !confirming)) && <div className="merge-buttons">
       {reviewFirst && review}
-      {offered && !confirming && <Button ref={trigger} size="sm" {...look} onClick={() => { setError(""); setConfirming({ head_sha: job.head_sha, merge_state: job.merge_state }); }}><Mark className="size-3.5" aria-hidden="true" />{label}</Button>}
+      {/* A card does not know the assessment unless the server says so, so it
+          sends the person to the job page, where the panel decides. */}
+      {offered && compact && !ticket.assessed && <Button asChild size="sm" variant="outline"><a href={jobHref(ticket.id)}>Review</a></Button>}
+      {offered && !confirming && !(compact && !ticket.assessed) && <Button ref={trigger} size="sm" {...look} onClick={() => { setError(""); setConfirming({ head_sha: job.head_sha, merge_state: job.merge_state }); }}><Mark className="size-3.5" aria-hidden="true" />{label}</Button>}
       {!reviewFirst && review}
     </div>}
     {confirming && <div ref={confirmation} tabIndex={-1} className="merge-confirm" role="group" aria-label={`Merge pull request #${ticket.pr_number}?`}>
