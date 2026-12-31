@@ -646,6 +646,25 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 	return ticket, true
 }
 
+// ticketPRText answers with the text of the job's pull request.
+func (s *Server) ticketPRText(w http.ResponseWriter, r *http.Request, _ string) {
+	ticket, err := s.store.Ticket(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	if ticket.PRNumber == 0 {
+		writeError(w, http.StatusNotFound, errors.New("the job has no pull request to read"))
+		return
+	}
+	text, err := s.client.PRText(r.Context(), ticket.Repo, ticket.PRNumber)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, text)
+}
+
 func (s *Server) rerunTicket(w http.ResponseWriter, r *http.Request, tokenName string) {
 	ticket, ok := s.rerunTicketWithBody(w, r, r.PathValue("id"), tokenName)
 	if !ok {

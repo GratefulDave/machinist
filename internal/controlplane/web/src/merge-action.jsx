@@ -46,7 +46,7 @@ function mergeNote({ can_merge: canMerge, merge_state: state, approved_by: appro
 // says whether the pull request can merge and why not.
 // `unassessed` says Merge Confidence should be here and is not, and
 // `reviewHref` is the pull request to read first.
-export function MergeAction({ ticket, canRun, holdShown, unassessed, reviewHref, compact, onDone, onSignedOut }) {
+export function MergeAction({ ticket, canRun, holdShown, unassessed, fromText, reviewHref, compact, onDone, onSignedOut }) {
   const [sent, setSent] = useState(null);
   const [confirming, setConfirming] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -67,7 +67,7 @@ export function MergeAction({ ticket, canRun, holdShown, unassessed, reviewHref,
   const state = job.merge_state || "";
   const offered = canRun && job.can_merge && !!job.head_sha;
   const waiting = state === "waiting for CI";
-  const label = unassessed ? `Merge without assessment${waiting ? " when CI passes" : ""}`
+  const label = unassessed && !fromText ? `Merge without assessment${waiting ? " when CI passes" : ""}`
     : state.startsWith("held: ") ? "Approve and merge" : waiting ? "Merge when CI passes" : "Merge";
   // A held or unassessed pull request is read before it is merged.
   const reviewFirst = unassessed || state.startsWith("held: ");
@@ -133,7 +133,7 @@ export function MergeAction({ ticket, canRun, holdShown, unassessed, reviewHref,
       {/* A card cuts the problems to one line, so the question has them in full. */}
       {problems && compact && <p className="merge-problems">{problems}</p>}
       {problems && <p><strong>The review found open problems. Merge anyway?</strong></p>}
-      {unassessed && <p><strong>This change has not been assessed. Merge anyway?</strong></p>}
+      {unassessed && <p><strong>{fromText ? "Merge Confidence here is from the pull request text, which Machinist has not checked. Merge anyway?" : "This change has not been assessed. Merge anyway?"}</strong></p>}
       <p>Merge pull request #{ticket.pr_number} <strong>{ticket.title || ticket.id}</strong> into {ticket.base_branch ? <code>{ticket.base_branch}</code> : "the default branch"}?</p>
       <Button size="sm" {...(unassessed ? look : {})} onClick={merge} disabled={busy} aria-busy={busy || undefined}>
         {busy && <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />}

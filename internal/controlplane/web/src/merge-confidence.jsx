@@ -1,5 +1,6 @@
 import React from "react";
 import { ChevronRight, CircleCheck, CircleDashed, CirclePause, CircleX, GitMerge, TriangleAlert } from "lucide-react";
+import { MarkdownText } from "./markdown.jsx";
 import "./merge-confidence.css";
 
 const axes = [
@@ -52,40 +53,48 @@ function status(mergeState, hold, assessed) {
 // checks of Merge Confidence. `earlier` is an earlier attempt's assessment that
 // still applies, `expected` says an assessment should be here, and `ci` is a line for
 // the pull request's checks at the top of the card.
-export function MergePanel({ confidence, earlier, expected, mergeState = "", ci, children }) {
+export function MergePanel({ confidence, earlier, expected, fromText, reading, mergeState = "", ci, children }) {
   const current = readableConfidence(confidence) ? confidence : null;
   const carried = !confidence && readableConfidence(earlier) ? earlier : null;
   const unreadable = !current && !carried && !!(confidence || earlier);
   if (!current && !carried && !unreadable && !expected && !mergeState && !ci) return null;
-  const summary = current
+  // The checks of the stored assessment, or else those the text states.
+  const checks = current || fromText;
+  const percent = current ? current.confidence_pct : fromText?.percent;
+  const band = current ? current.band : fromText?.band;
+  const summary = fromText
+    ? `${percent == null ? "" : `${percent}% · `}${fromText.hold ? "Held for human review" : "Not held for human review"}, says the pull request.`
+    : reading ? "Reading Merge Confidence from the pull request."
+    : current
     ? `${current.confidence_pct}% · ${current.hold ? `Held for human review: ${holdReason(current)}` : "Not held for human review"}.`
     : carried ? carried.hold ? `Held for human review by the confidence step of an earlier attempt: ${holdReason(carried)}.`
       : "Not held for human review by the confidence step of an earlier attempt."
       : unreadable ? "Merge Confidence could not be read. This change has not been assessed."
         : expected ? "Merge Confidence is missing. This change has not been assessed." : "";
-  const [tone, word, Icon] = status(mergeState, current?.hold || carried?.hold || unreadable, current || carried);
-  const attention = current ? axes.filter(([key]) => current.axes[key].status !== "ok").length : 0;
-  return <section className="merge-panel" data-tone={tone} data-band={current?.band} aria-labelledby="job-merge-panel">
+  const [tone, word, Icon] = status(mergeState, checks?.hold || carried?.hold || unreadable, checks || carried);
+  const attention = checks ? axes.filter(([key]) => checks.axes[key].status !== "ok").length : 0;
+  return <section className="merge-panel" data-tone={tone} data-band={band || undefined} aria-labelledby="job-merge-panel">
     <h2 id="job-merge-panel" className="merge-panel-status"><Icon className="size-4" aria-hidden="true" />{word}<span className="sr-only">: merge status</span></h2>
     <div className="merge-card">
       {ci}
       {summary && <div className="merge-card-head">
         <p className="merge-confidence-overall">{summary}</p>
-        {current && <span className="merge-badge" data-level={current.band === "high" ? "ok" : current.band === "medium" ? "caution" : "critical"}>{bands[current.band]} confidence</span>}
+        {band && <span className="merge-badge" data-level={band === "high" ? "ok" : band === "medium" ? "caution" : "critical"}>{bands[band]} confidence</span>}
       </div>}
+      {fromText && <p className="merge-source">From the pull request text{fromText.at && <>, last changed <time dateTime={fromText.at}>{new Date(fromText.at).toLocaleString()}</time></>}. Machinist has not checked it.</p>}
       {children}
     </div>
-    {current && <details className="merge-confidence" open>
+    {checks && <details className="merge-confidence" open>
       <summary>
         <span className="merge-confidence-title">
           <h3>Merge confidence</h3>
           <span>{attention === 0 ? "All checks passed" : attention === 1 ? "1 check needs review" : `${attention} checks need review`}</span>
         </span>
-        <span className="merge-squares" aria-hidden="true">{axes.map(([key]) => <span key={key} data-level={current.axes[key].status} />)}</span>
+        <span className="merge-squares" aria-hidden="true">{axes.map(([key]) => <span key={key} data-level={checks.axes[key].status} />)}</span>
         <ChevronRight className="size-4 merge-chevron" aria-hidden="true" />
       </summary>
       <ul role="list">{axes.map(([key, label]) => {
-        const axis = current.axes[key];
+        const axis = checks.axes[key];
         const [name, StatusIcon] = statuses[axis.status];
         return <li key={key} data-level={axis.status}>
           <StatusIcon className="size-4 merge-check-icon" aria-hidden="true" />
@@ -94,6 +103,10 @@ export function MergePanel({ confidence, earlier, expected, mergeState = "", ci,
           {axis.reason && <p>{axis.reason}</p>}
         </li>;
       })}</ul>
+    </details>}
+    {fromText?.review && <details className="merge-findings" open>
+      <summary>Review findings</summary>
+      <MarkdownText text={fromText.review} />
     </details>}
   </section>;
 }

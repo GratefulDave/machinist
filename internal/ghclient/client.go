@@ -381,19 +381,29 @@ func (c *Client) RemoveLabel(ctx context.Context, repository string, number int,
 	return err
 }
 
-// PRBody reads the text of a PR.
-func (c *Client) PRBody(ctx context.Context, repository string, number int) (string, error) {
+// PRText is a pull request's text and when it last changed.
+type PRText struct {
+	Body      string    `json:"body"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// PRText reads the text of a PR.
+func (c *Client) PRText(ctx context.Context, repository string, number int) (PRText, error) {
+	var text PRText
 	if err := validRepository(repository); err != nil {
-		return "", err
+		return text, err
 	}
 	output, err := c.run(ctx, repository, "read pull request text", nil, "api", "--method", "GET", fmt.Sprintf("repos/%s/pulls/%d", repository, number))
 	if err != nil {
-		return "", err
+		return text, err
 	}
-	var pr struct {
-		Body string `json:"body"`
-	}
-	return pr.Body, decode("read pull request text", output, &pr)
+	return text, decode("read pull request text", output, &text)
+}
+
+// PRBody reads the text of a PR.
+func (c *Client) PRBody(ctx context.Context, repository string, number int) (string, error) {
+	text, err := c.PRText(ctx, repository, number)
+	return text.Body, err
 }
 
 // SetPRBody replaces the text of a PR.

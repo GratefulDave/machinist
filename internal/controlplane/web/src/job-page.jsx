@@ -16,6 +16,7 @@ import { executionDuration, gateDecisionNote, groupExecutions, latestAction, noS
 import { Button } from "@/components/ui/button";
 import { CILine } from "./ci-line.jsx";
 import { MergeAction } from "./merge-action.jsx";
+import { textConfidence, usePRText } from "./pr-confidence.js";
 import { ErrorBanner } from "@/components/ui/error-banner";
 
 const pollMillis = 2000;
@@ -816,7 +817,7 @@ function CopyJobID({ jobID }) {
   </div>;
 }
 
-export function JobView({ detail, role = "admin", error = "", onRetry, retrying = false, onChange, onSignedOut }) {
+export function JobView({ detail, role = "admin", error = "", onRetry, retrying = false, onChange, onSignedOut, prText }) {
   const canRun = role !== "viewer";
   const isAdmin = role === "admin";
   const { ticket, entries = [], runs = [], figures = null, steps: presetSteps = [], waiting_for: waitingFor = [], waiting_for_labels: waitingForLabels = [], runs_on: detailRunsOn = [], parent_id: detailParentID = "", children = [] } = detail;
@@ -861,10 +862,15 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
   // assessment its pipeline promises.
   const expected = !assessment && !!pr && (finished || ticket.can_merge) && presetSteps.some(step => (step.name || step) === "confidence");
   const unassessed = assessment ? !readableConfidence(assessment) : expected;
+  // With nothing stored, the pull request's own table is shown.
+  const readText = usePRText(ticket, !assessment && !!pr);
+  const text = assessment ? null : prText ?? readText;
+  const parsed = text?.body ? textConfidence(text.body) : null;
+  const fromText = parsed && { ...parsed, at: text.updated_at };
   // The card stands in for any copy of its table in what the agents wrote.
   const shown = readableConfidence(confidence) ? withoutConfidenceReport : text => text;
   const resultText = shown(result);
-  const mergeAction = <MergeAction ticket={ticket} canRun={canRun} holdShown={!unassessed && !!assessment?.hold} unassessed={unassessed} reviewHref={pr} onDone={onChange} onSignedOut={onSignedOut} />;
+  const mergeAction = <MergeAction ticket={ticket} canRun={canRun} holdShown={!unassessed && !!assessment?.hold} unassessed={unassessed} fromText={!!fromText} reviewHref={pr} onDone={onChange} onSignedOut={onSignedOut} />;
   return <div className="page job-page">
     <a className="back-link" href="#/jobs"><ArrowLeft className="size-3.5" aria-hidden="true" />Jobs</a>
     {error && <ErrorBanner message={error} onRetry={onRetry} retrying={retrying} />}
@@ -898,7 +904,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
     </dl>
     {/* The panel comes first: on top when narrow, a column on the right when wide. */}
     <div className="job-body">
-      <MergePanel confidence={confidence} earlier={earlier} expected={expected} mergeState={ticket.merge_state} ci={ticket.ci && ticket.pr_state === "open" ? <CILine ticket={ticket} list /> : null}>{mergeAction}</MergePanel>
+      <MergePanel confidence={confidence} earlier={earlier} expected={expected} fromText={fromText} reading={expected && text === null} mergeState={ticket.merge_state} ci={ticket.ci && ticket.pr_state === "open" ? <CILine ticket={ticket} list /> : null}>{mergeAction}</MergePanel>
       <div className="job-main">
       {waitingWarning && <p className="page-warning" role="status">{waitingWarning}</p>}
       {state === "waiting" && <GatePanel key={`${ticket.id}:${ticket.gate?.step || ""}`} ticket={ticket} canRun={canRun} onDone={onChange} onSignedOut={onSignedOut} />}
