@@ -488,7 +488,8 @@ span.retry-as-new { display: inline-flex; }
 .markdown p, .markdown li { white-space: pre-line; }
 /* An item of a spaced-out list holds paragraphs; the line breaks around them are
    the HTML's, not the writer's. */
-.markdown li:has(> p) { white-space: normal; }
+.markdown li:has(> p, > ul, > ol) { white-space: normal; }
+.markdown li > :is(ul, ol) { margin-top: 4px; }
 .markdown h1, .markdown h2, .markdown h3, .markdown h4, .markdown h5, .markdown h6 { color: var(--foreground); font-size: 1em; font-weight: 600; line-height: 1.4; }
 .markdown h1 { font-size: 1.25em; }
 .markdown h2 { font-size: 1.12em; }
