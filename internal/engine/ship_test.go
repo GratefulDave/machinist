@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -618,6 +619,36 @@ func TestPRStewardRequeuesMergeConflicts(t *testing.T) {
 				t.Fatalf("final = %+v, merged = %v", final, pull.merged)
 			}
 		})
+	}
+}
+
+// Each merge ahead of a queued pull request can put it in conflict again. Only
+// conflicts the steward failed to resolve use up its retries.
+func TestPRStewardResolvesEveryNewConflictOfAQueuedPullRequest(t *testing.T) {
+	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
+	e.StewardRetries = 1
+	pull.pr.IsDraft = true
+	pull.checks = nil
+	for i := range 4 {
+		pull.pr.MergeStateStatus = "BLOCKED"
+		checkPRs(t, e)
+		pull.pr.MergeStateStatus = "DIRTY"
+		checkPRs(t, e)
+		if got := ticketOf(t, e, ticket.ID); got.State != tickets.StateWorking || got.StewardRetries != 1 {
+			t.Fatalf("conflict %d: ticket = %+v", i, got)
+		}
+		run := assignRun(t, e)
+		pull.pr.HeadRefOid = fmt.Sprintf("resolved%d", i)
+		completion := succeed(protocol.OutcomeNoChange, "Resolved conflict")
+		completion.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: pull.pr.HeadRefOid}
+		if err := e.Complete(t.Context(), run.RunID, completion); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The last resolution never cleared the conflict, so a person takes over.
+	checkPRs(t, e)
+	if got := ticketOf(t, e, ticket.ID); got.State != tickets.StatePRReady || got.Shipping != "" {
+		t.Fatalf("unresolved conflict: ticket = %+v", got)
 	}
 }
 

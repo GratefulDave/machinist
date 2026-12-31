@@ -113,6 +113,9 @@ type Watch struct {
 	// UnknownSince is when LookOnce first waited on GitHub reporting
 	// MergeStateStatus == "UNKNOWN" after checks had passed.
 	UnknownSince time.Time `json:"unknown_since,omitzero"`
+	// Mergeable is set once GitHub reported the pull request free of conflicts,
+	// so a later conflict comes from a change on the base branch.
+	Mergeable bool `json:"mergeable,omitempty"`
 }
 
 // NewWatch starts watching a pull request a run handed over. autoMerge is
@@ -155,6 +158,9 @@ type Steward struct {
 	Detail string
 	// PRURL is the pull request's URL.
 	PRURL string
+	// NewConflict is true when a change on the base branch caused the conflict,
+	// rather than an earlier attempt leaving it unresolved.
+	NewConflict bool
 }
 
 // Look is what one look at a pull request found.
@@ -213,6 +219,10 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 	}
 	if pr.MergeStateStatus == "DIRTY" {
 		return mergeConflict(pr, watch, baseConflictMessage(watch.BaseBranch)), nil
+	}
+	if pr.MergeStateStatus != "UNKNOWN" && pr.MergeStateStatus != "BEHIND" {
+		// GitHub can report a branch as behind before it sees a conflict.
+		watch.Mergeable = true
 	}
 	// Checks for a recent push, label or ready mark may not have registered.
 	settling := now.Sub(pr.UpdatedAt) < StartGrace
@@ -406,9 +416,10 @@ func mergeConflict(pr PullRequest, watch Watch, detail string) Look {
 	result := leaveOpen(pr, detail)
 	result.Watch = watch
 	result.Steward = &Steward{
-		Reason: StewardMergeConflict,
-		Detail: detail,
-		PRURL:  pr.URL,
+		Reason:      StewardMergeConflict,
+		Detail:      detail,
+		PRURL:       pr.URL,
+		NewConflict: watch.Mergeable,
 	}
 	return result
 }

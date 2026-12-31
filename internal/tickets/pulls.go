@@ -210,13 +210,16 @@ func (s *Store) SetShipping(ctx context.Context, listed Ticket, shipped Shipped)
 type StewardRequeueRequest struct {
 	// MaxRetries is the configured automatic steward retry cap.
 	MaxRetries int
+	// NewConflict starts the count again, for a merge conflict that a change
+	// on the base branch caused.
+	NewConflict bool
 	// Prompt is the system timeline and follow-up instructions entry added as
 	// EntryCI so the next run sees what failed and how to fix it.
 	Prompt string
 }
 
 // StewardRequeue clears a waiting pull request's shipping watch, increments
-// its persisted steward_retries count, appends the steward timeline/prompt
+// its persisted steward_retries count (or restarts it for a new conflict), appends the steward timeline/prompt
 // entry, and returns the ticket to working on the same branch without
 // recording a human touch (TouchRerun). It returns false without modifying the
 // ticket when the ticket has changed since listed, already has an active run,
@@ -234,7 +237,11 @@ func (s *Store) StewardRequeue(ctx context.Context, listed Ticket, request Stewa
 		if ticket.State != StatePRReady || ticket.Shipping == "" || !sameTime(ticket.PRStateAt, listed.PRStateAt) {
 			return nil
 		}
-		if request.MaxRetries <= 0 || ticket.StewardRetries >= request.MaxRetries {
+		attempt := ticket.StewardRetries + 1
+		if request.NewConflict {
+			attempt = 1
+		}
+		if attempt > request.MaxRetries {
 			return nil
 		}
 		otherWorking, err := hasOtherWorkingScheduleTicket(ctx, tx, ticket)
@@ -255,7 +262,7 @@ func (s *Store) StewardRequeue(ctx context.Context, listed Ticket, request Stewa
 		if err = insertEntry(ctx, tx, ticket.ID, EntryCI, authorMachinist, request.Prompt, nil, now); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,pr_state=NULL,pr_state_at=NULL,shipping=NULL,merge_gate_decision='',merge_gate_risk='',merge_gate_reason='',resume_from_step='',resume_checkpoint_run='',steward_retries=steward_retries+1,updated_at=? WHERE id=?`, StateWorking, stamp(now), ticket.ID); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,pr_state=NULL,pr_state_at=NULL,shipping=NULL,merge_gate_decision='',merge_gate_risk='',merge_gate_reason='',resume_from_step='',resume_checkpoint_run='',steward_retries=?,updated_at=? WHERE id=?`, StateWorking, attempt, stamp(now), ticket.ID); err != nil {
 			return err
 		}
 		updated, err = loadTicket(ctx, tx, ticket.ID)

@@ -657,7 +657,10 @@ of immediately failing or abandoning it:
 - Up to `github.steward_retries` times per job (default `2`, `0` disables, max `5`, persisted
   in the database across control-plane restarts), the control plane clears the old check watch,
   records a timeline entry naming the failed check or conflict, and requeues a follow-up run on
-  the **same branch**.
+  the **same branch**. A conflict on a pull request that GitHub had reported free of
+  conflicts comes from another merge, so it starts the count again. A pull request that
+  waits in a queue can then meet any number of conflicts, and only one the steward fails to
+  resolve uses up its retries.
 - The follow-up prompt tells the agent to fetch `origin`, merge the job's target base ref (`origin/<base_branch>` when `base_branch` is set, or `origin/HEAD` otherwise), resolve any
   conflicts, inspect and fix the failing check, run local checks, and commit on the branch so
   the run pushes the update and re-runs `merge-gate` (and `review`, when configured).

@@ -291,12 +291,16 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 		}
 		defer finish()
 		maxRetries := e.stewardRetries()
-		if maxRetries > 0 && ticket.StewardRetries < maxRetries {
+		if maxRetries > 0 && (look.Steward.NewConflict || ticket.StewardRetries < maxRetries) {
 			attempt := ticket.StewardRetries + 1
+			if look.Steward.NewConflict {
+				attempt = 1
+			}
 			prompt := stewardPrompt(ticket.Repo, number, attempt, maxRetries, ticket.BaseBranch, look.Steward)
 			_, requeued, err := e.Store.StewardRequeue(ctx, ticket, tickets.StewardRequeueRequest{
-				MaxRetries: maxRetries,
-				Prompt:     prompt,
+				MaxRetries:  maxRetries,
+				NewConflict: look.Steward.NewConflict,
+				Prompt:      prompt,
 			})
 			if err != nil {
 				return err
@@ -305,6 +309,10 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 				e.logf("machinist: job %s: pull request #%d: steward attempt %d/%d: %s; requeueing\n",
 					ticket.ID, number, attempt, maxRetries, stewardLogReason(look.Steward))
 				return nil
+			}
+			if look.Steward.NewConflict {
+				// Something else is running or the job changed: look again later.
+				return persistWatch()
 			}
 			current, proceed, err := reloadStewardFallback(ctx, e.Store.Ticket, ticket, maxRetries)
 			if err != nil {
