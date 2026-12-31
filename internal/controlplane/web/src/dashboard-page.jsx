@@ -3,7 +3,7 @@ import { ChartColumn, ChevronRight, Plus, RefreshCw, RotateCcw } from "lucide-re
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { Select } from "@/components/ui/select";
-import { harnessLabel } from "./agents.js";
+import { agentHarness } from "./agents.js";
 import { api, SignedOutError } from "./api.js";
 import { HarnessMark } from "./harness-mark.jsx";
 import { Source } from "./source-mark.jsx";
@@ -229,7 +229,7 @@ function ModelName({ entry }) {
     <HarnessMark harness={entry.harness} className="size-3.5" />
     <span className="model-cell-text">
       <span className="model-cell-name">{modelLabel(entry)}</span>
-      <span className="model-cell-harness">{harnessLabel(entry.harness)}</span>
+      <span className="model-cell-harness">{agentHarness(entry)}</span>
     </span>
   </span>;
 }
@@ -357,7 +357,7 @@ function ModelsTab({ current }) {
           </tr>
         </thead>
         <tbody>
-          {rows.map(row => <tr key={`${row.step || ""}:${row.harness}:${row.model}`}>
+          {rows.map(row => <tr key={`${row.step || ""}:${row.harness}:${row.model}:${row.command || ""}`}>
             {byStep && <td className="model-step-cell"><span className="step-tag">{row.step}</span></td>}
             <th scope="row"><ModelName entry={row} /></th>
             <td>{formatCount(row.runs)} / {formatCount(row.steps)}</td>
@@ -437,7 +437,7 @@ function SpendingTab({ current }) {
       {modelsBySpend.length ? <div className="table-scroll">
         <table>
           <thead><tr><th scope="col">Harness &amp; model</th><th scope="col">Steps</th><th scope="col">Total spend</th><th scope="col">Median cost</th><th scope="col">Tokens</th><th scope="col">{current.estimated_cost > 0 ? "Share of spend and estimates" : "Share of spend"}</th></tr></thead>
-          <tbody>{modelsBySpend.map(row => <tr key={`${row.harness}:${row.model}`}>
+          <tbody>{modelsBySpend.map(row => <tr key={`${row.harness}:${row.model}:${row.command || ""}`}>
             <th scope="row"><ModelName entry={row} /></th>
             <td>{formatCount(row.steps)}</td>
             <td><SpendCell entry={row} /></td>

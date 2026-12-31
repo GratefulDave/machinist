@@ -7,7 +7,7 @@ import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/utils";
 import { api, SignedOutError } from "./api.js";
 import { AgentBadge, AgentBadges } from "./agent-badge.jsx";
-import { agentSummary, harnessLabel } from "./agents.js";
+import { agentHarness, agentSummary, harnessLabel, ompProfile } from "./agents.js";
 import { relativeTime } from "./display.jsx";
 import { HarnessMark } from "./harness-mark.jsx";
 import { pipelineInputs } from "./new-job.js";
@@ -779,7 +779,7 @@ function StepInspector({ step, index, agentsByName, onClose }) {
           <span className="inspector-file-label"><code>{fileAgent?.source || `factory/agents/${stepAgent.name}.md`}</code></span>
           <AgentBadge agent={stepAgent} />
           {overridden && <span className="pill pill-info">Overridden</span>}
-          {overridden && fileAgent && <span className="ticket-meta">File default: {harnessLabel(fileAgent.harness)}{fileAgent.model ? ` · ${fileAgent.model}` : " default"}</span>}
+          {overridden && fileAgent && <span className="ticket-meta">File default: {agentHarness(fileAgent)}{fileAgent.model || ompProfile(fileAgent) ? ` · ${fileAgent.model || ompProfile(fileAgent)}` : " default"}</span>}
         </div>
         {frontMatter && <div className="inspector-block">
           <h4 className="label">Front matter</h4>
@@ -824,8 +824,8 @@ function AgentGroupRow({ group, fileAgentsByName }) {
         </>
         : <span className="agent-row-summary">
           {primary.model
-            ? <span className="ticket-meta">{harnessLabel(primary.harness)} · <code>{primary.model}</code></span>
-            : <span className="ticket-meta">{agentSummary(primary)}</span>}
+            ? <span className="ticket-meta">{agentHarness(primary)} · <code>{primary.model}</code></span>
+            : <span className="ticket-meta">{[ompProfile(primary) && agentHarness(primary), agentSummary(primary) || agentHarness(primary)].filter(Boolean).join(" · ")}</span>}
           <span className="ticket-meta agent-row-usage">{usageLabel}</span>
         </span>}
     </button>
@@ -843,12 +843,12 @@ function AgentGroupRow({ group, fileAgentsByName }) {
               <div className="inspector-agent-head">
                 <HarnessMark harness={variant.harness} className="size-4" />
                 <code>{variant.source || `factory/agents/${variant.name}.md`}</code>
-                <span className="ticket-meta">{variant.model ? `${harnessLabel(variant.harness)} · ${variant.model}` : agentSummary(variant)}</span>
+                <span className="ticket-meta">{variant.model || ompProfile(variant) ? `${agentHarness(variant)} · ${agentSummary(variant)}` : agentSummary(variant) || agentHarness(variant)}</span>
               </div>
               {frontMatter && <pre className="inspector-code">{`---\n${frontMatter}\n---`}</pre>}
               {variantUses.length > 0 && <ul className="inspector-uses">{variantUses.map((use, idx) => <li key={`${use.pipeline}-${use.step}-${idx}`}>
                 <span className="inspector-use-target"><code>{use.pipeline}</code>{use.step && <><span>→</span><code>{use.step}</code></>}</span>
-                <AgentBadge agent={{ name: variant.name, harness: use.harness, model: use.model }} step={use.step || variant.name} />
+                <AgentBadge agent={{ name: variant.name, harness: use.harness, model: use.model, command: use.harness === variant.harness ? variant.command : "" }} step={use.step || variant.name} />
                 {agentOverridden(use, variant) && <span className="pill pill-info">Overridden</span>}
               </li>)}</ul>}
             </li>;
@@ -857,7 +857,7 @@ function AgentGroupRow({ group, fileAgentsByName }) {
         : <>
           <div className="inspector-agent-head">
             <span className="inspector-file-label"><code>{primary.source || `factory/agents/${primary.name}.md`}</code></span>
-            <span className="ticket-meta">{harnessLabel(primary.harness)}{primary.model ? ` · ${primary.model}` : " default"}</span>
+            <span className="ticket-meta">{agentHarness(primary)}{primary.model || ompProfile(primary) ? ` · ${primary.model || ompProfile(primary)}` : " default"}</span>
           </div>
           {agentFrontMatter(primary) && <div className="inspector-block">
             <h3 className="label">Front matter</h3>
@@ -870,7 +870,7 @@ function AgentGroupRow({ group, fileAgentsByName }) {
               const usePipeline = use.pipeline || use.preset || "";
               return <li key={`${usePipeline}-${use.step}-${idx}`}>
                 <span className="inspector-use-target"><code>{usePipeline}</code>{use.step && <><span>→</span><code>{use.step}</code></>}</span>
-                <AgentBadge agent={{ name: fileAgent.name, harness: use.harness, model: use.model }} step={use.step || fileAgent.name} />
+                <AgentBadge agent={{ name: fileAgent.name, harness: use.harness, model: use.model, command: use.harness === fileAgent.harness ? fileAgent.command : "" }} step={use.step || fileAgent.name} />
                 {agentOverridden(use, fileAgent) && <span className="pill pill-info">Overridden</span>}
               </li>;
             })}</ul>

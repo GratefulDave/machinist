@@ -5,6 +5,26 @@ export function harnessLabel(harness = "") {
   return harnesses[harness] || harness;
 }
 
+// The profiles the factory's omp-<name>.sh commands run omp with, where they
+// differ from the name. omp-default.sh sets none.
+const ompProfiles = { astra: "openai-astra", sol: "openai-sol", terra: "openai-terra", luna: "openai-luna", default: "" };
+
+// isOmp is whether an agent runs Oh My Pi: the pi harness with an omp command.
+function isOmp(agent) {
+  return agent?.harness === "pi" && /^omp\b/.test(agent.command?.split("/").pop() || "");
+}
+
+export function ompProfile(agent) {
+  if (!isOmp(agent)) return "";
+  const name = agent.command.split("/").pop().replace(/^omp-?|\.sh$/g, "");
+  return ompProfiles[name] ?? name;
+}
+
+// agentHarness names what an agent or a stats row runs on.
+export function agentHarness(agent) {
+  return isOmp(agent) ? "Oh My Pi" : harnessLabel(agent.harness);
+}
+
 // harnessList names harnesses for a sentence: "Codex", "Antigravity and Codex".
 export function harnessList(names = []) {
   const labels = names.map(harnessLabel);
@@ -28,29 +48,32 @@ export function waitingForRunner(harnesses = [], labels = []) {
   return parts.length ? `Waiting for a runner with ${parts.join(" and ")}` : "Waiting for a runner";
 }
 
-// agentSummary says what runs an agent: its model, or "default model" when
-// neither the agent, the harness nor its settings name one.
+// agentSummary says what runs an agent: its model, else the omp profile, or
+// "default model" when neither the agent, the harness nor its settings name
+// one. An omp agent with no profile has nothing to add to its name.
 export function agentSummary(agent) {
-  return agent.model || "default model";
+  return agent.model || ompProfile(agent) || (isOmp(agent) ? "" : "default model");
 }
 
 // runsOn names the program that runs an agent: the command its file sets, such
 // as omp-astra.sh, else its harness.
 export function runsOn(agent) {
-  return agent.command ? agent.command.split("/").pop() : harnessLabel(agent.harness);
+  return agent.command && !isOmp(agent) ? agent.command.split("/").pop() : agentHarness(agent);
 }
 
 // modelNote says where an agent's model came from, when the harness named it
 // or its settings file did.
 function modelNote(agent) {
   if (agent.model_source === "reported") return `. Model reported by ${runsOn(agent)}`;
-  if (agent.model_source === "settings") return `. Model read from the ${harnessLabel(agent.harness)} settings file`;
+  if (agent.model_source === "settings") return `. Model read from the ${agentHarness(agent)} settings file`;
   return "";
 }
 
 // agentTitle is the full description, for a tooltip or a screen reader.
 export function agentTitle(agent) {
-  return `Agent ${agent.name}, on ${runsOn(agent)}, ${agent.model ? `model ${agent.model}` : "default model"}${modelNote(agent)}`;
+  const profile = ompProfile(agent);
+  const model = agent.model ? `model ${agent.model}` : profile ? `profile ${profile}` : "default model";
+  return `Agent ${agent.name}, on ${runsOn(agent)}, ${model}${modelNote(agent)}`;
 }
 
 // pipelineAgents lists each agent a pipeline runs once, in the order its steps

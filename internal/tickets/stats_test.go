@@ -227,6 +227,32 @@ func TestStatsMeasureTheWayToMergeAndThePeopleItNeeded(t *testing.T) {
 
 // An estimate stands in for a missing cost, so only spend with neither, or
 // with part of its tokens unpriced, keeps a total incomplete.
+// Oh My Pi rows carry their omp script, which names them until a model is reported.
+func TestStatsModelRowsCarryTheOmpCommand(t *testing.T) {
+	store := openStore(t)
+	for i, agent := range []protocol.Agent{
+		{Name: "implement-astra", Harness: "pi", Command: "omp-astra.sh"},
+		{Name: "implement-sol", Harness: "pi", Command: "omp-sol.sh"},
+		{Name: "review-pi", Harness: "pi"},
+		{Name: "implement-agy-orch-neon-hydrogen", Harness: "agy", Command: "agy-orch-neon-hydrogen.sh"},
+	} {
+		runTo(t, store, createTicket(t, store, fmt.Sprintf("api:omp-%d", i)), Transition{State: StateDone},
+			protocol.StageResult{Name: "implement", State: RunSucceeded, Agents: []protocol.Agent{agent}})
+	}
+	stats, err := store.Stats(t.Context(), 7, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, row := range stats.Models {
+		got = append(got, row.Harness+" "+row.Command)
+	}
+	slices.Sort(got)
+	if want := []string{"agy ", "pi ", "pi omp-astra.sh", "pi omp-sol.sh"}; !slices.Equal(got, want) {
+		t.Fatalf("model rows = %q, want %q", got, want)
+	}
+}
+
 func TestStatsCostUnknownCountsOnlySpendWithNoCostOrEstimate(t *testing.T) {
 	store := openStore(t)
 	agy := []protocol.Agent{{Name: "coder", Harness: "agy", Model: "gemini-4-neon-high"}}

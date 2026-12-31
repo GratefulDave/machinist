@@ -1,5 +1,5 @@
 // Helpers for the dashboard. They take the /api/v1/stats reply.
-import { harnessLabel } from "./agents.js";
+import { agentHarness, ompProfile } from "./agents.js";
 import { formatDuration } from "./jobs.js";
 
 export const ranges = [7, 14, 30];
@@ -152,7 +152,9 @@ export function monthLabel(month) {
 
 // modelLabel names a model, or "default model" when a step recorded none.
 export function modelLabel(entry) {
-  return entry?.model || "default model";
+  if (entry?.model) return entry.model;
+  const omp = agentHarness(entry || {}) === "Oh My Pi";
+  return omp ? ompProfile(entry) || "Oh My Pi" : "default model";
 }
 
 // monthSpendOf reads month_spend from /api/v1/stats, falling back to range

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"path"
 	"slices"
 	"sort"
 	"strings"
@@ -163,9 +164,11 @@ type MonthSpend struct {
 // ModelStats summarises one harness and model across the selected range.
 // When Step is non-empty, the figures cover that step only.
 type ModelStats struct {
-	Step           string   `json:"step,omitempty"`
-	Harness        string   `json:"harness"`
-	Model          string   `json:"model"`
+	Step    string `json:"step,omitempty"`
+	Harness string `json:"harness"`
+	Model   string `json:"model"`
+	// Command is the omp script of an Oh My Pi row.
+	Command        string   `json:"command,omitempty"`
 	Runs           int      `json:"runs"`
 	Steps          int      `json:"steps"`
 	Passed         int      `json:"passed"`
@@ -740,6 +743,17 @@ type modelKey struct {
 	step    string
 	harness string
 	model   string
+	// command is set only for Oh My Pi, which the pi harness runs.
+	command string
+}
+
+// ompCommand is the omp script an agent runs through the pi harness, if any.
+func ompCommand(agent protocol.Agent) string {
+	name := path.Base(agent.Command)
+	if agent.Harness != "pi" || !strings.HasPrefix(name, "omp") {
+		return ""
+	}
+	return name
 }
 
 type ticketOutcome struct {
@@ -827,7 +841,7 @@ func (s *Store) modelStats(ctx context.Context, stats *Stats, first time.Time, r
 			if a.Harness == "" {
 				continue
 			}
-			k := modelKey{harness: a.Harness, model: a.Model}
+			k := modelKey{harness: a.Harness, model: a.Model, command: ompCommand(a)}
 			if _, ok := seen[k]; ok {
 				continue
 			}
@@ -896,7 +910,7 @@ func (s *Store) modelStats(ctx context.Context, stats *Stats, first time.Time, r
 
 		for _, pair := range unique {
 			record(get(overall, pair))
-			record(get(byStep, modelKey{step: stepName, harness: pair.harness, model: pair.model}))
+			record(get(byStep, modelKey{step: stepName, harness: pair.harness, model: pair.model, command: pair.command}))
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -908,6 +922,7 @@ func (s *Store) modelStats(ctx context.Context, stats *Stats, first time.Time, r
 			Step:           acc.key.step,
 			Harness:        acc.key.harness,
 			Model:          acc.key.model,
+			Command:        acc.key.command,
 			Runs:           len(acc.runs),
 			Steps:          acc.steps,
 			Passed:         acc.passed,

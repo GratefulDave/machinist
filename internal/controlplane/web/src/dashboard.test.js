@@ -32,6 +32,12 @@ test("numbers read plainly, and missing ones say so", () => {
   assert.equal(formatTokens(4_100_000), "4.1M");
 });
 
+test("an Oh My Pi row without a reported model is named by its profile", () => {
+  assert.equal(modelLabel({ harness: "pi", model: "", command: "omp-astra.sh" }), "openai-astra");
+  assert.equal(modelLabel({ harness: "pi", model: "", command: "omp-default.sh" }), "Oh My Pi");
+  assert.equal(modelLabel({ harness: "pi", model: "" }), "default model");
+});
+
 test("spend formatting never presents unknown-cost harnesses as $0.00", () => {
   assert.equal(formatUSD(0.004), "$0.004");
   assert.equal(formatUSD(0.42), "$0.42");
