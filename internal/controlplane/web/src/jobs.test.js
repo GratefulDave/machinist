@@ -302,3 +302,9 @@ test("merge gate helpers normalize risk levels, decisions, and absent verdicts",
   assert.equal(mergeGate({}), null);
   assert.equal(mergeGate({ merge_gate_decision: "", merge_gate_risk: "  ", merge_gate_reason: "  " }), null);
 });
+
+test("a pull request held only by a label needs you, not CI", () => {
+  const ticket = { id: "held", state: "pr_ready", pr_number: 7, pr_state: "open", merge_state: 'held: the pull request has the label "hold"', shipping: '{"hold":"","on_hold":"the pull request has the label \\"hold\\""}' };
+  assert.equal(jobState(ticket), "needs_you");
+  assert.deepEqual(boardOf([ticket]).needs_you.map(job => job.ticket.id), ["held"]);
+});

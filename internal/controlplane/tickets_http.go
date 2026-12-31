@@ -593,6 +593,8 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 		FromStep string `json:"from_step"`
 		// Comment is what the person tells the next run.
 		Comment string `json:"comment"`
+		// PRNumber, when sent, is the pull request the comment was written about.
+		PRNumber int `json:"pr_number"`
 	}
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
@@ -607,6 +609,18 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 		if fromStep != "" {
 			writeError(w, http.StatusBadRequest, errors.New("send a comment or from_step, not both"))
 			return tickets.Ticket{}, false
+		}
+		if request.PRNumber != 0 {
+			// A reply to a merged pull request would open a new one.
+			seen, err := s.store.Ticket(r.Context(), id)
+			if err != nil {
+				writeTicketError(w, err)
+				return tickets.Ticket{}, false
+			}
+			if seen.PRNumber != request.PRNumber || seen.PRState == tickets.PRMerged || seen.MergedAt != nil {
+				writeError(w, http.StatusConflict, fmt.Errorf("pull request #%d was merged or replaced since the page was loaded; reload it", request.PRNumber))
+				return tickets.Ticket{}, false
+			}
 		}
 		ticket, err := s.store.Reply(r.Context(), id, tokenName, []tickets.Comment{{Body: comment}})
 		if err != nil {

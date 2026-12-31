@@ -16,8 +16,10 @@ export const stateLabels = {
 // auto-merge rather than held for human review. A JSON-encoded ship.Watch with
 // an empty or absent hold means Machinist will merge once checks pass.
 export function isWaitingForCI(ticket) {
-  if (ticket?.state === "pr_ready" && ticket.merge_state === "waiting for CI") return true;
-  if (ticket?.state !== "pr_ready" || typeof ticket.shipping !== "string" || !ticket.shipping) return false;
+  if (ticket?.state !== "pr_ready") return false;
+  // The server's answer counts a hold label, which shipping alone does not.
+  if (ticket.merge_state) return ticket.merge_state === "waiting for CI";
+  if (typeof ticket.shipping !== "string" || !ticket.shipping) return false;
   try {
     const parsed = JSON.parse(ticket.shipping);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;

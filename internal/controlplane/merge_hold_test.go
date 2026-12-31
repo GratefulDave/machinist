@@ -694,3 +694,18 @@ func TestAHoldLabelThatStaysIsReported(t *testing.T) {
 	j.check()
 	j.wantMerged(true)
 }
+
+// The job page reads the pull request's text, and an answer to it is refused
+// once it was written about another pull request.
+func TestPRTextAndAnswerNameThePullRequest(t *testing.T) {
+	j := newPRJob(t)
+	j.github.SetPRText(7, "## Summary\n\nRows are ordered.")
+	j.work(protocol.Ship{})
+	path := "/api/v1/tickets/" + j.id
+	if resp, body := j.call(t, http.MethodGet, path+"/pr-text", j.token, nil); resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "Rows are ordered.") {
+		t.Fatalf("pr-text = %d: %s", resp.StatusCode, body)
+	}
+	if resp, body := j.call(t, http.MethodPost, path+"/rerun", j.token, map[string]any{"comment": "Yes.", "pr_number": 6}); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("rerun = %d: %s", resp.StatusCode, body)
+	}
+}

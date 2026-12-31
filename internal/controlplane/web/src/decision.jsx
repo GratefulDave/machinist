@@ -18,7 +18,7 @@ export function CardQuestion({ ticket }) {
 }
 
 // SendBack runs the job again on the same pull request with the person's words.
-function SendBack({ ticket, asked, words, setWords, labelled, onDone, onSignedOut }) {
+function SendBack({ ticket, asked, words, setWords, labelled, held, onDone, onSignedOut }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   async function send(event) {
@@ -29,7 +29,7 @@ function SendBack({ ticket, asked, words, setWords, labelled, onDone, onSignedOu
     setError("");
     try {
       const comment = asked ? `The question was: ${asked}\nMy answer: ${answer}` : answer;
-      await api(`/api/v1/tickets/${encodeURIComponent(ticket.id)}/rerun`, { method: "POST", body: { comment } });
+      await api(`/api/v1/tickets/${encodeURIComponent(ticket.id)}/rerun`, { method: "POST", body: { comment, ...(ticket.pr_number > 0 && { pr_number: ticket.pr_number }) } });
       setWords("");
       await onDone?.();
     } catch (failure) {
@@ -49,7 +49,7 @@ function SendBack({ ticket, asked, words, setWords, labelled, onDone, onSignedOu
       {busy ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <Send className="size-3.5" aria-hidden="true" />}
       {asked ? "Send answer" : "Send back"}
     </Button>
-    <p className="decision-effect">Runs the job again on pull request #{ticket.pr_number} with your text. Nothing merges now.{labelled ? " The hold label stays." : ""}</p>
+    <p className="decision-effect">Runs the job again on pull request #{ticket.pr_number} with your text. Nothing merges now{held ? "." : "; the new run may merge by itself if it passes."}{labelled ? " The hold label stays." : ""}</p>
     {error && <p className="form-error" role="alert">{error}</p>}
   </form>;
 }
@@ -65,7 +65,10 @@ export function Decision({ ticket, text, canRun, unassessed, fromText, reviewHre
     setWords(`(${option.key}) ${option.text}`);
     document.getElementById("decision-words")?.focus();
   };
-  const reply = { ticket, words, setWords, onDone, onSignedOut, labelled: /has the label/.test(ticket.merge_state || "") };
+  const reply = { ticket, words, setWords, onDone, onSignedOut, labelled: /has the label/.test(ticket.merge_state || ""), held: (ticket.merge_state || "").startsWith("held: ") };
+  // Until the text is read, an open question is not known, so Merge is not the
+  // main button.
+  const unread = ticket.pr_number > 0 && (!text || !!text.failed);
   const branch = branchName(ticket);
   const why = holdSentences(ticket.merge_state);
   const [first, ...more] = summaryText(body).split(/\n\s*\n/);
@@ -83,7 +86,7 @@ export function Decision({ ticket, text, canRun, unassessed, fromText, reviewHre
     {ticket.pr_number > 0 && <>
       <h3>What changes</h3>
       {text === null && <p className="decision-quiet">Reading the pull request.</p>}
-      {text?.failed && <p className="decision-quiet">The pull request text could not be read. Open the pull request to read it.</p>}
+      {text?.failed && <p className="decision-quiet">The pull request text could not be read, so an open question may be missing here. Open the pull request to read it.</p>}
       {text && !text.failed && (first ? <MarkdownText text={first} /> : <p className="decision-quiet">The pull request has no summary.</p>)}
       {more.length > 0 && <details><summary>Full summary</summary><MarkdownText text={more.join("\n\n")} /></details>}
       {images.length > 0 && <div className="decision-shots">{images.map(url => <a key={url} href={url} target="_blank" rel="noopener noreferrer"><img src={url} alt="Screenshot from the pull request" loading="lazy" referrerPolicy="no-referrer" /></a>)}</div>}
@@ -95,7 +98,7 @@ export function Decision({ ticket, text, canRun, unassessed, fromText, reviewHre
     {canRun && <div className="decision-actions">
       {open && <SendBack {...reply} asked={asked} />}
       <div className="decision-merge">
-        <MergeAction bare quiet={!!open} into={branch} ticket={ticket} canRun={canRun} unassessed={unassessed} fromText={fromText} reviewHref={reviewHref} onDone={onDone} onSignedOut={onSignedOut} />
+        <MergeAction bare quiet={!!open || unread} into={branch} ticket={ticket} canRun={canRun} unassessed={unassessed} fromText={fromText} reviewHref={reviewHref} onDone={onDone} onSignedOut={onSignedOut} />
         {ticket.can_merge && <p className="decision-effect">{open ? "Merging now leaves the question open. " : ""}{reply.labelled ? "Approving removes the hold label. " : ""}Merges pull request #{ticket.pr_number} into {branch} once its checks pass.</p>}
       </div>
       {!open && ticket.pr_number > 0 && <SendBack {...reply} />}

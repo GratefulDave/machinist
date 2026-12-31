@@ -1,24 +1,13 @@
 package controlplane
 
 import (
-	"context"
 	"net/http"
 	"strings"
 	"testing"
 
-	"github.com/owainlewis/machinist/internal/engine"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
-
-type pull = engine.PullRequest
-
-type textPull struct {
-	pull
-	body string
-}
-
-func (p textPull) Body(context.Context) (string, error) { return p.body, nil }
 
 // Send back must put the person's words in front of the agent that runs next.
 func TestRerunCommentReachesTheNextPrompt(t *testing.T) {
@@ -49,7 +38,6 @@ func TestRerunCommentReachesTheNextPrompt(t *testing.T) {
 		t.Fatalf("prompt lacks the comment:\n%s", next.Prompt)
 	}
 	// A job with no pull request has no text to read.
-	f.server.engine.PullRequests = func(tickets.Ticket, int) engine.PullRequest { return textPull{body: "## Summary"} }
 	if resp, body := f.call(t, http.MethodGet, path+"/pr-text", f.token, nil); resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("pr-text = %d: %s", resp.StatusCode, body)
 	}
