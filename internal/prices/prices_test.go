@@ -49,6 +49,11 @@ func TestParseKeepsOnlySensiblePrices(t *testing.T) {
 	if price, _ := list.Find("Gemini Neon (High)"); price.Input != 3 {
 		t.Errorf("Gemini Neon = %+v", price)
 	}
+	// The list leaves the version out of the name a session records.
+	list["google/gemini-helium"] = Price{Input: 1}
+	if price, _ := list.Find("gemini-4-helium"); price.Input != 1 {
+		t.Errorf("gemini-4-helium = %+v", price)
+	}
 	for _, model := range []string{"Gemini Pro (High)", "openrouter/gpt-6.2-sol", ""} {
 		if _, ok := list.Find(model); ok {
 			t.Errorf("%q has a price", model)
