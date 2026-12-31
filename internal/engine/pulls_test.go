@@ -15,6 +15,26 @@ import (
 	"github.com/owainlewis/machinist/internal/tickets"
 )
 
+func TestCheckPRsKeepsWhereCIStands(t *testing.T) {
+	e := newEngine(t)
+	ticket := newTicket(t, e, "api")
+	request := assignRun(t, e)
+	e.FindPR = func(context.Context, string, string) (*PR, error) { return &PR{Number: 7}, nil }
+	if err := e.Complete(t.Context(), request.RunID, protocol.Completion{State: tickets.RunSucceeded}); err != nil {
+		t.Fatal(err)
+	}
+	e.FindPR = func(context.Context, string, string) (*PR, error) {
+		return &PR{Number: 7, CI: &protocol.CI{State: "failed", Failed: "test"}}, nil
+	}
+	if err := e.CheckPRs(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.Store.Ticket(t.Context(), ticket.ID)
+	if err != nil || got.CI == nil || got.CI.Failed != "test" {
+		t.Fatalf("state %s, ci = %+v, %v", got.State, got.CI, err)
+	}
+}
+
 // githubPRs answers FindPR from a map of PR states, and counts the calls.
 type githubPRs struct {
 	pr    PR

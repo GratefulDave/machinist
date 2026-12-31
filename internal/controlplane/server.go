@@ -485,7 +485,7 @@ func findPR(client *ghclient.Client) engine.PRFinder {
 		if err != nil || found == nil {
 			return nil, err
 		}
-		pr := &engine.PR{Number: found.Number, Closed: found.State == ghclient.StateClosed, Merged: found.State == ghclient.StateMerged, OpenedAt: found.CreatedAt, Head: found.Head}
+		pr := &engine.PR{Number: found.Number, Closed: found.State == ghclient.StateClosed, Merged: found.State == ghclient.StateMerged, OpenedAt: found.CreatedAt, Head: found.Head, CI: found.CI}
 		if pr.Merged {
 			pr.ChangedAt = found.MergedAt
 			pr.MergeSHA = found.MergeSHA

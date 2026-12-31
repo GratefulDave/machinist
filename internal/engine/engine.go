@@ -49,6 +49,8 @@ type PR struct {
 	OpenedAt time.Time
 	// Head is its head commit, if GitHub said.
 	Head string
+	// CI is where its checks stand while it is open, if GitHub said.
+	CI *protocol.CI
 }
 
 // BotEmail is the commit author email of every agent run.

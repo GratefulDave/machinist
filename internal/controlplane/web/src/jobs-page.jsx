@@ -11,6 +11,7 @@ import {
   mergeGateRisk, newestFirst, normalizeRepos, orderSources, paginationOf, quickCounts, quickFilters,
   repoFilterLabel, reposOf, runningJobs, sourceLabel, sourcesOf, ticketsPath,
 } from "./jobs.js";
+import { CILine } from "./ci-line.jsx";
 import { MergeAction } from "./merge-action.jsx";
 import { PRChip } from "./pr-chip.jsx";
 import { RetryAction } from "./retry-job.jsx";
@@ -45,7 +46,7 @@ function JobRow({ ticket, running }) {
     <td className="job-detail job-source"><Source source={ticket.source} /></td>
     <td className="job-detail">{ticket.repo}</td>
     <td className="job-detail job-preset">{ticket.pipeline || ticket.preset || ticket.agent}</td>
-    <td className="job-pr"><PRChip ticket={ticket} /></td>
+    <td className="job-pr"><PRChip ticket={ticket} /><CILine ticket={ticket} /></td>
     <td className="job-risk"><RiskBadge ticket={ticket} /></td>
     <td><State value={jobState(ticket, running)} /></td>
     <td className="job-updated"><time dateTime={ticket.updated_at}>{relativeTime(ticket.updated_at)}</time></td>
@@ -115,6 +116,7 @@ function JobCard({ ticket, state, showState, progress, now, canRetry = false, on
       {isGate && <GateBadge ticket={ticket} />}
       {hasPipeline && <span className="preset-badge" title={`Pipeline: ${pipelineName}`}>{pipelineName}</span>}
       <PRChip ticket={ticket} />
+      <CILine ticket={ticket} />
       <RiskBadge ticket={ticket} />
     </div>}
     {ticket.pr_state !== "merged" && ticket.pr_state !== "closed" && <MergeAction compact ticket={ticket} canRun={canRetry} onSignedOut={onSignedOut} />}

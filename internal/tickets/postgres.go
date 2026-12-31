@@ -455,6 +455,10 @@ var postgresMigrations = []postgresMigration{
 			`CREATE TABLE IF NOT EXISTS price_list (id INTEGER PRIMARY KEY, fetched_at TEXT NOT NULL, body TEXT NOT NULL)`,
 		},
 	},
+	{
+		version:    19,
+		statements: []string{`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS ci TEXT NOT NULL DEFAULT ''`},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

@@ -107,6 +107,10 @@ control plane prices them. A step stored with only its token total gets a range,
 read from cache to every token written as output. Estimates are stored and totalled apart from
 reported cost and shown as `est.`; a model with no price is named.
 
+Each look at an open pull request also reads where its checks stand, in the same request, and the
+job shows it as a CI line. A token that may not read checks still finds the pull request and shows
+no line.
+
 `machinist server` downloads the list from `https://models.dev/api.json` at most once a day, the
 only request it makes there, and sends nothing about the installation. It accepts a file of at
 most 20 MB whose prices are non-negative numbers, keeps the last good copy, and uses the table in

@@ -1469,6 +1469,10 @@ test("the job page offers Merge beside the pull request", async context => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
   context.after(() => server.close());
   const { JobView } = await server.ssrLoadModule("/src/job-page.jsx");
+  const running = { ...ticket, state: "done", pr_number: 7, pr_state: "open", ci: { state: "running", passed: 1, total: 3, checks: [{ name: "lint", state: "passed" }], as_of: "2026-12-31T10:00:00Z" } };
+  const checks = new JSDOM(renderToStaticMarkup(React.createElement(JobView, { detail: { ticket: running, runs: [], entries: [] } }))).window.document.querySelector(".merge-panel .ci-line");
+  assert.match(checks.textContent, /^CI: running, 1 of 3 passed.*as of/);
+  assert.match(checks.textContent, /lint/);
   const open = { ...ticket, state: "done", pr_number: 7, pr_state: "open", merge_state: "ready", can_merge: true, head_sha: "abc" };
   const { document } = new JSDOM(renderToStaticMarkup(React.createElement(JobView, { detail: { ticket: open, runs: [], entries: [] }, role: "admin" }))).window;
   assert.equal(document.querySelector(".merge-panel .merge-action button")?.textContent, "Merge");

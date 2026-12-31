@@ -237,7 +237,7 @@ func (e *Engine) checkPR(ctx context.Context, listed tickets.Ticket) error {
 	if at.IsZero() {
 		at = e.now()
 	}
-	update := tickets.PRUpdate{Number: pr.Number, State: state, At: at, OpenedAt: pr.OpenedAt}
+	update := tickets.PRUpdate{Number: pr.Number, State: state, At: at, OpenedAt: pr.OpenedAt, CI: pr.CI}
 	if state == tickets.PRMerged && e.Reviews != nil {
 		reviews, err := e.Reviews(ctx, listed.Repo, pr.Number, at)
 		if err != nil {

@@ -2,8 +2,11 @@ package tickets
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/owainlewis/machinist/internal/protocol"
 )
 
 // TicketsWithOpenPRs lists the jobs whose pull request was open when
@@ -31,6 +34,8 @@ type PRUpdate struct {
 	At time.Time
 	// OpenedAt is when the pull request was opened. Zero means GitHub did not say.
 	OpenedAt time.Time
+	// CI, when set, is where the open pull request's checks stand.
+	CI *protocol.CI
 	// Reviews, when set, are the people's reviews. Machinist reads them once,
 	// when the pull request merges.
 	Reviews *Reviews
@@ -74,6 +79,16 @@ func (s *Store) SetPRState(ctx context.Context, listed Ticket, update PRUpdate) 
 			}
 		}
 		if update.State == PROpen {
+			if update.CI != nil {
+				// updated_at stays, so that a look does not reorder jobs.
+				body, err := json.Marshal(update.CI)
+				if err != nil {
+					return err
+				}
+				if _, err = tx.ExecContext(ctx, `UPDATE tickets SET ci=? WHERE id=?`, string(body), ticketID); err != nil {
+					return err
+				}
+			}
 			if update.Number != ticket.PRNumber || ticket.PRState != PROpen {
 				if _, err = tx.ExecContext(ctx, `UPDATE tickets SET pr_number=?,pr_state=?,pr_state_at=?,updated_at=? WHERE id=?`, update.Number, PROpen, stamp(update.At), stamp(s.now()), ticketID); err != nil {
 					return err

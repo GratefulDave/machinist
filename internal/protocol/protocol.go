@@ -1,6 +1,9 @@
 package protocol
 
-import "regexp"
+import (
+	"regexp"
+	"time"
+)
 
 var validControlFileName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
@@ -203,6 +206,28 @@ type TokenUse struct {
 	CacheRead  int64  `json:"cache_read,omitempty"`
 	CacheWrite int64  `json:"cache_write,omitempty"`
 	Output     int64  `json:"output,omitempty"`
+}
+
+// CI is where the checks of an open pull request stand. State is "not
+// started", "waiting in line", "running", "passed" or "failed".
+type CI struct {
+	State string `json:"state"`
+	// Passed and Total leave out skipped checks.
+	Passed int `json:"passed"`
+	Total  int `json:"total"`
+	// Failed names the first failed check, and URL links to it.
+	Failed string    `json:"failed,omitempty"`
+	URL    string    `json:"url,omitempty"`
+	Checks []CICheck `json:"checks,omitempty"`
+	AsOf   time.Time `json:"as_of"`
+}
+
+// CICheck is one check, whose State is "passed", "failed", "skipped",
+// "running" or "waiting".
+type CICheck struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
+	URL   string `json:"url,omitempty"`
 }
 
 // Agent names one of the factory's agents and what runs it. Model is empty

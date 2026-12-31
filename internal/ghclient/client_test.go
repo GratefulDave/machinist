@@ -13,6 +13,39 @@ import (
 	"github.com/owainlewis/machinist/internal/fakegh"
 )
 
+func TestFindPRReadsWhereCIStands(t *testing.T) {
+	github := fakegh.Install(t, "bot")
+	run := func(name, status, conclusion, started string) map[string]any {
+		return map[string]any{"__typename": "CheckRun", "workflowName": "CI", "name": name, "status": status, "conclusion": conclusion, "startedAt": started, "detailsUrl": "https://github.com/owner/repo/runs/" + name}
+	}
+	for _, test := range []struct {
+		draft         bool
+		checks        []map[string]any
+		state, failed string
+		passed, total int
+	}{
+		{state: "not started"},
+		{checks: []map[string]any{run("test", "QUEUED", "", "")}, state: "waiting in line", total: 1},
+		{checks: []map[string]any{run("lint", "COMPLETED", "SUCCESS", ""), run("test", "IN_PROGRESS", "", ""), run("docs", "COMPLETED", "SKIPPED", "")}, state: "running", passed: 1, total: 2},
+		{checks: []map[string]any{run("test", "COMPLETED", "FAILURE", "2026-12-31T01:00:00Z"), run("test", "COMPLETED", "SUCCESS", "2026-12-31T02:00:00Z")}, state: "passed", passed: 1, total: 1},
+		{checks: []map[string]any{run("test", "IN_PROGRESS", "", ""), {"__typename": "StatusContext", "context": "deploy", "state": "ERROR", "targetUrl": "javascript:alert(1)"}}, state: "failed", failed: "deploy", total: 2},
+		{draft: true, checks: []map[string]any{run("classify", "COMPLETED", "SUCCESS", ""), run("test", "COMPLETED", "SKIPPED", "")}, state: "not started", passed: 1, total: 1},
+	} {
+		github.SetBranchPRs("machinist/t_1", []map[string]any{{"number": 4, "state": "OPEN", "isDraft": test.draft, "statusCheckRollup": test.checks}})
+		found, err := New().FindPR(t.Context(), "owner/repo", "machinist/t_1")
+		if err != nil || found.CI == nil {
+			t.Fatalf("found = %+v, err = %v", found, err)
+		}
+		ci := found.CI
+		if ci.State != test.state || ci.Failed != test.failed || ci.Passed != test.passed || ci.Total != test.total || ci.AsOf.IsZero() {
+			t.Errorf("ci = %+v, want %+v", ci, test)
+		}
+		if ci.State == "failed" && ci.URL != "" {
+			t.Errorf("kept the link %q", ci.URL)
+		}
+	}
+}
+
 func TestFindPRPrefersOpenAndIgnoresForks(t *testing.T) {
 	github := fakegh.Install(t, "bot")
 	client := New()
