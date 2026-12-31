@@ -388,28 +388,36 @@ export function stitchExecution(runs = [], eventsByRun = {}, { ticket = null, en
   return { list, restores, orphanRestores, activeRestore, status };
 }
 
+// unpriced is whether a step spent money that is in neither its reported cost
+// nor its estimate, in part or whole.
+export function unpriced({ cost_unknown: unknown, estimated_cost: estimated, no_list_price: noPrice } = {}) {
+  return !!unknown && (!(estimated > 0) || !!noPrice);
+}
+
 // spend says what a step or a run spent: its tokens, the reported cost and,
 // for agents that report none, the list price as an estimate.
-export function spend({ tokens, cost, cost_unknown: unknown, estimated_cost: estimated, no_list_price: noPrice } = {}) {
+export function spend(figures = {}) {
+  const { tokens, cost, estimated_cost: estimated, no_list_price: noPrice } = figures;
+  const plus = (figures.unpriced ?? unpriced(figures)) ? "+" : "";
   const parts = [];
   if (tokens) parts.push(`${formatTokens(tokens)} tokens`);
-  if (cost != null) parts.push(`$${cost.toFixed(2)}${unknown && !(estimated > 0) ? "+" : ""}`);
-  if (estimated > 0) parts.push(`est. $${estimated.toFixed(2)}`);
+  if (cost != null) parts.push(`$${cost.toFixed(2)}${plus}`);
+  if (estimated > 0) parts.push(`est. $${estimated.toFixed(2)}${cost == null ? plus : ""}`);
   if (noPrice) parts.push("no list price");
   return parts.join(" · ");
 }
 
 // runSpend adds up the spend of a run's steps.
 export function runSpend(stages = []) {
-  let tokens = 0, cost = null, estimated = 0, noPrice = false, unknown = false;
+  let tokens = 0, cost = null, estimated = 0, noPrice = false, missing = false;
   for (const stage of stages) {
     tokens += stage.tokens || 0;
     if (stage.cost != null) cost = (cost || 0) + stage.cost;
     estimated += stage.estimated_cost || 0;
     noPrice ||= !!stage.no_list_price;
-    unknown ||= !!stage.cost_unknown;
+    missing ||= unpriced(stage);
   }
-  return spend({ tokens, cost, cost_unknown: unknown, estimated_cost: estimated, no_list_price: noPrice });
+  return spend({ tokens, cost, estimated_cost: estimated, no_list_price: noPrice, unpriced: missing });
 }
 
 // spendTitle explains a cost that leaves part of the spend out.

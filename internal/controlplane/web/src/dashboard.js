@@ -42,8 +42,8 @@ export function formatUSD(value) {
 
 // joinSpend shows reported dollars and list-price estimates apart: agents on a
 // subscription are not charged the estimate.
-function joinSpend(reported, estimated) {
-  return [reported, estimated > 0 ? `est. ${formatUSD(estimated)}` : ""].filter(Boolean).join(" + ");
+function joinSpend(reported, estimated, plus) {
+  return [reported, estimated > 0 ? `est. ${formatUSD(estimated)}${reported ? "" : plus}` : ""].filter(Boolean).join(" + ");
 }
 
 function tokensOnly(tokens) {
@@ -53,9 +53,10 @@ function tokensOnly(tokens) {
 // formatSpend displays reported and estimated USD spend, never presenting
 // unpriced runs as $0.00.
 export function formatSpend({ cost = 0, has_cost: hasCost = false, cost_unknown: unknown = 0, estimated_cost: estimated = 0, tokens = 0 } = {}) {
-  // A plus marks spend that is neither reported nor estimated.
-  const reported = cost > 0 ? `${formatUSD(cost)}${unknown > 0 && !(estimated > 0) ? "+" : ""}` : hasCost && !unknown ? "$0.00" : "";
-  return joinSpend(reported, estimated) || tokensOnly(tokens);
+  // A plus marks a total that leaves out spend with no cost and no estimate.
+  const plus = unknown > 0 ? "+" : "";
+  const reported = cost > 0 ? `${formatUSD(cost)}${plus}` : hasCost && !unknown ? "$0.00" : "";
+  return joinSpend(reported, estimated, plus) || tokensOnly(tokens);
 }
 
 // formatMedianCost displays median per-step cost: reported, else estimated,
@@ -69,7 +70,8 @@ export function formatMedianCost({ median_cost: medianCost, median_estimate: med
 // formatCostPerPR formats cost per merged PR, falling back to tokens per merged
 // PR when no dollars are reported or estimated.
 export function formatCostPerPR(value, { mergedPRs = 0, costUnknown = 0, estimated = 0, tokens = 0 } = {}) {
-  const spent = joinSpend(Number.isFinite(value) ? `${formatUSD(value)}${costUnknown > 0 && !(estimated > 0) ? "+" : ""}` : "", mergedPRs > 0 ? estimated / mergedPRs : 0);
+  const plus = costUnknown > 0 ? "+" : "";
+  const spent = joinSpend(Number.isFinite(value) ? `${formatUSD(value)}${plus}` : "", mergedPRs > 0 ? estimated / mergedPRs : 0, plus);
   if (spent) return spent;
   if (mergedPRs > 0 && tokens > 0) return `${formatTokens(Math.round(tokens / mergedPRs))} tokens / PR`;
   return "None yet";

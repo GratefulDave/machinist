@@ -92,6 +92,10 @@ test("spend never shows an unreported cost as free", () => {
   assert.equal(runSpend(stages), "1.1M tokens · $0.68+");
   assert.equal(runSpend([{ name: "review", tokens: 10, cost_unknown: true }]), "10 tokens");
   assert.equal(runSpend([]), "");
+  const estimate = { tokens: 10, cost_unknown: true, estimated_cost: 0.02 };
+  assert.equal(runSpend([estimate]), "10 tokens · est. $0.02");
+  assert.equal(runSpend([estimate, { tokens: 10, cost_unknown: true }]), "20 tokens · est. $0.02+");
+  assert.equal(runSpend([{ tokens: 10, cost: 5 }, { ...estimate, no_list_price: true }]), "20 tokens · $5.00+ · est. $0.02 · no list price");
   const [review] = steps([], [{ name: "review", state: "succeeded", tokens: 10, cost_unknown: true }], "succeeded");
   assert.equal(review.cost_unknown, true);
   assert.equal(review.tokens, 10);

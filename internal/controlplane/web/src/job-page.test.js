@@ -1495,5 +1495,5 @@ test("a running step shows the agents the runner named, with their command and m
   assert.equal(node.agentSource, "recorded");
   assert.deepEqual(node.agents, [agent]);  assert.equal(runsOn(agent), "omp-astra.sh");
   assert.match(agentTitle(agent), /Model reported by omp-astra\.sh/);
-  assert.match(agentTitle({ ...agent, model_source: "settings" }), /settings file, not reported/);
+  assert.match(agentTitle({ ...agent, model_source: "settings" }), /read from the .* settings file$/);
 });

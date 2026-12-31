@@ -44,7 +44,7 @@ export function runsOn(agent) {
 // or its settings file did.
 function modelNote(agent) {
   if (agent.model_source === "reported") return `. Model reported by ${runsOn(agent)}`;
-  if (agent.model_source === "settings") return `. Model read from the ${harnessLabel(agent.harness)} settings file, not reported by its output`;
+  if (agent.model_source === "settings") return `. Model read from the ${harnessLabel(agent.harness)} settings file`;
   return "";
 }
 

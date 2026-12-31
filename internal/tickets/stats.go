@@ -13,6 +13,11 @@ import (
 )
 
 // JobCounts counts jobs by where they are now.
+// unpricedStage matches a run_stages row s whose spend is missing from both
+// the reported and the estimated totals, in part or whole. The stats'
+// cost_unknown counts these, so a total is not shown as complete.
+const unpricedStage = "s.cost_unknown<>0 AND (s.estimated_cost IS NULL OR s.no_list_price<>0)"
+
 type JobCounts struct {
 	Total     int `json:"total"`
 	Active    int `json:"active"`
@@ -57,7 +62,7 @@ type StatsDay struct {
 	// Tokens is the token total for runs that ended this day.
 	Tokens int64 `json:"tokens"`
 	// CostUnknown is how many runs that ended this day had at least one stage
-	// whose harness reports no cost.
+	// with spend in neither Cost nor EstimatedCost.
 	CostUnknown int `json:"cost_unknown"`
 	// Touches is the total human touches (replies, reruns and reviews) on pull
 	// requests that merged this day.
@@ -320,7 +325,7 @@ func (s *Store) Stats(ctx context.Context, days int, repo string) (Stats, error)
 	runs, err := s.q().QueryContext(ctx, `SELECT r.status,r.queued_at,r.started_at,r.ended_at,
   COALESCE(r.tokens,(SELECT CAST(SUM(s.tokens) AS BIGINT) FROM run_stages s WHERE s.run=r.id),0),
   COALESCE(r.cost,(SELECT SUM(s.cost) FROM run_stages s WHERE s.run=r.id)),
-  EXISTS (SELECT 1 FROM run_stages s WHERE s.run=r.id AND s.cost_unknown<>0),
+  EXISTS (SELECT 1 FROM run_stages s WHERE s.run=r.id AND `+unpricedStage+`),
   COALESCE((SELECT SUM(s.estimated_cost) FROM run_stages s WHERE s.run=r.id),0),
   t.agent,t.repo,t.origin
   FROM runs r JOIN tickets t ON t.id=r.ticket_id WHERE r.ended_at>=?`+runsWhere, runsArgs...)
@@ -475,7 +480,7 @@ func (s *Store) monthSpendStats(ctx context.Context, stats *Stats, now time.Time
 	rows, err := s.q().QueryContext(ctx, `SELECT
   COALESCE(r.tokens,(SELECT CAST(SUM(s.tokens) AS BIGINT) FROM run_stages s WHERE s.run=r.id),0),
   COALESCE(r.cost,(SELECT SUM(s.cost) FROM run_stages s WHERE s.run=r.id)),
-  EXISTS (SELECT 1 FROM run_stages s WHERE s.run=r.id AND s.cost_unknown<>0),
+  EXISTS (SELECT 1 FROM run_stages s WHERE s.run=r.id AND `+unpricedStage+`),
   COALESCE((SELECT SUM(s.estimated_cost) FROM run_stages s WHERE s.run=r.id),0)
   FROM runs r JOIN tickets t ON t.id=r.ticket_id WHERE r.ended_at>=?`+runsWhere, runsArgs...)
 	if err != nil {
@@ -769,7 +774,7 @@ type modelAccum struct {
 // totals across models are never double-counted.
 func (s *Store) modelStats(ctx context.Context, stats *Stats, first time.Time, repo string) error {
 	where, args := repoClause("t.repo", repo, []any{stamp(first), protocol.StageSkipped})
-	rows, err := s.q().QueryContext(ctx, `SELECT r.id,t.id,s.name,s.state,s.tokens,s.cost,s.cost_unknown,s.duration_millis,s.agents,s.estimated_cost,s.no_list_price,
+	rows, err := s.q().QueryContext(ctx, `SELECT r.id,t.id,s.name,s.state,s.tokens,s.cost,CASE WHEN `+unpricedStage+` THEN 1 ELSE 0 END,s.duration_millis,s.agents,s.estimated_cost,s.no_list_price,
   t.pr_opened_at IS NOT NULL OR t.merged_at IS NOT NULL,
   t.merged_at IS NOT NULL,
   COALESCE(t.human_reviews,0),

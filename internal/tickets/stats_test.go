@@ -1,6 +1,7 @@
 package tickets
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"testing"
@@ -221,6 +222,28 @@ func TestStatsMeasureTheWayToMergeAndThePeopleItNeeded(t *testing.T) {
 	}
 	if stats, err = store.Stats(ctx, 7, ""); err != nil || stats.Touches.Replies != 0 || stats.Touches.Reruns != 1 || stats.Touches.Reviews != 0 || stats.Touches.PerPR == nil || *stats.Touches.PerPR != 1 {
 		t.Fatalf("touches after rerun merge = %+v, err = %v", stats.Touches, err)
+	}
+}
+
+// An estimate stands in for a missing cost, so only spend with neither, or
+// with part of its tokens unpriced, keeps a total incomplete.
+func TestStatsCostUnknownCountsOnlySpendWithNoCostOrEstimate(t *testing.T) {
+	store := openStore(t)
+	agy := []protocol.Agent{{Name: "coder", Harness: "agy", Model: "gemini-4-neon-high"}}
+	stage := protocol.StageResult{Name: "implement", State: RunSucceeded, Tokens: int64Ptr(1000), CostUnknown: true, Agents: agy}
+	estimated, partial := stage, stage
+	estimated.EstimatedCost = float64Ptr(0.02)
+	partial.EstimatedCost, partial.NoListPrice = float64Ptr(0.02), true
+	for i, s := range []protocol.StageResult{stage, estimated, partial} {
+		runTo(t, store, createTicket(t, store, fmt.Sprintf("api:estimate-%d", i)), Transition{State: StateDone}, s)
+	}
+	stats, err := store.Stats(t.Context(), 7, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	today := stats.Daily[len(stats.Daily)-1]
+	if stats.CostUnknown != 2 || stats.MonthSpend.CostUnknown != 2 || today.CostUnknown != 2 || len(stats.Models) != 1 || stats.Models[0].CostUnknown != 2 {
+		t.Fatalf("cost_unknown = %d, month %d, day %d, models %+v; want 2", stats.CostUnknown, stats.MonthSpend.CostUnknown, today.CostUnknown, stats.Models)
 	}
 }
 

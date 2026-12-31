@@ -419,7 +419,7 @@ function SpendingTab({ current }) {
   return <>
     <div className="stat-tiles stat-tiles-4">
       <StatTile label="Total spend this month" value={formatSpend(mtd)} detail={mtdDetail} />
-      <StatTile label={`Spend (${current.days} days)`} value={formatSpend(rangeSpend)} detail={rangeDetail} trend={current.daily.map(totalSpend)} />
+      <StatTile label={`Spend (${current.days} days)`} value={formatSpend(rangeSpend)} detail={current.estimated_cost > 0 ? `${rangeDetail} · trend includes estimates` : rangeDetail} trend={current.daily.map(totalSpend)} />
       <StatTile label={tokenOnlyPerPR ? "Tokens per merged PR" : "Cost per merged PR"}
         value={formatCostPerPR(current.cost_per_merged_pr, { mergedPRs: current.prs?.merged || 0, costUnknown: current.cost_unknown || 0, estimated: current.estimated_cost || 0, tokens: current.tokens || 0 })}
         detail={perPRDetail} />
@@ -436,7 +436,7 @@ function SpendingTab({ current }) {
       <h2 id="spend-models-table" className="chart-title">Spend by model</h2>
       {modelsBySpend.length ? <div className="table-scroll">
         <table>
-          <thead><tr><th scope="col">Harness &amp; model</th><th scope="col">Steps</th><th scope="col">Total spend</th><th scope="col">Median cost</th><th scope="col">Tokens</th><th scope="col">Share of spend</th></tr></thead>
+          <thead><tr><th scope="col">Harness &amp; model</th><th scope="col">Steps</th><th scope="col">Total spend</th><th scope="col">Median cost</th><th scope="col">Tokens</th><th scope="col">{current.estimated_cost > 0 ? "Share of spend and estimates" : "Share of spend"}</th></tr></thead>
           <tbody>{modelsBySpend.map(row => <tr key={`${row.harness}:${row.model}`}>
             <th scope="row"><ModelName entry={row} /></th>
             <td>{formatCount(row.steps)}</td>

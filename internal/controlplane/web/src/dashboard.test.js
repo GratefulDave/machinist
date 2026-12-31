@@ -40,8 +40,10 @@ test("spend formatting never presents unknown-cost harnesses as $0.00", () => {
 
   assert.equal(formatSpend({ cost: 12.5, has_cost: true }), "$12.50");
   assert.equal(formatSpend({ cost: 12.5, has_cost: true, cost_unknown: 2 }), "$12.50+");
-  assert.equal(formatSpend({ cost: 12.5, has_cost: true, cost_unknown: 2, estimated_cost: 1.23 }), "$12.50 + est. $1.23");
-  assert.equal(formatSpend({ cost_unknown: 3, estimated_cost: 1.23, tokens: 45_000 }), "est. $1.23");
+  assert.equal(formatSpend({ cost: 12.5, has_cost: true, estimated_cost: 1.23 }), "$12.50 + est. $1.23");
+  assert.equal(formatSpend({ cost: 5, has_cost: true, cost_unknown: 40, estimated_cost: 0.02 }), "$5.00+ + est. $0.02");
+  assert.equal(formatSpend({ estimated_cost: 1.23, tokens: 45_000 }), "est. $1.23");
+  assert.equal(formatSpend({ cost_unknown: 3, estimated_cost: 1.23, tokens: 45_000 }), "est. $1.23+");
   assert.equal(formatSpend({ cost_unknown: 3, tokens: 45_000 }), "45k tokens");
   assert.equal(formatSpend({}), "None yet");
 
@@ -53,6 +55,7 @@ test("spend formatting never presents unknown-cost harnesses as $0.00", () => {
 
   assert.equal(formatCostPerPR(1.5, { mergedPRs: 2 }), "$1.50");
   assert.equal(formatCostPerPR(1.5, { mergedPRs: 2, estimated: 1 }), "$1.50 + est. $0.50");
+  assert.equal(formatCostPerPR(1.5, { mergedPRs: 2, estimated: 1, costUnknown: 4 }), "$1.50+ + est. $0.50");
   assert.equal(formatCostPerPR(null, { mergedPRs: 2, estimated: 1 }), "est. $0.50");
   assert.equal(formatCostPerPR(null, { mergedPRs: 3, tokens: 15_300_000 }), "5.1M tokens / PR");
   assert.equal(formatCostPerPR(null, { mergedPRs: 0, tokens: 50_000 }), "None yet");

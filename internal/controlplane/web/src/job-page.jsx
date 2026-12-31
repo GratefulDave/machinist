@@ -11,7 +11,7 @@ import { RiskBadge } from "./risk-badge.jsx";
 import { MarkdownText } from "./markdown.jsx";
 import { jobHref } from "./routes.js";
 import { Source } from "./source-mark.jsx";
-import { executionDuration, gateDecisionNote, groupExecutions, latestAction, noStepsNote, pipeline, pollEvents, runSpend, spend, spendTitle, stepTime, steps, stitchExecution } from "./step-log.js";
+import { executionDuration, gateDecisionNote, groupExecutions, latestAction, noStepsNote, pipeline, pollEvents, runSpend, spend, spendTitle, stepTime, steps, stitchExecution, unpriced } from "./step-log.js";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 
@@ -888,7 +888,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
   const totalSpend = figures ? spend({
     tokens: figures.tokens,
     cost: figures.cost,
-    cost_unknown: totalCostUnknown,
+    unpriced: runs.some(run => (run.stages || []).some(unpriced)),
     estimated_cost: runs.flatMap(run => run.stages || []).reduce((sum, stage) => sum + (stage.estimated_cost || 0), 0),
     no_list_price: runs.some(run => (run.stages || []).some(stage => stage.no_list_price)),
   }) : "";
