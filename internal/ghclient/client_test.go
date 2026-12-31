@@ -40,6 +40,9 @@ func TestFindPRReadsWhereCIStands(t *testing.T) {
 		if ci.State != test.state || ci.Failed != test.failed || ci.Passed != test.passed || ci.Total != test.total || ci.AsOf.IsZero() {
 			t.Errorf("ci = %+v, want %+v", ci, test)
 		}
+		if ci.Draft != test.draft {
+			t.Errorf("draft = %v, want %v", ci.Draft, test.draft)
+		}
 		if ci.State == "failed" && ci.URL != "" {
 			t.Errorf("kept the link %q", ci.URL)
 		}

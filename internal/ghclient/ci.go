@@ -54,7 +54,7 @@ func summarizeCI(rollup []rollupCheck, draft bool) *protocol.CI {
 	for _, check := range rollup {
 		latest[[2]string{check.WorkflowName, cmp.Or(check.Name, check.Context)}] = check
 	}
-	ci := &protocol.CI{AsOf: time.Now().UTC()}
+	ci := &protocol.CI{Draft: draft, AsOf: time.Now().UTC()}
 	for key, check := range latest {
 		link := cmp.Or(check.DetailsURL, check.TargetURL)
 		if !strings.HasPrefix(link, "https://") {

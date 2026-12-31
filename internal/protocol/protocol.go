@@ -212,6 +212,7 @@ type TokenUse struct {
 // started", "waiting in line", "running", "passed" or "failed".
 type CI struct {
 	State string `json:"state"`
+	Draft bool   `json:"draft,omitempty"`
 	// Passed and Total leave out skipped checks.
 	Passed int `json:"passed"`
 	Total  int `json:"total"`
