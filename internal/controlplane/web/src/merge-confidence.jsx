@@ -31,8 +31,10 @@ const markedReport = /<!--\s*[\w-]*:?merge-confidence:start\s*-->[\s\S]*?<!--\s*
 const tableReport = /^#{1,6}[^\n]*merge confidence[^\n]*\n(?:\s*\n)*\|\s*Check\s*\|\s*Status\s*\|\s*Summary\s*\|[^\n]*(?:\n\|[^\n]*)+(?:\s*\nReviewed commit:[^\n]*)?/gim;
 
 // withoutConfidenceReport drops that copy, for a page that shows the card.
+// The copy's "Reviewed commit" line stays: the card has no commit of its own.
 export function withoutConfidenceReport(text) {
-  return text.replace(markedReport, "").replace(tableReport, "").trim();
+  const keepCommit = copy => copy.match(/^Reviewed commit:.*$/m)?.[0] ?? "";
+  return text.replace(markedReport, keepCommit).replace(tableReport, keepCommit).trim();
 }
 
 // status is the panel's one-word answer to "where does this merge stand?".

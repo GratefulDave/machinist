@@ -42,8 +42,8 @@ test("missing or malformed Merge Confidence says so and never looks approved", {
   }
   assert.equal(panel({ confidence, ci: React.createElement("p", { id: "ci" }, "CI passed") }).querySelector(".merge-card").firstElementChild.id, "ci");
 
-  assert.equal(withoutConfidenceReport(`Done.\n\n${report}\n\n## Tests\n\nAll pass.`), "Done.\n\n\n\n## Tests\n\nAll pass.");
-  assert.equal(withoutConfidenceReport(`Done.\n<!-- superplane:merge-confidence:start -->\n${report}\n<!-- superplane:merge-confidence:end -->`), "Done.");
+  assert.equal(withoutConfidenceReport(`Done.\n\n${report}\n\n## Tests\n\nAll pass.`), "Done.\n\nReviewed commit: abc123\n\n## Tests\n\nAll pass.");
+  assert.equal(withoutConfidenceReport(`Done.\n<!-- superplane:merge-confidence:start -->\n${report}\n<!-- superplane:merge-confidence:end -->`), "Done.\nReviewed commit: abc123");
   assert.equal(withoutConfidenceReport("| Check | Status | Summary |"), "| Check | Status | Summary |");
 });
 
