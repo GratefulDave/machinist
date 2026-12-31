@@ -25,7 +25,7 @@ const (
 	completeTimeout          = completeRequestTimeout
 	defaultRetryInterval     = 2 * time.Second
 	defaultRetryMaxBackoff   = 30 * time.Second
-	defaultRetryTimeout      = 5 * time.Minute
+	defaultRetryTimeout      = time.Hour
 	defaultEventRetryTimeout = 30 * time.Second
 )
 

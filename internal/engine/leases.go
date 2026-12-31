@@ -6,8 +6,10 @@ import (
 )
 
 // LeaseDuration is how long a run survives without a heartbeat. It is stored in
-// the database, so runs outlive a control plane restart.
-const LeaseDuration = 10 * time.Minute
+// the database, so runs outlive a control plane restart. It is long because losing
+// it stops the agent: a runner that sleeps or loses its network for a while keeps
+// its run, at the cost of a dead runner's job waiting this long to move.
+const LeaseDuration = time.Hour
 
 const (
 	// leaseGap is a time between ticks long enough for leases to have run out

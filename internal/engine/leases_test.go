@@ -66,7 +66,7 @@ func TestLeasesOutliveALongOutage(t *testing.T) {
 	e.Store.SetClock(func() time.Time { return now })
 	newTicket(t, e, "api")
 	alive := assignRun(t, e)
-	newTicket(t, e, "api")
+	newTicket(t, e, "web")
 	lost := assignRun(t, e)
 	tick := func() {
 		t.Helper()
