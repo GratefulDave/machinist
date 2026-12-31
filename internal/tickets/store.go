@@ -1548,7 +1548,6 @@ func ticketSummary(ctx context.Context, q querier, repos []string, source string
 			counts.NeedsPerson += n
 		case StatePRReady:
 			counts.Done += n
-			counts.NeedsPerson += n
 		case StateDone:
 			counts.Done += n
 		case StateCancelled:
@@ -1559,6 +1558,22 @@ func ticketSummary(ctx context.Context, q querier, repos []string, source string
 	}
 	if err := rows.Err(); err != nil {
 		return counts, nil, nil, err
+	}
+	// A pull request that waits for CI does not wait for a person.
+	readyRows, err := q.QueryContext(ctx, `SELECT `+ticketColumns+` FROM tickets
+  WHERE `+repoSQL+` AND (?='' OR origin=?) AND state=?`, append(append([]any{}, repoArgs...), source, source, StatePRReady)...)
+	if err != nil {
+		return counts, nil, nil, err
+	}
+	defer readyRows.Close()
+	ready, err := scanTickets(readyRows)
+	if err != nil {
+		return counts, nil, nil, err
+	}
+	for _, ticket := range ready {
+		if ticket.AsksOwner() {
+			counts.NeedsPerson++
+		}
 	}
 
 	sourceRows, err := q.QueryContext(ctx, `SELECT DISTINCT origin FROM tickets WHERE origin<>'' AND `+repoSQL+` ORDER BY origin`, repoArgs...)

@@ -231,13 +231,13 @@ export function repoFilterLabel(repos = []) {
   return `${repos.length} repositories`;
 }
 
-// The quick filters above the jobs. "Needs a person" covers jobs waiting at a
-// human approval gate as well as jobs whose pull request waits for review.
+// The quick filters above the jobs. "Needs you" covers jobs waiting at a
+// human approval gate as well as jobs whose pull request waits for the owner.
 export const quickFilters = [
   { key: "running", label: "Running" },
   { key: "done", label: "Done" },
   { key: "failed", label: "Failed" },
-  { key: "needs_person", label: "Needs a person" },
+  { key: "needs_person", label: "Needs you" },
   { key: "cancelled", label: "Cancelled" },
 ];
 

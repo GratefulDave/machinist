@@ -68,19 +68,26 @@ export function ownerQuestion(body = "") {
     : needed?.replace(/^[\s>*-]*(\*\*)?(product )?decision needed[^:]*:(\*\*)?/i, "");
   text = text?.replace(/\*\*/g, "").replace(/\s*See \*?\*?Assumptions.*$/i, "").trim();
   if (!text) return null;
+  // The sentence before the question says what it is about.
+  const context = asked ? asked.slice(0, asked.search(/question for the owner:/i))
+    .replace(/^[\s>*-]*(\*\*)?(product )?decision needed[^:]*:/i, "").replace(/\*\*/g, "")
+    .split(/(?<=[.!?])\s+/).filter(Boolean).at(-1)?.trim() || "" : "";
   const at = text.search(/\(a\)\s/i);
-  if (at < 0) return { question: sentence(text), options: [] };
+  if (at < 0) return { context, question: sentence(text), options: [] };
   const options = text.slice(at).split(/\(([a-h])\)\s+/i).slice(1)
     .reduce((all, part, index, parts) => index % 2 ? all : [...all, { key: part, text: parts[index + 1] }], [])
     // The last choice ends with its sentence; what follows is not a choice.
     .map((option, index, all) => ({ ...option, text: (index === all.length - 1 ? option.text.split(/\.\s+(?=[A-Z])/)[0] : option.text).replace(/[,;.]?\s*(\bor)?\s*$/, "") }));
-  return { question: sentence(text.slice(0, at)), options };
+  return { context, question: sentence(text.slice(0, at)), options };
 }
 
 // cardQuestion is the one line a board card asks.
 export function cardQuestion(ticket, body = "") {
   if (ticket.state === "waiting") return ticket.gate?.message || `Approve the ${ticket.gate?.step || "next"} step?`;
-  return ownerQuestion(body)?.question || (ticket.pr_number ? `Merge into ${branchName(ticket)}?` : "Look at the result.");
+  const open = ownerQuestion(body);
+  // The card has two lines, so the question comes first.
+  if (open) return [open.question, sentence(open.context.replace(/^(the )?(issue|spec|task) says (that )?/i, ""))].filter(Boolean).join(" ");
+  return (ticket.pr_number ? `Merge into ${branchName(ticket)}?` : "Look at the result.");
 }
 
 // screenshots are the images in a pull request's text that GitHub itself

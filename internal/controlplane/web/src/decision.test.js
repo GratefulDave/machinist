@@ -39,7 +39,8 @@ test("an open question comes with its choices", () => {
   assert.equal(asked.question, "Who or what marks the end?");
   assert.deepEqual(asked.options.map(option => option.text), ["staff in admin (recommended)", "the law firm", "an end date from the agreement"]);
   assert.equal(ownerQuestion("## Summary\n\nNothing to ask."), null);
-  assert.equal(cardQuestion(ticket, body), asked.question);
+  assert.equal(cardQuestion(ticket, body), "Who or what marks the end? Nothing records the end.");
+  assert.equal(asked.context, "nothing records the end.");
   assert.equal(cardQuestion(ticket, ""), "Merge into launch/dashboard?");
   assert.deepEqual(screenshots(body), ["https://github.com/user-attachments/assets/1"]);
 });
@@ -69,7 +70,9 @@ test("the job page puts the decision first, and only when there is one", { timeo
   for (const item of [waiting, closed]) assert.doesNotMatch(page(item), /Your decision/);
 
   const asked = renderToStaticMarkup(React.createElement(Decision, { ticket: labelled, text: { body }, canRun: true }));
-  assert.match(asked, /<h2[^>]*>Who or what marks the end\?</);
+  assert.match(asked, /<h2[^>]*>nothing records the end\. Who or what marks the end\?</);
+  assert.match(asked, /<button type="button" aria-pressed="false"><b>a<\/b>/);
+  assert.match(asked, /The hold label stays\./);
   assert.match(asked, /Your answer/);
   assert.match(asked, /Merging now leaves the question open\. Approving removes the hold label\./);
   assert.match(asked, /Cloud CI does not run these tests\./);

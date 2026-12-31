@@ -17,7 +17,7 @@ import { executionDuration, gateDecisionNote, groupExecutions, latestAction, noS
 import { Button } from "@/components/ui/button";
 import { CILine } from "./ci-line.jsx";
 import { PRDecision } from "./decision.jsx";
-import { asksOwner } from "./decision.js";
+import { asksOwner, holdSentences } from "./decision.js";
 import { MergeAction } from "./merge-action.jsx";
 import { ErrorBanner } from "@/components/ui/error-banner";
 
@@ -906,7 +906,10 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
     </dl>
     {/* The panel comes first: on top when narrow, a column on the right when wide. */}
     <div className="job-body">
-      {!(asksOwner(ticket) && !confidence && !earlier && !expected && !ticket.ci) && <MergePanel confidence={confidence} earlier={earlier} expected={expected} mergeState={ticket.merge_state} ci={ticket.ci && ticket.pr_state === "open" ? <CILine ticket={ticket} list /> : null}>{asksOwner(ticket) ? null : mergeAction}</MergePanel>}
+      {/* While the job asks its owner, a panel with no assessment would only say "Held". */}
+      {!(asksOwner(ticket) && !confidence && !earlier && !expected) && <MergePanel confidence={confidence} earlier={earlier} expected={expected} mergeState={ticket.merge_state} ci={ticket.ci && ticket.pr_state === "open" ? <CILine ticket={ticket} list /> : null}>{asksOwner(ticket)
+        ? holdSentences(ticket.merge_state).map(line => <p key={line} className="merge-note">{line}</p>)
+        : mergeAction}</MergePanel>}
       <div className="job-main">
       {waitingWarning && <p className="page-warning" role="status">{waitingWarning}</p>}
       {state === "failed" && detail.review && <ReviewFeedback review={detail.review} />}

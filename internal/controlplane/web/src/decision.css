@@ -7,6 +7,8 @@
 .decision-why h3 { margin-bottom: 4px; }
 .decision ul.decision-options { list-style: none; padding: 0; }
 .decision-options li { display: flex; gap: 8px; padding: 3px 0; }
+.decision-options button { display: flex; gap: 8px; width: 100%; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--background); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.decision-options button:hover, .decision-options button[aria-pressed="true"] { border-color: var(--warning); }
 .decision-options b { color: var(--warning); }
 .decision summary { cursor: pointer; color: var(--muted-foreground); font-size: 12.5px; }
 .decision-quiet, .decision-effect { margin: 0; color: var(--muted-foreground); font-size: 12.5px; }
