@@ -510,6 +510,44 @@ func TestTheMergeButtonDoesNotLiftAHoldThePersonDidNotSee(t *testing.T) {
 	})
 }
 
+// The release before this one recorded no base branch for its watches.
+func TestAPullRequestWatchedBeforeTheUpdateNeedsTheButton(t *testing.T) {
+	for name, tc := range map[string]struct {
+		request       protocol.Ship
+		message, view string
+	}{
+		"held":     {held, confidence, "held: " + confidence},
+		"not held": {clean, "the commit the review saw is not recorded", "held: the commit the review saw is not recorded"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			j := newPRJob(t)
+			tc.request.Base = ""
+			j.work(tc.request)
+			j.forget()
+			j.github.SetPRText(7, eligible)
+			j.github.SetBranchPRs(j.ticket().Branch(), []map[string]any{{"number": 7, "state": "OPEN", "headRefOid": reviewedSHA}})
+			j.restart()
+			j.check()
+			j.wantMerged(false)
+			j.wantView(true, tc.view, "")
+			entries, err := j.store.Entries(t.Context(), j.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if last := entries[len(entries)-1].Body; !strings.Contains(last, tc.message) || !strings.Contains(last, "Merge it with the button") {
+				t.Fatalf("message = %q", last)
+			}
+			// The page offers the button only with a head to send back.
+			if head := j.getJob(t, j.id).HeadSHA; head != reviewedSHA {
+				t.Fatalf("head_sha = %q", head)
+			}
+			j.press()
+			j.check()
+			j.wantMerged(true)
+		})
+	}
+}
+
 func TestAHoldLabelThatStaysIsReported(t *testing.T) {
 	j := newPRJob(t)
 	j.work(held)

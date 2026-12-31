@@ -282,6 +282,7 @@ func TestDeferredChecksAreNotPassedCI(t *testing.T) {
 	}{
 		{"deferred run only", deferred, ship.Waiting},
 		{"deferred run only, evaluated names", evaluated, ship.Waiting},
+		{"real test skipped too", append(slices.Clone(evaluated), check("tests (unit)", "skipping")), ship.Waiting},
 		{"evaluated name, real pass", append(slices.Clone(evaluated), check("tests (unit)", "pass")), ship.Merged},
 		{"real run as on #1214", real, ship.Merged},
 		{"real run with a failure", append(slices.Clone(real), check("ruff (cmo top-level)", "fail")), ship.CheckFailed},

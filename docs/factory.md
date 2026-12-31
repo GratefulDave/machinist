@@ -640,7 +640,7 @@ open for a person:
   to the same place in a `CHANGELOG.md`, so there the file must hold exactly the lines of
   both sides, each in its own order and under its own `##` heading. Only blank lines and
   headings such as `### Fixed` do not count. Any other commit leaves the pull request open and says why.
-  A runner too old to report the pull request's base branch leaves it open too.
+  A base branch merge that changes only a file's mode is not detected. A runner too old to report the pull request's base branch leaves it open too.
 - The pull request still targets the branch it targeted when the merge step ran, and no
   reviewer's request for changes stands.
 - The pull request is not a draft. A draft that may merge stays watched until something,

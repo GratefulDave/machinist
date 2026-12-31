@@ -275,7 +275,13 @@ func lookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 	if watch.Base == "" || watch.Head == "" {
 		// An older runner reports no base branch, and as the head whatever the
 		// pull request had then.
-		return leaveOpen(pr, "the commit the review saw is not recorded"), nil
+		reason := "the commit the review saw is not recorded"
+		look := leaveOpen(pr, reason)
+		if watch.Hold != "" {
+			reason = strings.TrimRight(watch.Hold, ". ")
+		}
+		look.Message = fmt.Sprintf("Left open: %s. Merge it with the button on the job page. %s", reason, pr.URL)
+		return look, nil
 	}
 	if pr.BaseRefName != watch.Base {
 		return leaveOpen(pr, baseChangedMessage(pr, watch)), nil
