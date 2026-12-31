@@ -1953,3 +1953,26 @@ func TestDeleteScheduleHistoryPreservesCursorMonotonically(t *testing.T) {
 		t.Fatalf("cursor = %v, found %v, err %v, want %v", cursor, found, err, second.CreatedAt)
 	}
 }
+
+// Pages of the jobs that need a person count and cut without the pull requests
+// that only wait for CI.
+func TestListTicketsPageAsksOwnerLeavesOutCIWaiting(t *testing.T) {
+	store := openStore(t)
+	ready := func(key, shipping string, number int) string {
+		t.Helper()
+		ticket, _, err := store.CreateTicket(t.Context(), NewTicket{Source: "web", Repo: "owner/repo", Title: key, Body: "Do work", Agent: "default", CreatedBy: "alice", SourceKey: key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := store.Apply(t.Context(), ticket.ID, StateWorking, Transition{State: StatePRReady, PRNumber: number, Shipping: shipping}); err != nil {
+			t.Fatal(err)
+		}
+		return ticket.ID
+	}
+	asks := ready("asks", "", 7)
+	ready("waits", `{"hold":""}`, 8)
+	page, err := store.ListTicketsPage(t.Context(), TicketFilter{States: []string{StatePRReady, StateWaiting}, AsksOwner: true, Limit: 1})
+	if err != nil || page.Total != 1 || page.HasMore || len(page.Tickets) != 1 || page.Tickets[0].ID != asks || page.Counts.NeedsPerson != 1 {
+		t.Fatalf("page = %+v, err = %v", page, err)
+	}
+}

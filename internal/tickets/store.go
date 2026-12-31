@@ -1394,6 +1394,8 @@ type TicketFilter struct {
 	Repos []string
 	// Source is where the jobs came from, such as web or linear.
 	Source string
+	// AsksOwner keeps, on a list page, only the jobs that wait for a person.
+	AsksOwner bool
 	// Sort orders results: "" or "created" puts newest created first;
 	// "updated" puts most recently updated first.
 	Sort string
@@ -1652,6 +1654,25 @@ func (s *Store) ListTicketsPage(ctx context.Context, filter TicketFilter) (Ticke
 	where, args := ticketWhere(filter)
 	var page TicketPage
 	err := s.inTxReadOnly(ctx, func(tx querier) error {
+		if filter.AsksOwner {
+			// Which pull requests only wait for CI is decided here, not in SQL,
+			// so they are left out before the page is counted and cut.
+			rows, err := tx.QueryContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE state='pr_ready' AND (`+where+`)`, args...)
+			if err != nil {
+				return err
+			}
+			ready, err := scanTickets(rows)
+			rows.Close()
+			if err != nil {
+				return err
+			}
+			for _, ticket := range ready {
+				if !ticket.AsksOwner() {
+					where += " AND id<>?"
+					args = append(args, ticket.ID)
+				}
+			}
+		}
 		var total int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE `+where, args...).Scan(&total); err != nil {
 			return err

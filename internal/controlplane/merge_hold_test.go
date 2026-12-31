@@ -708,4 +708,13 @@ func TestPRTextAndAnswerNameThePullRequest(t *testing.T) {
 	if resp, body := j.call(t, http.MethodPost, path+"/rerun", j.token, map[string]any{"comment": "Yes.", "pr_number": 6}); resp.StatusCode != http.StatusConflict {
 		t.Fatalf("rerun = %d: %s", resp.StatusCode, body)
 	}
+	// Closed without merging, it would be replaced too.
+	j.github.SetBranchPR(j.ticket().Branch(), 7, "CLOSED", false)
+	j.check()
+	if state := j.ticket().PRState; state != tickets.PRClosed {
+		t.Fatalf("pr state = %q", state)
+	}
+	if resp, body := j.call(t, http.MethodPost, path+"/rerun", j.token, map[string]any{"comment": "Yes.", "pr_number": 7}); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("rerun = %d: %s", resp.StatusCode, body)
+	}
 }

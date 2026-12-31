@@ -93,6 +93,8 @@ func (s *Server) listTickets(w http.ResponseWriter, r *http.Request, _ string) {
 		filter.Sort = sortBy
 	}
 
+	filter.AsksOwner = query.Get("asks_owner") == "1"
+
 	view := strings.TrimSpace(query.Get("view"))
 	if view != "" && view != "board" && view != "list" {
 		writeError(w, http.StatusBadRequest, errors.New("view must be board or list"))
@@ -611,14 +613,14 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 			return tickets.Ticket{}, false
 		}
 		if request.PRNumber != 0 {
-			// A reply to a merged pull request would open a new one.
+			// A reply to a merged or closed pull request would open a new one.
 			seen, err := s.store.Ticket(r.Context(), id)
 			if err != nil {
 				writeTicketError(w, err)
 				return tickets.Ticket{}, false
 			}
-			if seen.PRNumber != request.PRNumber || seen.PRState == tickets.PRMerged || seen.MergedAt != nil {
-				writeError(w, http.StatusConflict, fmt.Errorf("pull request #%d was merged or replaced since the page was loaded; reload it", request.PRNumber))
+			if seen.PRNumber != request.PRNumber || seen.PRState == tickets.PRMerged || seen.PRState == tickets.PRClosed || seen.MergedAt != nil {
+				writeError(w, http.StatusConflict, fmt.Errorf("pull request #%d was merged, closed or replaced since the page was loaded; reload it", request.PRNumber))
 				return tickets.Ticket{}, false
 			}
 		}

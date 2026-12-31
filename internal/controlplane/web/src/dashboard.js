@@ -30,10 +30,10 @@ export function formatTokens(value) {
   return `${(count / 1_000_000).toFixed(1)}M`;
 }
 
-// formatUSD formats a dollar amount: $0.42, $12.50, $1,234.50.
 // ciAmount is a CI cost, which can be real and still round to no cents.
 export const ciAmount = usd => usd > 0 && usd < 0.005 ? "under $0.01" : formatUSD(usd);
 
+// formatUSD formats a dollar amount: $0.42, $12.50, $1,234.50.
 export function formatUSD(value) {
   if (!Number.isFinite(value)) return "None yet";
   if (value >= 1000) {

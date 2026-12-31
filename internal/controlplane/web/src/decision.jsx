@@ -89,7 +89,8 @@ export function Decision({ ticket, text, canRun, unassessed, fromText, reviewHre
       {text?.failed && <p className="decision-quiet">The pull request text could not be read, so an open question may be missing here. Open the pull request to read it.</p>}
       {text && !text.failed && (first ? <MarkdownText text={first} /> : <p className="decision-quiet">The pull request has no summary.</p>)}
       {more.length > 0 && <details><summary>Full summary</summary><MarkdownText text={more.join("\n\n")} /></details>}
-      {images.length > 0 && <div className="decision-shots">{images.map(url => <a key={url} href={url} target="_blank" rel="noopener noreferrer"><img src={url} alt="Screenshot from the pull request" loading="lazy" referrerPolicy="no-referrer" /></a>)}</div>}
+      {/* Links: the page loads images only from itself, and a private repository's need a GitHub sign-in. */}
+      {images.length > 0 && <ul className="decision-shots">{images.map((url, index) => <li key={url}><a href={url} target="_blank" rel="noopener noreferrer">Screenshot {index + 1}, opens on GitHub</a></li>)}</ul>}
       {text && !text.failed && <>
         <h3>Not checked</h3>
         {unchecked ? <MarkdownText text={unchecked} /> : <p className="decision-quiet">The pull request does not say what was not checked.</p>}

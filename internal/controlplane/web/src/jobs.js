@@ -258,6 +258,7 @@ export function ticketsPath({ view = "board", source = "", repos = [], quick = "
   if (source) params.set("source", source);
   for (const repo of repos) if (repo) params.append("repo", repo);
   if (quick && quickFilterStates[quick]) params.set("state", quickFilterStates[quick]);
+  if (quick === "needs_person") params.set("asks_owner", "1");
   if (view === "board") {
     params.set("view", "board");
     params.set("done_limit", String(doneLimit));

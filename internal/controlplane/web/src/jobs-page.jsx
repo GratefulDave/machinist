@@ -512,7 +512,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
     counts = activeFetched.counts || quickCounts(activeList, source, running);
     sources = activeFetched.sources || sourcesOf(activeList);
     knownRepos = latestRepos ?? (activeFetched.repos ? normalizeRepos(activeFetched.repos) : reposOf(activeList));
-    // The server also lists pull requests that only wait for CI.
+    // The board also gets the pull requests that only wait for CI.
     boardTickets = quick === "needs_person" ? activeList.filter(asksOwner) : activeList;
     boardDoneTotal = activeFetched.view === "board" ? activeFetched.doneTotal : undefined;
     const orderedList = newestFirst(boardTickets);

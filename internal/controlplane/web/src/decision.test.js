@@ -76,6 +76,9 @@ test("the job page puts the decision first, and only when there is one", { timeo
   assert.match(asked, /Your answer/);
   assert.match(asked, /Merging now leaves the question open\. Approving removes the hold label\./);
   assert.match(asked, /Cloud CI does not run these tests\./);
+  // The page may not load images from GitHub, so a screenshot is a link.
+  assert.doesNotMatch(asked, /<img/);
+  assert.match(asked, /user-attachments\/assets\/1"[^>]*>Screenshot 1, opens on GitHub</);
 });
 
 test("on a phone the two actions stack", () => {
