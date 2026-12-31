@@ -130,6 +130,37 @@ func TestAClosedPRThatWentInWithAnotherShowsMergedInIt(t *testing.T) {
 
 // Jobs that an older Machinist recorded as closed are all corrected by the
 // first round, and the figures count each with its own time.
+// lexgenius-frontend #1275: closed, seen as closed, reopened and merged, all
+// before the next look.
+func TestAReopenedPRThatMergedIsCounted(t *testing.T) {
+	e, github, ticket := jobWithOpenPR(t)
+	now := time.Now()
+	e.now = func() time.Time { return now }
+	changed := now
+	e.Updated = func(context.Context, string) (map[string]time.Time, error) {
+		return map[string]time.Time{ticket.Branch(): changed}, nil
+	}
+	check := func() tickets.Ticket {
+		t.Helper()
+		if err := e.CheckPRs(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(closedPRInterval)
+		return ticketOf(t, e, ticket.ID)
+	}
+	github.pr = PR{Number: 42, Closed: true, ChangedAt: now}
+	check()
+	if got := check(); got.PRState != tickets.PRClosed {
+		t.Fatalf("closed = %s", got.PRState)
+	}
+	merged := now.UTC().Truncate(time.Second)
+	changed = merged
+	github.pr = PR{Number: 42, Merged: true, ChangedAt: merged}
+	if got := check(); got.State != tickets.StateDone || got.PRState != tickets.PRMerged || got.MergedAt == nil || !got.MergedAt.Equal(merged) {
+		t.Fatalf("merged = %s %s %v", got.State, got.PRState, got.MergedAt)
+	}
+}
+
 func TestAClosedPRIsReadAgainOnlyAfterItChanged(t *testing.T) {
 	e, github, ticket := jobWithOpenPR(t)
 	now := time.Now()

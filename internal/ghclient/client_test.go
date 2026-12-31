@@ -113,6 +113,11 @@ func TestMergedInNeedsBothPullRequestsToSaySo(t *testing.T) {
 			t.Errorf("merge = %+v", got)
 		}
 	}
+	// A pull request made for another branch can go in on the default one.
+	github.SetView(7, map[string]any{"state": "CLOSED", "baseRefName": "launch", "comments": []map[string]any{{"body": "Merged in #23"}}})
+	if got, err := New().MergedIn(t.Context(), "owner/repo", 7); err != nil || got.Number != 23 {
+		t.Errorf("onto main: %+v %v", got, err)
+	}
 }
 
 func TestFindPRPrefersOpenAndIgnoresForks(t *testing.T) {

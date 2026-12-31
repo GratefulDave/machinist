@@ -70,8 +70,8 @@ func holds(pr combinedView, repository string, number int) bool {
 const maxCandidates = 5
 
 // MergedIn finds the pull request that a closed one went in with: one that a
-// "Merged in #n" comment on it names, which is merged into the same base branch
-// and says it holds this one. A mere mention is not enough on either side: a
+// "Merged in #n" comment on it names, which is merged into the same base branch or
+// the default one and says it holds this one. A mere mention is not enough on either side: a
 // pull request may name the ones it left out. It returns a zero Combined when there is none.
 func (c *Client) MergedIn(ctx context.Context, repository string, number int) (Combined, error) {
 	if err := validRepository(repository); err != nil {
@@ -107,8 +107,18 @@ func (c *Client) MergedIn(ctx context.Context, repository string, number int) (C
 			return Combined{}, err
 		}
 		// The number may be an issue's, which is no pull request.
-		if err != nil || pr.State != StateMerged || pr.Base != closed.Base || pr.MergedAt == nil || pr.MergeCommit == nil || !holds(pr, repository, number) {
+		if err != nil || pr.State != StateMerged || pr.MergedAt == nil || pr.MergeCommit == nil || !holds(pr, repository, number) {
 			continue
+		}
+		// Into the closed one's base, or on into the default branch.
+		if pr.Base != closed.Base {
+			main, err := c.DefaultBranch(ctx, repository)
+			if err != nil {
+				return Combined{}, err
+			}
+			if pr.Base != main {
+				continue
+			}
 		}
 		return Combined{Number: candidate, MergedAt: *pr.MergedAt, MergeSHA: pr.MergeCommit.OID}, nil
 	}

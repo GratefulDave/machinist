@@ -169,7 +169,7 @@ function MergedJobs({ jobs = [], days }) {
       <StatTile label="Average cost" value={spendOf(totals.meanSpend)} detail={unknown} />
     </div>
     <div className="panel">
-        <div className="table-scroll"><table>
+        <div className="table-scroll"><table className="data-table">
           <thead><tr><th scope="col">Job</th><th scope="col">Repository</th><th scope="col">PR</th><th scope="col">Merged</th><th scope="col">Start to merge</th><th scope="col">Cost</th></tr></thead>
           <tbody>{jobs.map(job => <tr key={job.id}>
             <th scope="row"><a href={jobHref(job.id)}>{job.title || job.id}</a></th>

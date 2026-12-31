@@ -115,7 +115,7 @@ run that has not listed its jobs, so a pass is confirmed against the head's work
 request; without that answer there is no line. For pull requests closed in the last week, one
 request per repository each hour says which changed, and only those are read again, so that
 reopening returns the job to review. A closed one counts as merged in another when a "Merged in #n"
-comment on it names a pull request that merged into the same base branch and lists it in its title
+comment on it names a pull request that merged into the same base branch or the default one and lists it in its title
 or on a line that combines, includes, carries or supersedes it.
 The dashboard lists each merged job with its time from start to merge and what its runs cost; a job
 with an unknown price stays out of the cost total and average.
