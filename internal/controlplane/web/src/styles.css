@@ -473,8 +473,8 @@ span.retry-as-new { display: inline-flex; }
 .step-restore-error { min-width: 0; flex: 1 1 auto; overflow: hidden; color: var(--danger); text-overflow: ellipsis; white-space: nowrap; }
 .step-restore-time { margin-left: auto; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .history ol { margin: 0; padding: 0; list-style: none; }
-.history li { padding-block: 10px; }
-.history li + li { border-top: 1px solid var(--border); }
+.history > ol > li { padding-block: 10px; }
+.history > ol > li + li { border-top: 1px solid var(--border); }
 .history-meta { display: flex; align-items: baseline; gap: 10px; font-size: 13px; }
 .history-meta strong { font-weight: 500; }
 .history-meta time { color: var(--faint); }
