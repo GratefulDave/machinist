@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/githubauth"
 	"github.com/owainlewis/machinist/internal/harness"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
@@ -344,6 +345,38 @@ func TestClaudeBackgroundWait(t *testing.T) {
 	t.Setenv("MACHINIST_HARNESS", "claude")
 	t.Setenv(key, "35000")
 	check("35000")
+}
+
+// An agent started with the step's GitHub token gets a gh configuration that
+// follows the run's current token. One started without a token gets nothing.
+func TestAgentFollowsTheRunsGitHubToken(t *testing.T) {
+	control, directory := t.TempDir(), filepath.Join(t.TempDir(), "github")
+	if err := githubauth.CreateDirectory(directory, "ghs_step"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(control, "agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"prompt.md":       "Build it.",
+		"agents/build.md": "---\nharness: codex\n---\nBuild.",
+		"codex":           "#!/bin/sh\necho \"$GH_TOKEN|$GITHUB_TOKEN|$GH_CONFIG_DIR|$MACHINIST_GITHUB_DIR\"\n",
+	} {
+		if err := os.WriteFile(filepath.Join(control, name), []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, value := range map[string]string{"MACHINIST_DIR": control, "MACHINIST_HARNESS": "", "MACHINIST_MODEL": "", "PATH": control, "GH_CONFIG_DIR": "", githubauth.DirectoryVariable: directory} {
+		t.Setenv(name, value)
+	}
+	for token, want := range map[string]string{"ghs_step": "||" + directory + "|" + directory, "": "|||"} {
+		t.Setenv("GH_TOKEN", token)
+		t.Setenv("GITHUB_TOKEN", token)
+		var out, stderr bytes.Buffer
+		if code := Execute(t.Context(), []string{"agent", "build"}, strings.NewReader(""), &out, &stderr, "test"); code != 0 || strings.TrimSpace(out.String()) != want {
+			t.Fatalf("token %q: code = %d, stdout = %q, want %q, stderr = %q", token, code, out.String(), want, stderr.String())
+		}
+	}
 }
 
 func TestAgentInvokesCodexWorkspaceWriteWithoutBypass(t *testing.T) {

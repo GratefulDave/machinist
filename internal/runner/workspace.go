@@ -33,6 +33,14 @@ var (
 
 const defaultPath = "/usr/local/bin:/usr/bin:/bin"
 
+// A running step's GitHub token is replaced once it is tokenMaxAge old, half of
+// the hour it lasts. The age is checked every tokenCheckInterval, which is also
+// how soon a failed replacement is tried again.
+var (
+	tokenMaxAge        = 30 * time.Minute
+	tokenCheckInterval = time.Minute
+)
+
 // WorkspaceOptions describes the private directory and credentials of one run.
 type WorkspaceOptions struct {
 	Request     RunRequest
@@ -57,6 +65,10 @@ type Workspace struct {
 	// checkpoint restoration can apply scoped GitHub HTTPS credentials for git
 	// fetch without trusting ambient GIT_CONFIG_* overrides.
 	githubRepository string
+
+	// githubDirectory holds the token that git and gh read, or is empty when
+	// the run keeps one token. It is beside the workspace, never inside it.
+	githubDirectory string
 }
 
 // PrepareWorkspace makes an empty workspace and writes the prompt beside it.
@@ -89,7 +101,13 @@ func PrepareWorkspace(options WorkspaceOptions) (Workspace, error) {
 	if err := writeFiles(workspace.Control, request.Files); err != nil {
 		return Workspace{}, err
 	}
-	environment, err := stepEnvironment(options, workspace.Control)
+	if request.Repository != "" && request.GitHubToken != "" && request.RefreshToken != nil {
+		workspace.githubDirectory = filepath.Join(filepath.Dir(workspace.Control), "github")
+		if err := githubauth.CreateDirectory(workspace.githubDirectory, options.GitHubToken); err != nil {
+			return Workspace{}, fmt.Errorf("store the run's GitHub token: %w", err)
+		}
+	}
+	environment, err := stepEnvironment(options, workspace)
 	if err != nil {
 		return Workspace{}, err
 	}
@@ -118,25 +136,29 @@ func writeFiles(control string, files map[string]string) error {
 	return nil
 }
 
-// withScriptsOnPath puts the factory's scripts first on PATH, and the running
-// machinist's own directory last, so a step can call machinist agent-log even
+// withScriptsOnPath puts the factory's scripts first on PATH, then the gh that
+// uses the run's current token when there is one, and the running machinist's
+// own directory last, so a step can call machinist agent-log even
 // when machinist is not installed on PATH. When a key is listed twice, a
 // process sees the last value.
-func withScriptsOnPath(environment []string, control string) []string {
+func withScriptsOnPath(environment []string, workspace Workspace) []string {
 	path := defaultPath
 	for _, entry := range environment {
 		if value, ok := strings.CutPrefix(entry, "PATH="); ok && value != "" {
 			path = value
 		}
 	}
-	path = filepath.Join(control, "scripts") + string(os.PathListSeparator) + path
+	if workspace.githubDirectory != "" {
+		path = filepath.Join(workspace.githubDirectory, "bin") + string(os.PathListSeparator) + path
+	}
+	path = filepath.Join(workspace.Control, "scripts") + string(os.PathListSeparator) + path
 	if executable, err := os.Executable(); err == nil {
 		path += string(os.PathListSeparator) + filepath.Dir(executable)
 	}
 	return append(environment, "PATH="+path)
 }
 
-func stepEnvironment(options WorkspaceOptions, control string) ([]string, error) {
+func stepEnvironment(options WorkspaceOptions, workspace Workspace) ([]string, error) {
 	request := options.Request
 	if err := protocol.ValidateBaseBranch(request.BaseBranch); err != nil {
 		return nil, err
@@ -153,7 +175,7 @@ func stepEnvironment(options WorkspaceOptions, control string) ([]string, error)
 		"MACHINIST_BRANCH="+request.Branch,
 		"MACHINIST_BASE_BRANCH="+request.BaseBranch,
 		"MACHINIST_BASE_REF="+protocol.BaseRef(request.BaseBranch),
-		"MACHINIST_DIR="+control,
+		"MACHINIST_DIR="+workspace.Control,
 	)
 	if request.ParentTicketID != "" {
 		environment = append(environment, "MACHINIST_PARENT_JOB_ID="+request.ParentTicketID)
@@ -161,7 +183,7 @@ func stepEnvironment(options WorkspaceOptions, control string) ([]string, error)
 	if request.MergeSHA != "" {
 		environment = append(environment, "MACHINIST_MERGE_SHA="+request.MergeSHA)
 	}
-	environment = withScriptsOnPath(environment, control)
+	environment = withScriptsOnPath(environment, workspace)
 	for _, name := range slices.Sorted(maps.Keys(request.Vars)) {
 		if !varName.MatchString(name) {
 			return nil, fmt.Errorf("invalid var name %q", name)
@@ -184,6 +206,9 @@ func stepEnvironment(options WorkspaceOptions, control string) ([]string, error)
 			return nil, err
 		}
 		environment = append(environment, github...)
+	}
+	if workspace.githubDirectory != "" {
+		environment = append(environment, githubauth.DirectoryVariable+"="+workspace.githubDirectory)
 	}
 	return environment, nil
 }
@@ -335,10 +360,17 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 			entry.State = string(StateSucceeded)
 			continue
 		}
-		workspace.Environment = freshToken(ctx, request, workspace.Environment)
+		replacedAt := time.Now()
+		environment, fresh := freshToken(ctx, request, workspace)
+		if !fresh {
+			replacedAt = time.Time{}
+		}
+		workspace.Environment = environment
+		stopReplacing := keepTokenFresh(ctx, request, workspace, replacedAt)
 		beforeResult, _ := readControlFile(workspace.Control, "result.md")
 		stderr := &lastLine{}
 		result, err := runStep(ctx, request, step, workspace, dataDirectory, log, time.Until(deadline), stderr)
+		stopReplacing()
 		if result.State == "" {
 			result.State = StateFailed
 		}
@@ -491,19 +523,20 @@ func readControlFile(directory, name string) (string, error) {
 
 // runStep starts one step with sh -c and waits for it. The step gets the
 // prompt on stdin too, so a command such as claude -p can read it there.
-// freshToken swaps a new GitHub token into the step environment, when the
+// freshToken returns the step environment with a new GitHub token, when the
 // run's token came from the control plane and it can make another. If it
-// cannot, the step keeps the token it had, which may still be valid.
-func freshToken(ctx context.Context, request RunRequest, environment []string) []string {
-	if request.GitHubToken == "" || request.RefreshToken == nil {
-		return environment
+// cannot, it returns false and the step keeps the token it had, which may still
+// be valid.
+func freshToken(ctx context.Context, request RunRequest, workspace Workspace) ([]string, bool) {
+	if workspace.githubDirectory == "" {
+		return workspace.Environment, false
 	}
 	token, err := request.RefreshToken(ctx)
-	if err != nil || token == "" || strings.ContainsAny(token, "\r\n\x00") {
-		return environment
+	if err != nil || githubauth.ReplaceToken(workspace.githubDirectory, token) != nil || githubauth.SetStepToken(workspace.githubDirectory, token) != nil {
+		return workspace.Environment, false
 	}
-	fresh := make([]string, len(environment))
-	for index, entry := range environment {
+	fresh := make([]string, len(workspace.Environment))
+	for index, entry := range workspace.Environment {
 		switch {
 		case strings.HasPrefix(entry, "GH_TOKEN="):
 			entry = "GH_TOKEN=" + token
@@ -512,7 +545,43 @@ func freshToken(ctx context.Context, request RunRequest, environment []string) [
 		}
 		fresh[index] = entry
 	}
-	return fresh
+	return fresh, true
+}
+
+// keepTokenFresh replaces the token that git and gh read while a step runs, so
+// a step can outlast the hour one token lasts. It compares wall clock times,
+// because a token also ages while the machine sleeps. The returned function
+// stops it and waits for it.
+func keepTokenFresh(ctx context.Context, request RunRequest, workspace Workspace, replacedAt time.Time) func() {
+	if workspace.githubDirectory == "" {
+		return func() {}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(tokenCheckInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			now := time.Now()
+			if now.Round(0).Sub(replacedAt.Round(0)) < tokenMaxAge {
+				continue
+			}
+			token, err := request.RefreshToken(ctx)
+			if err == nil && githubauth.ReplaceToken(workspace.githubDirectory, token) == nil {
+				replacedAt = now
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
 }
 
 // stepOverrideEnvironment builds a step's environment from the workspace base,

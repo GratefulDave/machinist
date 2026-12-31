@@ -26,7 +26,8 @@ type Trigger struct {
 // Step is one shell command, approval gate, or downstream trigger of a preset.
 // A command step runs with sh -c in the job's workspace. TimeoutMillis of zero
 // means the rest of the run's time. IdleTimeoutMillis of zero means
-// DefaultIdleTimeout.
+// DefaultIdleTimeout. Either can be protocol.NoLimit, as can the run's
+// TimeoutMillis.
 type Step struct {
 	Name              string   `json:"name"`
 	Run               string   `json:"run,omitempty"`
@@ -68,8 +69,9 @@ type RunRequest struct {
 	// control plane has a GitHub App. Without it, the runner uses GH_TOKEN.
 	GitHubToken string `json:"github_token,omitempty"`
 	// RefreshToken, when set, asks the control plane for a new GitHubToken.
-	// A local runner sets it, and each step starts with a fresh token, so no
-	// step outlives the hour a token lasts. It is never sent.
+	// A local runner sets it. Each step starts with a fresh token, and git and
+	// gh get newer ones while it runs, so a step can outlast the hour a token
+	// lasts. It is never sent.
 	RefreshToken func(ctx context.Context) (string, error) `json:"-"`
 	// ResumeFromStep, when set, runs checkout (if present), restores
 	// Checkpoint, skips earlier steps, and executes from this step onward.

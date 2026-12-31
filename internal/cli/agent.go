@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/owainlewis/machinist/internal/githubauth"
 	"github.com/owainlewis/machinist/internal/harness"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
@@ -43,6 +44,7 @@ func newAgentCommand(options *commandOptions) *cobra.Command {
 			if _, set := os.LookupEnv(wait); agent.Harness == "claude" && !set {
 				env = append(env, wait+"=0")
 			}
+			env = append(env, githubauth.AgentEnvironment(os.Getenv)...)
 			code, err := harness.Run(command.Context(), agent.Format(), argv, strings.NewReader(stdin), options.stdout, options.stderr, usagePath, env...)
 			if err != nil {
 				return fmt.Errorf("agent %s: %w", agent.Name, err)

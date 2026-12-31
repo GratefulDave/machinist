@@ -11,35 +11,6 @@ import (
 	"github.com/owainlewis/machinist/internal/runner"
 )
 
-func TestStepsFitInATokenSkipsGates(t *testing.T) {
-	preset := factory.Preset{
-		Name:    "deploy",
-		Timeout: 2 * time.Hour,
-		Steps: []runner.Step{
-			{Name: "checkout", Run: "checkout.sh", TimeoutMillis: (10 * time.Minute).Milliseconds()},
-			{Name: "deploy-staging", Run: "deploy.sh staging", TimeoutMillis: (30 * time.Minute).Milliseconds()},
-			{
-				Name: "approve-prod",
-				Gate: &runner.Gate{
-					Message:       "Promote to production?",
-					TimeoutMillis: (72 * time.Hour).Milliseconds(),
-					Details:       "smoke.md",
-				},
-			},
-			{Name: "deploy-prod", Run: "deploy.sh prod", TimeoutMillis: (30 * time.Minute).Milliseconds()},
-		},
-	}
-	if err := stepsFitInAToken("deploy", preset, 2*time.Hour); err != nil {
-		t.Fatalf("stepsFitInAToken rejected preset with 72h gate: %v", err)
-	}
-
-	// Non-gate step without its own timeout still fails when run timeout > 1h.
-	preset.Steps[3].TimeoutMillis = 0
-	if err := stepsFitInAToken("deploy", preset, 2*time.Hour); err == nil {
-		t.Fatal("expected stepsFitInAToken to reject non-gate step exceeding 1h token lifetime")
-	}
-}
-
 func TestPresetsEqualComparesGateValues(t *testing.T) {
 	makePreset := func(gate *runner.Gate) factory.Preset {
 		return factory.Preset{

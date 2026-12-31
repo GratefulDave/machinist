@@ -203,7 +203,7 @@ func (s *Server) Reload(ctx context.Context) (ReloadResult, error) {
 }
 
 func loadAppWithHash(machinistConfig config.Config, loaded *factory.Factory) (*githubapp.App, [32]byte, error) {
-	app, err := loadApp(machinistConfig, loaded)
+	app, err := loadApp(machinistConfig)
 	if err != nil || app == nil {
 		return app, [32]byte{}, err
 	}

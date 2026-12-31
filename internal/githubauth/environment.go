@@ -18,8 +18,10 @@ func GitHubEnvironment(token, repository string) ([]string, error) {
 			return nil, fmt.Errorf("invalid GitHub repository")
 		}
 	}
+	// The helper reads the run's current token when it has a GitHub directory.
+	// See DirectoryVariable.
 	// A reset entry prevents falling back to broader credentials from user config.
-	helper := `!f() { test "$1" = get || exit 0; protocol= host= path=; while IFS= read -r line; do case "$line" in protocol=*) protocol=${line#protocol=} ;; host=*) host=${line#host=} ;; path=*) path=${line#path=} ;; esac; done; test "$protocol" = https && test "$host" = github.com && { test "$path" = "$MACHINIST_GITHUB_REPOSITORY" || test "$path" = "$MACHINIST_GITHUB_REPOSITORY.git"; } || exit 1; printf 'username=x-access-token\npassword=%s\n' "$GH_TOKEN"; }; f`
+	helper := `!f() { test "$1" = get || exit 0; protocol= host= path=; while IFS= read -r line; do case "$line" in protocol=*) protocol=${line#protocol=} ;; host=*) host=${line#host=} ;; path=*) path=${line#path=} ;; esac; done; test "$protocol" = https && test "$host" = github.com && { test "$path" = "$MACHINIST_GITHUB_REPOSITORY" || test "$path" = "$MACHINIST_GITHUB_REPOSITORY.git"; } || exit 1; token=$GH_TOKEN; dir=$MACHINIST_GITHUB_DIR; if test -n "$dir"; then if test -z "$token"; then test "$GH_CONFIG_DIR" != "$dir" || token=$(cat "$dir/token"); elif test "$token" = "$(cat "$dir/step-token")"; then token=$(cat "$dir/token"); fi; fi; printf 'username=x-access-token\npassword=%s\n' "$token"; }; f`
 	settings := [][2]string{
 		{"credential.helper", ""}, {"credential.helper", helper}, {"credential.https://github.com.helper", ""}, {"credential.https://github.com.helper", helper}, {"credential.useHttpPath", "true"},
 		{"http.extraHeader", ""}, {"http.https://github.com/.extraHeader", ""},
