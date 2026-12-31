@@ -656,7 +656,8 @@ open for a person:
 
 A pull request that the review or the merge gate held stays held until a person decides. The
 first reason is kept on the job, so a later run on the same pull request cannot lift it, even
-when it finds nothing or fails. A new pull request of the job starts without it. The
+when it finds nothing or fails. A new pull request of the job starts without it, unless it
+replaces one that is still open. The
 control plane also writes the hold into the pull request's text, as a line that starts
 `**Overall:** Held for human review.`, because a merge queue may read it there. A person lifts
 the hold by merging on GitHub, or with

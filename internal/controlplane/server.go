@@ -607,16 +607,23 @@ func (p pullRequest) holdLabels(ctx context.Context, place labelled) ([]string, 
 	return holds, nil
 }
 
-// CheckHold reads the labels again each time.
+// CheckHold reads the labels again each time. It names every place that holds,
+// because RemoveHold lifts them all.
 func (p pullRequest) CheckHold(ctx context.Context) error {
+	var reasons []string
 	for _, place := range p.labelled() {
 		holds, err := p.holdLabels(ctx, place)
-		if err != nil {
+		if hold := (*ship.OnHoldError)(nil); errors.As(err, &hold) {
+			reasons = append(reasons, hold.Reason)
+		} else if err != nil {
 			return err
 		}
 		if len(holds) > 0 {
-			return &ship.OnHoldError{Reason: fmt.Sprintf("%s has the label %q", place.name, holdLabel)}
+			reasons = append(reasons, fmt.Sprintf("%s has the label %q", place.name, holdLabel))
 		}
+	}
+	if len(reasons) > 0 {
+		return &ship.OnHoldError{Reason: strings.Join(reasons, "; ")}
 	}
 	return nil
 }

@@ -9,7 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/protocol"
+	"github.com/owainlewis/machinist/internal/runner"
 	"github.com/owainlewis/machinist/internal/ship"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
@@ -546,6 +548,117 @@ func TestAPullRequestWatchedBeforeTheUpdateNeedsTheButton(t *testing.T) {
 			j.wantMerged(true)
 		})
 	}
+}
+
+// The run publishes a held score and ends before its merge step.
+func TestAHoldPublishedByARunThatDidNotFinishIsKept(t *testing.T) {
+	inText := "**Overall: 55% (Low)** — Held for human review\n"
+	for _, end := range []string{tickets.RunFailed, tickets.RunTimedOut} {
+		for _, checked := range []bool{false, true} {
+			t.Run(end+map[bool]string{true: "/checked"}[checked], func(t *testing.T) {
+				j := newPRJob(t)
+				j.start()
+				j.github.SetPRText(7, inText)
+				j.finish(end, nil)
+				if checked {
+					j.check()
+				}
+				j.rerun()
+				j.check()
+				j.github.SetPRText(7, eligible)
+				j.work(clean)
+				j.check()
+				j.check()
+				j.wantMerged(false)
+				j.wantView(true, "held: ", "")
+			})
+		}
+	}
+}
+
+func TestAReplacementOfAnOpenPullRequestKeepsItsHold(t *testing.T) {
+	replace := func(j *prJob) {
+		j.github.SetBranchPR(j.ticket().Branch(), 8, "OPEN", false)
+		j.github.SetView(8, view(reviewedSHA, "number", 8))
+		j.github.SetPRText(8, eligible)
+	}
+	t.Run("by a rerun", func(t *testing.T) {
+		j := newPRJob(t)
+		j.work(held)
+		j.check()
+		j.rerun()
+		j.start()
+		replace(j)
+		j.finish(tickets.RunSucceeded, &clean)
+		j.check()
+		j.check()
+		j.wantMerged(false)
+		j.wantView(true, "held: "+confidence, "")
+	})
+	t.Run("between runs", func(t *testing.T) {
+		j := newPRJob(t)
+		j.github.SetView(7, view(reviewedSHA, "isDraft", true))
+		j.work(held)
+		j.check()
+		replace(j)
+		j.check()
+		j.check()
+		j.wantMerged(false)
+		j.wantView(true, "held: "+confidence, "")
+	})
+}
+
+func TestAHoldOutlivesACheckpointRetry(t *testing.T) {
+	j := newPRJob(t)
+	loaded := &factory.Factory{Presets: map[string]factory.Preset{"default": {Name: "default", Steps: []runner.Step{{Name: "work", Run: "true"}, {Name: "review", Run: "true"}}}}}
+	j.server.factory, j.server.engine.Factory = loaded, loaded
+	j.work(held)
+	j.check()
+	j.rerun()
+	j.start()
+	completion := protocol.Completion{State: tickets.RunFailed, Error: "review exit 1", FailedStep: "review", Checkpoint: &protocol.Checkpoint{FailedStep: "review", HeadSHA: "1111111", ControlFiles: map[string]string{"review.json": "{}"}}}
+	if response, body := j.call(t, http.MethodPost, "/api/v1/runs/"+j.run+"/complete", j.token, completion); response.StatusCode != http.StatusNoContent {
+		t.Fatalf("complete = %d: %s", response.StatusCode, body)
+	}
+	if response, body := j.call(t, http.MethodPost, "/machinist/jobs/"+j.id+"/rerun", j.token, map[string]string{"from_step": "review"}); response.StatusCode != http.StatusOK {
+		t.Fatalf("rerun from the checkpoint = %d: %s", response.StatusCode, body)
+	}
+	j.github.SetPRText(7, eligible)
+	j.work(clean)
+	j.check()
+	j.check()
+	j.wantMerged(false)
+	j.wantView(true, "held: "+confidence, "")
+}
+
+func TestTheMergeButtonNamesEveryHoldLabel(t *testing.T) {
+	j := newPRJob(t)
+	if response, body := j.call(t, http.MethodPost, "/machinist/jobs/"+j.id+"/cancel", j.token, nil); response.StatusCode >= 300 {
+		t.Fatalf("cancel = %d: %s", response.StatusCode, body)
+	}
+	created, _, err := j.store.CreateTicket(t.Context(), tickets.NewTicket{Source: "github", Origin: "github", SourceURL: tickets.GitHubIssueURL("owner/repo", sourceIssue), Repo: "owner/repo", Title: "Fix", Body: "Fix it", Agent: "default", CreatedBy: "github", SourceKey: "github:1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.id = created.ID
+	j.github.SetBranchPR(j.ticket().Branch(), 7, "OPEN", false)
+	j.github.SetLabels(7, "hold")
+	j.github.SetLabels(sourceIssue)
+	j.work(clean)
+	j.check()
+	seen := j.ticket().MergeState
+	if !strings.HasPrefix(seen, "held: the pull request has the label") {
+		t.Fatalf("state = %q", seen)
+	}
+	j.github.SetLabels(sourceIssue, "hold")
+	if status, body := j.mergeSeeing(reviewedSHA, seen); status != http.StatusConflict || !strings.Contains(body, "issue owner/repo#") {
+		t.Fatalf("merge = %d: %s", status, body)
+	}
+	j.check()
+	j.wantView(true, "held: the pull request has the label \"hold\"; issue owner/repo#", "")
+	j.press()
+	j.check()
+	j.wantMerged(true)
 }
 
 func TestAHoldLabelThatStaysIsReported(t *testing.T) {

@@ -31,14 +31,21 @@ func isTransient(ctx context.Context, err error) bool {
 
 // holdAfterRun is the hold of pull request number after a run, whose merge step
 // made request if it got that far. The first reason stays, whatever later runs
-// find.
+// find, also when the run replaced an open pull request by another one.
 func holdAfterRun(ticket tickets.Ticket, number int, request *protocol.Ship) tickets.MergeHold {
 	hold := ticket.MergeHold
 	if hold.PR != number {
 		hold = tickets.MergeHold{PR: number}
-		if ticket.PRNumber == number {
-			// It was open before this run, and the run may have hidden a hold.
+		switch {
+		case ticket.PRNumber != 0 && ticket.PRNumber == ticket.MergeHold.PR:
+			hold.Reason = ticket.MergeHold.Reason
+		case ticket.PRNumber != 0:
+			// One was open before this run, and the run may have hidden a hold.
 			hold.Reason = tickets.UnknownHold
+		}
+		if request == nil && hold.Reason == "" {
+			// recordHold reads the pull request's text for what the run found.
+			return tickets.MergeHold{}
 		}
 	}
 	if request != nil {
@@ -56,12 +63,17 @@ func (e *Engine) recordHold(ctx context.Context, ticket tickets.Ticket, number i
 	if ticket.MergeHold.PR == number {
 		return ticket, nil
 	}
+	// The job's earlier pull request was replaced while it was open.
+	earlier := ticket.MergeHold.Reason
 	body, err := pull.Body(ctx)
 	if err != nil && isTransient(ctx, err) {
 		return ticket, err
 	}
 	reason := ship.HeldReason(body)
-	if err != nil || reason == "" && ticket.Shipping == "" && !ship.HasOverall(body) {
+	switch {
+	case earlier != "":
+		reason = earlier
+	case err != nil || reason == "" && ticket.Shipping == "" && !ship.HasOverall(body):
 		reason = tickets.UnknownHold
 	}
 	return e.Store.UpdateMergeHold(ctx, ticket.ID, number, func(hold tickets.MergeHold) (tickets.MergeHold, string) {

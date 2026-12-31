@@ -477,56 +477,73 @@ func (p *Poller) replies(ctx context.Context) error {
 	if !found {
 		return p.Store.SetCursor(ctx, name, repliesCursor, p.clock())
 	}
-	// Too many replies at once: ask for a shorter span, so the cursor still
-	// moves forward.
-	var until time.Time
-	replies, err := p.Tracker.Replies(ctx, since, until)
-	for span := p.clock().Sub(since); errors.Is(err, ErrTooManyReplies) && span > time.Second; {
-		span /= 2
-		until = since.Add(span)
-		replies, err = p.Tracker.Replies(ctx, since, until)
-	}
-	if err != nil {
-		return err
-	}
-	// The cursor moves to just before the first reply left waiting, so it is
-	// read again. Replies read twice are skipped by their comment key.
-	cursor := maxTime(since, until)
+	// The cursor stays just before the first reply left waiting, so it is read
+	// again. Replies read twice are skipped by their comment key.
+	cursor := since
 	var order []string
 	batches := map[string][]tickets.Comment{}
 	first := map[string]time.Time{}
-	for _, reply := range replies {
-		ticket, err := p.Store.TicketBySourceKey(ctx, reply.Key)
-		if errors.Is(err, tickets.ErrNotFound) {
-			cursor = maxTime(cursor, reply.CreatedAt)
-			continue
+	// waiting holds the running jobs with a reply. Only their replies wait.
+	waiting := map[string]bool{}
+	var firstWaiting time.Time
+	for from := since; ; {
+		// Too many replies at once: ask for shorter spans, one after the other,
+		// because a waiting reply can keep the cursor back for days.
+		var until time.Time
+		replies, err := p.Tracker.Replies(ctx, from, until)
+		for span := p.clock().Sub(from); errors.Is(err, ErrTooManyReplies) && span > time.Second; {
+			span /= 2
+			until = from.Add(span)
+			replies, err = p.Tracker.Replies(ctx, from, until)
+		}
+		if errors.Is(err, ErrTooManyReplies) && from.After(since) {
+			break // The next poll reads the rest.
 		}
 		if err != nil {
 			return err
 		}
-		key := name + "-comment:" + reply.ID
-		if _, err := p.Store.TicketBySourceKey(ctx, key); err == nil {
+		for _, reply := range replies {
 			cursor = maxTime(cursor, reply.CreatedAt)
-			continue
-		} else if !errors.Is(err, tickets.ErrNotFound) {
-			return err
-		}
-		switch {
-		case !reply.CreatedAt.After(ticket.CreatedAt):
-			// Discussion from before Machinist had the issue.
-		case !p.Rules.isAllowed(reply.Author):
-			fmt.Fprintf(p.log(), "machinist: %s reply on job %s ignored: user %q may not start jobs\n", name, ticket.ID, reply.Author)
-		case ticket.State == tickets.StateWorking || ticket.State == tickets.StateWaiting:
-			cursor = minTime(cursor, reply.CreatedAt.Add(-time.Nanosecond))
-			return p.runReplies(ctx, order, batches, first, cursor)
-		default:
-			if _, seen := batches[ticket.ID]; !seen {
-				order = append(order, ticket.ID)
-				first[ticket.ID] = reply.CreatedAt
+			ticket, err := p.Store.TicketBySourceKey(ctx, reply.Key)
+			if errors.Is(err, tickets.ErrNotFound) {
+				continue
 			}
-			batches[ticket.ID] = append(batches[ticket.ID], tickets.Comment{Body: strings.TrimSpace(reply.Body), Key: key})
+			if err != nil {
+				return err
+			}
+			key := name + "-comment:" + reply.ID
+			if _, err := p.Store.TicketBySourceKey(ctx, key); err == nil {
+				continue
+			} else if !errors.Is(err, tickets.ErrNotFound) {
+				return err
+			}
+			switch {
+			case !reply.CreatedAt.After(ticket.CreatedAt):
+				// Discussion from before Machinist had the issue.
+			case !p.Rules.isAllowed(reply.Author):
+				if len(waiting) == 0 { // Otherwise it is read again.
+					fmt.Fprintf(p.log(), "machinist: %s reply on job %s ignored: user %q may not start jobs\n", name, ticket.ID, reply.Author)
+				}
+			case waiting[ticket.ID] || ticket.State == tickets.StateWorking || ticket.State == tickets.StateWaiting:
+				if len(waiting) == 0 {
+					firstWaiting = reply.CreatedAt
+				}
+				waiting[ticket.ID] = true
+			default:
+				if _, seen := batches[ticket.ID]; !seen {
+					order = append(order, ticket.ID)
+					first[ticket.ID] = reply.CreatedAt
+				}
+				batches[ticket.ID] = append(batches[ticket.ID], tickets.Comment{Body: strings.TrimSpace(reply.Body), Key: key})
+			}
 		}
-		cursor = maxTime(cursor, reply.CreatedAt)
+		if until.IsZero() {
+			break
+		}
+		cursor, from = maxTime(cursor, until), until
+	}
+	if len(waiting) > 0 {
+		cursor = minTime(cursor, firstWaiting.Add(-time.Nanosecond))
 	}
 	return p.runReplies(ctx, order, batches, first, cursor)
 }
