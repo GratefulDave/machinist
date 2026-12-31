@@ -79,10 +79,17 @@ type GitHub interface {
 	NotBaseUpdate(ctx context.Context, pr PullRequest, reviewed string) (string, error)
 	// Merge merges the pull request only if its head and base are still pr's
 	// and no reviewer asked for changes. It returns the merge commit SHA landed
-	// on the base branch when GitHub reports it.
+	// on the base branch when GitHub reports it. Merge and UpdateBranch return
+	// an OnHoldError while a person holds the pull request.
 	Merge(ctx context.Context, pr PullRequest) (string, error)
 	UpdateBranch(ctx context.Context) error
 }
+
+// OnHoldError means a person holds the pull request, so LookOnce keeps waiting
+// until they let it go.
+type OnHoldError struct{ Reason string }
+
+func (e *OnHoldError) Error() string { return e.Reason }
 
 // TransientError marks a temporary GitHub failure from Merge or UpdateBranch
 // so LookOnce returns it instead of permanently leaving the pull request open.
@@ -143,6 +150,8 @@ type Watch struct {
 	Checked bool `json:"checked,omitempty"`
 	// Approval is the workflow run the person was last told to approve.
 	Approval string `json:"approval,omitempty"`
+	// OnHold is the hold the person was last told about.
+	OnHold string `json:"on_hold,omitempty"`
 }
 
 // NewWatch starts watching a pull request a run handed over. autoMerge is
@@ -367,6 +376,9 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 		if isTransient(ctx, err) {
 			return waiting(watch), err
 		}
+		if hold := (*OnHoldError)(nil); errors.As(err, &hold) {
+			return waitingOnHold(pr, watch, hold.Reason), nil
+		}
 		refused := "GitHub refused the merge: " + err.Error()
 		// Another pull request can land between the look and the merge,
 		// which leaves this branch behind. Look again, and update the branch
@@ -406,6 +418,9 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 		if isTransient(ctx, err) {
 			return waiting(watch), err
 		}
+		if hold := (*OnHoldError)(nil); errors.As(err, &hold) {
+			return waitingOnHold(pr, watch, hold.Reason), nil
+		}
 		updateDetail := "GitHub could not update the branch: " + err.Error()
 		if isConflictError(err) {
 			latest, readErr := github.PullRequest(ctx)
@@ -431,6 +446,7 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 	}
 	watch.Since, watch.Seen, watch.OldHead, watch.UnknownSince = now, names, pr.HeadRefOid, time.Time{}
 	watch.Updates++
+	watch.OnHold = ""
 	return Look{Outcome: Waiting, Watch: watch, Log: "updated the branch"}, nil
 }
 
@@ -488,6 +504,18 @@ func waitingForChecks(watch Watch, approval Check) Look {
 	look := waiting(watch)
 	if run != "" && !told {
 		look.Message = fmt.Sprintf("Waiting for you to approve the workflow run %q: %s", approval.Name, run)
+	}
+	return look
+}
+
+// waitingOnHold tells the person once why the pull request does not merge yet.
+func waitingOnHold(pr PullRequest, watch Watch, reason string) Look {
+	told := watch.OnHold == reason
+	// A hold can last for days, so an earlier wait on GitHub must not count.
+	watch.OnHold, watch.UnknownSince = reason, time.Time{}
+	look := waiting(watch)
+	if !told {
+		look.Message = fmt.Sprintf("On hold: %s. %s", reason, pr.URL)
 	}
 	return look
 }

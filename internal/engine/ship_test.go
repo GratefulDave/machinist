@@ -74,9 +74,9 @@ func handedOver(t *testing.T, autoMerge bool, request *protocol.Ship) (*Engine, 
 		pr:     ship.PullRequest{Number: 42, URL: "https://github.com/owner/repo/pull/42", State: "OPEN", MergeStateStatus: "CLEAN", HeadRefOid: "sha1"},
 		checks: []ship.Check{{Name: "test", Bucket: "pending"}},
 	}
-	e.PullRequests = func(repository string, number int) ship.GitHub {
-		if repository != "owner/repo" || number != 42 {
-			t.Errorf("watched %s#%d", repository, number)
+	e.PullRequests = func(ticket tickets.Ticket, number int) ship.GitHub {
+		if ticket.Repo != "owner/repo" || number != 42 {
+			t.Errorf("watched %s#%d", ticket.Repo, number)
 		}
 		return pull
 	}
@@ -297,7 +297,7 @@ func TestAJobStoppedWhileItsPullRequestIsFoundIsNotMerged(t *testing.T) {
 func TestALookAfterANewPullRequestResultIsKept(t *testing.T) {
 	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
 	e.FindPR = func(context.Context, string, string) (*PR, error) { return &PR{Number: 43}, nil }
-	e.PullRequests = func(string, int) ship.GitHub { return pull }
+	e.PullRequests = func(tickets.Ticket, int) ship.GitHub { return pull }
 	pull.pr.Number, pull.pr.MergeStateStatus = 43, "BEHIND"
 	pull.checks = []ship.Check{{Name: "test", Bucket: "pass"}}
 	checkPRs(t, e)
@@ -791,7 +791,7 @@ func TestPRStewardPreservesRetryCapAcrossControlPlaneRestart(t *testing.T) {
 			AutoMerge:      true,
 			StewardRetries: 2,
 			FindPR:         func(context.Context, string, string) (*PR, error) { return &PR{Number: 42}, nil },
-			PullRequests:   func(string, int) ship.GitHub { return pull },
+			PullRequests:   func(tickets.Ticket, int) ship.GitHub { return pull },
 		})
 		return e
 	}
@@ -905,9 +905,9 @@ func TestPRStewardDefersWhenSameScheduleTicketIsWorking(t *testing.T) {
 		pr:     ship.PullRequest{Number: 42, URL: "https://github.com/owner/repo/pull/42", State: "OPEN", MergeStateStatus: "CLEAN", HeadRefOid: "sha1"},
 		checks: []ship.Check{{Name: "test", Bucket: "fail", Link: "https://ci.example.test/fail"}},
 	}
-	e.PullRequests = func(repository string, number int) ship.GitHub {
-		if repository != "owner/repo" || number != 42 {
-			t.Errorf("watched %s#%d", repository, number)
+	e.PullRequests = func(ticket tickets.Ticket, number int) ship.GitHub {
+		if ticket.Repo != "owner/repo" || number != 42 {
+			t.Errorf("watched %s#%d", ticket.Repo, number)
 		}
 		return pull
 	}

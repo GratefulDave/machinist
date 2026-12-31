@@ -3,6 +3,7 @@ package controlplane
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/owainlewis/machinist/internal/ghclient"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/ship"
+	"github.com/owainlewis/machinist/internal/tickets"
 )
 
 // These tests look at a pull request through the control plane's own GitHub
@@ -320,6 +322,110 @@ func TestAChangedBaseOrARequestForChangesStopsTheMerge(t *testing.T) {
 			}
 		})
 	}
+}
+
+const sourceIssue = 12
+
+func TestTheHoldLabelKeepsAPullRequestOpenUntilItIsRemoved(t *testing.T) {
+	const onPull = "On hold: the pull request has the label \"hold\". https://github.com/owner/repo/pull/7"
+	for _, tc := range []struct {
+		name string
+		set  func(*fakegh.GitHub)
+		want string
+	}{
+		{"on the pull request", func(g *fakegh.GitHub) { g.SetLabels(7, "machinist", "Hold") }, onPull},
+		{"on the source issue", func(g *fakegh.GitHub) { g.SetLabels(sourceIssue, "machinist", "hold") }, "issue owner/repo#12 has the label \"hold\""},
+		{"labels missing from the answer", func(g *fakegh.GitHub) { g.SetIssue(7, "A PR", "text") }, "the labels of the pull request could not be read"},
+		{"source issue not readable", func(g *fakegh.GitHub) { g.RemoveIssue(sourceIssue) }, "the labels of issue owner/repo#12 could not be read"},
+	} {
+		for _, state := range []string{"CLEAN", "BEHIND"} {
+			t.Run(tc.name+"/"+state, func(t *testing.T) {
+				w := watchPull(t)
+				w.pull.source = "https://github.com/owner/repo/issues/12"
+				w.github.SetView(7, view(reviewedSHA, "mergeStateStatus", state))
+				tc.set(w.github)
+				w.want(ship.Waiting, tc.want)
+				// More looks than the branch updates a watch allows.
+				for range 5 {
+					if got := w.look(); got.Outcome != ship.Waiting || got.Message != "" {
+						t.Fatalf("later look = %+v", got)
+					}
+				}
+				if w.watch.Updates != 0 || len(w.github.Merged()) != 0 {
+					t.Fatalf("updates = %d, merged = %v", w.watch.Updates, w.github.Merged())
+				}
+				w.github.SetLabels(7, "machinist")
+				w.github.SetLabels(sourceIssue)
+				w.github.SetView(7, view(reviewedSHA))
+				w.want(ship.Merged, "")
+			})
+		}
+	}
+}
+
+func TestAJobsSourceIssueIsReadBeforeItsPullRequestMerges(t *testing.T) {
+	f := newFixture(t)
+	f.github.SetBranchPR("machinist/t_1", 7, "OPEN", false)
+	f.github.SetView(7, view(reviewedSHA))
+	f.github.SetLabels(sourceIssue, "hold")
+	pull := f.server.engine.PullRequests(tickets.Ticket{Repo: "owner/repo", SourceURL: tickets.GitHubIssueURL("owner/repo", sourceIssue)}, 7)
+	_, err := pull.Merge(t.Context(), ship.PullRequest{HeadRefOid: reviewedSHA, BaseRefName: "main"})
+	if hold := (*ship.OnHoldError)(nil); !errors.As(err, &hold) || len(f.github.Merged()) != 0 {
+		t.Fatalf("err = %v, merged = %v", err, f.github.Merged())
+	}
+}
+
+func TestLabelsAreReadAfterTheLastLookAtThePullRequest(t *testing.T) {
+	w := watchPull(t)
+	w.pull.source = "https://github.com/owner/repo/issues/12"
+	w.github.SetView(7, view(reviewedSHA))
+	w.want(ship.Merged, "")
+	last := map[string]int{}
+	for i, call := range w.github.Calls() {
+		for _, name := range []string{"pr view", "issues/7", "issues/12", "pr merge"} {
+			if strings.Contains(call, name) {
+				last[name] = i + 1
+			}
+		}
+		if last["pr merge"] > 0 {
+			break
+		}
+	}
+	if last["pr view"] == 0 || last["issues/7"] < last["pr view"] || last["issues/12"] < last["issues/7"] || last["pr merge"] < last["issues/12"] {
+		t.Fatalf("calls:\n%s", strings.Join(w.github.Calls(), "\n"))
+	}
+}
+
+func TestATemporaryLabelFailureIsTriedAgain(t *testing.T) {
+	w := watchPull(t)
+	w.github.SetView(7, view(reviewedSHA))
+	w.github.FailOn("issues/7", "gh: Bad Gateway (HTTP 502)")
+	got, err := ship.LookOnce(t.Context(), w.pull, w.watch, w.now)
+	if err == nil || got.Outcome != ship.Waiting || got.Message != "" || len(w.github.Merged()) != 0 {
+		t.Fatalf("look = %+v, err = %v", got, err)
+	}
+}
+
+// GitHub works out again whether a pull request can merge after each change on
+// its base branch, which happens many times during a long hold.
+func TestAHoldStartsTheWaitForGitHubAgain(t *testing.T) {
+	w := watchPull(t)
+	w.github.SetLabels(7, "hold")
+	for range 3 {
+		w.github.SetView(7, view(reviewedSHA, "mergeStateStatus", "UNKNOWN"))
+		w.want(ship.Waiting, "")
+		w.now = w.now.Add(time.Hour)
+		w.github.SetView(7, view(reviewedSHA))
+		w.want(ship.Waiting, "")
+	}
+}
+
+// A job from another tracker has no GitHub issue to read.
+func TestAJobFromAnotherTrackerMergesWithoutASourceIssue(t *testing.T) {
+	w := watchPull(t)
+	w.pull.source = "https://linear.app/team/issue/ENG-12"
+	w.github.SetView(7, view(reviewedSHA))
+	w.want(ship.Merged, "")
 }
 
 // A commit pushed between the review and the merge step is not what the review

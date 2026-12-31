@@ -149,7 +149,7 @@ case "$method $endpoint" in
 "GET repos/"*"/issues/"*)
   number=${endpoint##*/}
   if [ "$(cat "$dir/issue-$number" 2>/dev/null)" = missing ]; then echo 'gh: Not Found (HTTP 404)' >&2; exit 1; fi
-  show "$dir/issue-$number" '{"title":"An issue","body":"The issue text"}';;
+  show "$dir/issue-$number" '{"title":"An issue","body":"The issue text","labels":[]}';;
 "GET repos/"*) show "$dir/repository" '{"default_branch":"main","permissions":{"admin":false}}';;
 *) echo "fake gh: unknown call: $method $endpoint" >&2; exit 1;;
 esac
@@ -238,6 +238,16 @@ func (g *GitHub) read(name string) string {
 func (g *GitHub) SetIssue(number int, title, body string) {
 	g.t.Helper()
 	g.write("issue-"+strconv.Itoa(number), map[string]string{"title": title, "body": body})
+}
+
+// SetLabels sets the labels of an issue or PR.
+func (g *GitHub) SetLabels(number int, names ...string) {
+	g.t.Helper()
+	labels := []map[string]string{}
+	for _, name := range names {
+		labels = append(labels, map[string]string{"name": name})
+	}
+	g.write("issue-"+strconv.Itoa(number), map[string]any{"title": "An issue", "body": "The issue text", "labels": labels})
 }
 
 // SetIssuePR makes an issue number belong to a PR.

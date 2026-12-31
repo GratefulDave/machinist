@@ -808,7 +808,7 @@ func TestScorerStaleEvidenceInvalidOutputTimeoutCancellationAndStorageFailure(t 
 					FindPR: func(context.Context, string, string) (*PR, error) {
 						return &PR{Number: 77, Merged: prMerged, MergeSHA: testMergeSHA}, nil
 					},
-					PullRequests: func(string, int) ship.GitHub {
+					PullRequests: func(tickets.Ticket, int) ship.GitHub {
 						return &fakeShipGH{mergeSHA: testMergeSHA, onMerge: func() { prMerged = true }}
 					},
 					Commit: func(context.Context, string, string) (ghclient.Commit, error) {

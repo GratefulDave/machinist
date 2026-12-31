@@ -644,6 +644,10 @@ open for a person:
 - The newest run of every workflow on the head ended as success, skipped or neutral. A run
   that waits for a person's approval says so on the job. The pull request also
   has not changed for two and a half minutes, so checks that a push, a label or a ready mark starts can register.
+- Neither the pull request nor the GitHub issue its job came from has the label `hold`. The
+  labels are read again right before each merge or branch update, and labels that cannot be
+  read count as a hold. The job says once that it is on hold, and the pull request stays
+  watched and can merge after a person removes the label.
 
 The merge names the head commit whose checks passed, so GitHub refuses any other. A branch
 that fell behind its base is updated, up to three times, and every check must pass again on

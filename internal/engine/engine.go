@@ -56,8 +56,8 @@ func BotEmail(handle string) string { return handle + "@users.noreply.github.com
 // PRFinder finds the pull request for a branch, or nil if there is none.
 type PRFinder func(ctx context.Context, repository, branch string) (*PR, error)
 
-// PullRequests returns what watching one pull request needs.
-type PullRequests func(repository string, number int) ship.GitHub
+// PullRequests returns what watching one pull request of a job needs.
+type PullRequests func(ticket tickets.Ticket, number int) ship.GitHub
 
 // ReviewReader returns the reviews people submitted on a pull request up to
 // until (when non-zero), leaving out bots' and post-merge reviews.

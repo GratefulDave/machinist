@@ -342,6 +342,13 @@ type Issue struct {
 	Title       string          `json:"title"`
 	Body        string          `json:"body"`
 	PullRequest json.RawMessage `json:"pull_request"`
+	// Labels is nil when GitHub did not list them.
+	Labels []Label `json:"labels"`
+}
+
+// Label is a label on an issue or PR.
+type Label struct {
+	Name string `json:"name"`
 }
 
 // IsPR reports whether the number belongs to a PR. GitHub lists PRs as issues.

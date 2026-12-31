@@ -14,7 +14,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -209,8 +211,8 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		AutoMerge:      machinistConfig.GitHub.AutoMerges(),
 		StewardRetries: machinistConfig.GitHub.StewardRetryLimit(),
 		FindPR:         findPR(client),
-		PullRequests: func(repository string, number int) ship.GitHub {
-			return pullRequest{client: client, repository: repository, number: number}
+		PullRequests: func(ticket tickets.Ticket, number int) ship.GitHub {
+			return pullRequest{client: client, repository: ticket.Repo, number: number, source: ticket.SourceURL}
 		},
 		Reviews: humanReviews(client),
 		Commit:  client.Commit,
@@ -499,6 +501,8 @@ type pullRequest struct {
 	client     *ghclient.Client
 	repository string
 	number     int
+	// source links to the issue the job came from, if any.
+	source string
 }
 
 func (p pullRequest) PullRequest(ctx context.Context) (ship.PullRequest, error) {
@@ -547,12 +551,57 @@ func (p pullRequest) Merge(ctx context.Context, pr ship.PullRequest) (string, er
 	if latest.BaseRefName != pr.BaseRefName || latest.ReviewDecision == ghclient.ReviewChangesRequested || latest.IsDraft {
 		return "", errors.New("the pull request changed just before the merge")
 	}
+	if err := p.checkHold(ctx); err != nil {
+		return "", err
+	}
 	sha, err := p.client.MergePR(ctx, p.repository, p.number, pr.HeadRefOid)
 	return sha, githubAnswer(err)
 }
 
 func (p pullRequest) UpdateBranch(ctx context.Context) error {
+	if err := p.checkHold(ctx); err != nil {
+		return err
+	}
 	return githubAnswer(p.client.UpdateBranch(ctx, p.repository, p.number))
+}
+
+// holdLabel on a pull request, or on the GitHub issue its job came from, keeps
+// it from merging until a person removes the label.
+const holdLabel = "hold"
+
+var githubIssue = regexp.MustCompile(`^https?://github\.com/([^/]+/[^/]+)/issues/(\d+)`)
+
+// checkHold reads the labels again each time. Labels it cannot read count as a
+// hold.
+func (p pullRequest) checkHold(ctx context.Context) error {
+	if err := p.checkLabels(ctx, "the pull request", p.repository, p.number); err != nil {
+		return err
+	}
+	match := githubIssue.FindStringSubmatch(p.source)
+	if match == nil {
+		return nil
+	}
+	number, err := strconv.Atoi(match[2])
+	if err != nil {
+		return &ship.OnHoldError{Reason: "the labels of " + p.source + " could not be read"}
+	}
+	return p.checkLabels(ctx, "issue "+match[1]+"#"+match[2], match[1], number)
+}
+
+func (p pullRequest) checkLabels(ctx context.Context, name, repository string, number int) error {
+	issue, err := p.client.Issue(ctx, repository, number)
+	if ghclient.IsTransient(err) {
+		return &ship.TransientError{Err: err}
+	}
+	if err != nil || issue.Labels == nil {
+		return &ship.OnHoldError{Reason: "the labels of " + name + " could not be read"}
+	}
+	for _, label := range issue.Labels {
+		if strings.EqualFold(label.Name, holdLabel) {
+			return &ship.OnHoldError{Reason: fmt.Sprintf("%s has the label %q", name, holdLabel)}
+		}
+	}
+	return nil
 }
 
 // githubAnswer turns a ghclient failure from Merge or UpdateBranch into either
