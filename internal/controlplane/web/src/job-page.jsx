@@ -891,6 +891,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       {jobInputs.length > 0 && <div><dt>Inputs</dt><dd><span className="job-inputs">{jobInputs.map(([name, value]) => <span key={name} className="job-input"><code>{name}</code><span>{value}</span></span>)}</span></dd></div>}
       <div><dt>Pull request</dt><dd>{pr ? <PullRequest ticket={ticket} link={pr} /> : noPullRequest(state)}</dd></div>
       {totalElapsed && <div><dt>Run time</dt><dd title="Combined run time across attempts, excluding wait time">{totalElapsed}</dd></div>}
+      {ticket.merged_at && <div><dt>Start to merge</dt><dd>{formatDuration(Date.parse(ticket.merged_at) - Date.parse(ticket.created_at))}</dd></div>}
       {totalSpend && <div><dt>Spend</dt><dd title={spendTitle(totalCostUnknown)}>{totalSpend}</dd></div>}
       <div><dt>Started by</dt><dd>{ticket.created_by}</dd></div>
       <div><dt>Created</dt><dd><time dateTime={ticket.created_at}>{relativeTime(ticket.created_at)}</time></dd></div>

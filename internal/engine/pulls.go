@@ -155,7 +155,7 @@ func (e *Engine) wait(ctx context.Context, d time.Duration) bool {
 
 // A closed pull request is looked at again this often, for this long.
 const (
-	closedPRInterval = 10 * time.Minute
+	closedPRInterval = time.Hour
 	closedPRWindow   = 7 * 24 * time.Hour
 )
 

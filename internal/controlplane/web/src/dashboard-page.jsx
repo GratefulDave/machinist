@@ -7,9 +7,11 @@ import { agentHarness } from "./agents.js";
 import { api, SignedOutError } from "./api.js";
 import { HarnessMark } from "./harness-mark.jsx";
 import { Source } from "./source-mark.jsx";
+import { formatDuration } from "./jobs.js";
+import { jobHref } from "./routes.js";
 import {
   autoMergeRate, availableRepos, dailyTouchTrend, dashboardEmptyState, dayLabel, doneRate, formatCostPerPR, formatCount,
-  formatMedianCost, formatMillis, formatPercent, formatRatio, formatSpend, formatTokens, formatUSD,
+  formatMedianCost, mergedTotals, formatMillis, formatPercent, formatRatio, formatSpend, formatTokens, formatUSD,
   handsFreeDetail, handsFreeMerges, jobsDetail, linePoints, mergeGateRiskParts, mergedWindow, modelLabel, monthLabel, monthSpendOf,
   niceMax, outcomes, plural, ranges, runsActiveDetail, runsOn, sortBySpend, sparkPoints, spendShare, statsPath, stepDays,
   stepSeries, tabs, touchParts,
@@ -149,6 +151,43 @@ function MergeSection({ cycle = {}, touches = {}, days, daily = [] }) {
       <SpreadTile label="Review to merged" spread={cycle.review_to_merge} none={cycle.merged ? reviewed : noMerges} />
       <StatTile label="Human touches per PR" value={formatRatio(touches.per_pr)} detail={cycle.merged ? touchParts(touches) : noMerges} trend={dailyTouchTrend(daily)} />
     </div>
+  </section>;
+}
+
+// MergedJobs gives each merged job's time and cost, and what they come to.
+function MergedJobs({ jobs = [], days }) {
+  if (!jobs.length) return null;
+  const totals = mergedTotals(jobs);
+  const unknown = totals.unknown ? `${plural(totals.unknown, "job")} with no known price left out` : "Every job priced";
+  const spendOf = spend => totals.priced ? formatSpend(spend) : "Price not known";
+  return <section className="dashboard-section" aria-labelledby="merged-jobs-heading">
+    <h2 id="merged-jobs-heading" className="label">{plural(jobs.length, "job")} merged in the last {days} days</h2>
+    <div className="stat-tiles stat-tiles-4">
+      <StatTile label="Total time" value={formatDuration(totals.millis)} detail="Start to merge, added up" />
+      <StatTile label="Average time" value={formatDuration(totals.meanMillis)} detail="Start to merge, per job" />
+      <StatTile label="Total cost" value={spendOf(totals.spend)} detail={unknown} />
+      <StatTile label="Average cost" value={spendOf(totals.meanSpend)} detail={unknown} />
+    </div>
+    <details className="panel dashboard-details">
+      <summary className="dashboard-details-summary">
+        <ChevronRight className="dashboard-details-chevron size-4" aria-hidden="true" />
+        <span className="chart-title">Merged jobs</span>
+        <span className="chart-note">Time and cost of each</span>
+      </summary>
+      <div className="dashboard-details-body">
+        <div className="table-scroll"><table>
+          <thead><tr><th scope="col">Job</th><th scope="col">Repository</th><th scope="col">PR</th><th scope="col">Merged</th><th scope="col">Start to merge</th><th scope="col">Cost</th></tr></thead>
+          <tbody>{jobs.map(job => <tr key={job.id}>
+            <th scope="row"><a href={jobHref(job.id)}>{job.title || job.id}</a></th>
+            <td>{job.repo}</td>
+            <td>{job.merged_in ? `Merged in #${job.merged_in}` : `#${job.pr_number}`}</td>
+            <td>{new Date(job.merged_at).toLocaleString()}</td>
+            <td>{formatDuration(job.millis)}</td>
+            <td>{job.priced ? formatSpend({ cost: job.cost, has_cost: job.cost > 0 || !job.estimated_cost, estimated_cost: job.estimated_cost }) : "Price not known"}</td>
+          </tr>)}</tbody>
+        </table></div>
+      </div>
+    </details>
   </section>;
 }
 
@@ -297,6 +336,7 @@ function OverviewTab({ current }) {
         detail={jobsDetail(current.jobs, current.success_rate)}
         trend={current.daily.map(day => day.jobs)} />
     </div>
+    <MergedJobs jobs={current.merged_jobs} days={current.days} />
     <div className="chart-row">
       <LineChart id="prs-chart" title="Pull requests per day" days={current.daily} series={prSeries}
         note={<p className="chart-note">Merge rate <b>{formatPercent(current.prs?.merge_rate)}</b>{current.prs?.opened ? ` of ${plural(current.prs.opened, "opened PR")}` : ""}</p>} />

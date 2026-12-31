@@ -4,7 +4,7 @@ import React, { act } from "react";
 import { JSDOM } from "jsdom";
 import { createServer } from "vite";
 import {
-  autoMergeRate, availableRepos, dailyTouchTrend, dashboardEmptyState, dayLabel, doneRate, formatCostPerPR,
+  autoMergeRate, mergedTotals, availableRepos, dailyTouchTrend, dashboardEmptyState, dayLabel, doneRate, formatCostPerPR,
   formatMedianCost, formatMillis, formatPercent, formatRatio, formatSpend, formatTokens, formatUSD,
   handsFreeDetail, handsFreeMerges, hasDashboardActivity, jobsDetail, linePoints, mergeGateRiskParts, mergedWindow, modelLabel, monthLabel, niceMax,
   runsActiveDetail, runsOn, sortBySpend, sparkPoints, spendShare, statsPath, stepDays, stepSeries,
@@ -583,3 +583,16 @@ async function eventually(check, attempts = 60) {
     await act(() => new Promise(resolve => setTimeout(resolve, 20)));
   }
 }
+
+test("merged jobs add up, and a job with no known price is left out of the spend", () => {
+  const totals = mergedTotals([
+    { millis: 1000, priced: true, cost: 1, estimated_cost: 0 },
+    { millis: 3000, priced: true, cost: 0, estimated_cost: 3 },
+    { millis: 5000, priced: false, cost: 9, estimated_cost: 0 },
+  ]);
+  assert.equal(totals.millis, 9000);
+  assert.equal(totals.meanMillis, 3000);
+  assert.equal(totals.unknown, 1);
+  assert.deepEqual(totals.spend, { cost: 1, has_cost: true, estimated_cost: 3 });
+  assert.deepEqual(totals.meanSpend, { cost: 0.5, has_cost: true, estimated_cost: 1.5 });
+});

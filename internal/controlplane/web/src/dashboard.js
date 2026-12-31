@@ -325,3 +325,21 @@ export function linePoints(values, top) {
     Math.round((100 - ((value || 0) / most) * 100) * 100) / 100,
   ]);
 }
+
+// mergedTotals adds up the merged jobs. A job whose price is not known is left
+// out of the spend and its average, and counted.
+export function mergedTotals(jobs = []) {
+  const sum = (list, key) => list.reduce((total, job) => total + (job[key] || 0), 0);
+  const priced = jobs.filter(job => job.priced);
+  const millis = sum(jobs, "millis");
+  const cost = sum(priced, "cost");
+  const estimated = sum(priced, "estimated_cost");
+  return {
+    millis,
+    meanMillis: jobs.length ? millis / jobs.length : null,
+    priced: priced.length,
+    unknown: jobs.length - priced.length,
+    spend: { cost, has_cost: cost > 0 || estimated === 0, estimated_cost: estimated },
+    meanSpend: { cost: cost / (priced.length || 1), has_cost: cost > 0 || estimated === 0, estimated_cost: estimated / (priced.length || 1) },
+  };
+}

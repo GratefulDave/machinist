@@ -147,3 +147,15 @@ test("Dashboard Overview omits merge gate from detailed metrics summary and body
     ["merge-heading", "execution-heading", "daily-heading"],
   );
 });
+
+test("Dashboard lists merged jobs with what they come to", { timeout: 30000 }, async context => {
+  await mountDashboard(context, makeStats({ merged_jobs: [
+    { id: "t_1", title: "First", repo: "owner/app", merged_in: 50, merged_at: "2026-11-29T10:00:00Z", millis: 3_600_000, cost: 2, estimated_cost: 0, priced: true },
+    { id: "t_2", title: "Second", repo: "owner/app", pr_number: 7, merged_at: "2026-11-28T10:00:00Z", millis: 7_200_000, cost: 0, estimated_cost: 0, priced: false },
+  ] }));
+  const section = document.querySelector("#merged-jobs-heading").parentElement;
+  assert.match(section.textContent, /2 jobs merged in the last 14 days/);
+  assert.match(section.textContent, /\$2\.00/);
+  assert.match(section.textContent, /1 job with no known price left out/);
+  assert.match(section.textContent, /Merged in #50.*Price not known/);
+});

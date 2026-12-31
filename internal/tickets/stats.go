@@ -110,6 +110,23 @@ type Cycle struct {
 	ReviewToMerge Spread `json:"review_to_merge"`
 }
 
+// MergedJob is one job whose pull request merged in the range.
+type MergedJob struct {
+	ID       string    `json:"id"`
+	Title    string    `json:"title"`
+	Repo     string    `json:"repo"`
+	PRNumber int       `json:"pr_number,omitempty"`
+	MergedIn int       `json:"merged_in,omitempty"`
+	MergedAt time.Time `json:"merged_at"`
+	// Millis is the job's start to its merge.
+	Millis int64 `json:"millis"`
+	// Cost and EstimatedCost are the spend of all the job's runs. Priced is
+	// false when any of it is unknown, or none was recorded.
+	Cost          float64 `json:"cost"`
+	EstimatedCost float64 `json:"estimated_cost"`
+	Priced        bool    `json:"priced"`
+}
+
 // Touches counts the times a person stepped in on the jobs whose pull request
 // merged in the range, up to the merge: replies that ran the job again,
 // reruns, and reviews from people. Fewer is better.
@@ -227,8 +244,10 @@ type Stats struct {
 	PRs        PRCounts       `json:"prs"`
 	MergeGate  StatsMergeGate `json:"merge_gate"`
 	Cycle      Cycle          `json:"cycle"`
-	Touches    Touches        `json:"touches"`
-	Steward    StewardStats   `json:"steward"`
+	// MergedJobs lists the newest merge first.
+	MergedJobs []MergedJob  `json:"merged_jobs"`
+	Touches    Touches      `json:"touches"`
+	Steward    StewardStats `json:"steward"`
 	// Steps names every step that ran in the range, the most run first.
 	Steps []string `json:"steps"`
 }
@@ -270,6 +289,7 @@ func (s *Store) Stats(ctx context.Context, days int, repo string) (Stats, error)
 		Daily:        make([]StatsDay, 0, days),
 		Models:       []ModelStats{},
 		ModelSteps:   []ModelStats{},
+		MergedJobs:   []MergedJob{},
 	}
 	index := map[string]int{}
 	for day := first; !day.After(today); day = day.AddDate(0, 0, 1) {
@@ -525,6 +545,48 @@ func (s *Store) monthSpendStats(ctx context.Context, stats *Stats, now time.Time
 	return nil
 }
 
+// mergedJobSpend adds up what each merged job's runs cost.
+func (s *Store) mergedJobSpend(ctx context.Context, jobs []MergedJob, since, repo string) error {
+	where, args := repoClause("t.repo", repo, []any{since})
+	rows, err := s.q().QueryContext(ctx, `SELECT r.ticket_id,
+  COALESCE(r.cost,(SELECT SUM(s.cost) FROM run_stages s WHERE s.run=r.id)),
+  COALESCE((SELECT SUM(s.estimated_cost) FROM run_stages s WHERE s.run=r.id),0),
+  EXISTS (SELECT 1 FROM run_stages s WHERE s.run=r.id AND `+unpricedStage+`)
+  FROM runs r JOIN tickets t ON t.id=r.ticket_id WHERE t.merged_at>=?`+where, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	byID := map[string]*MergedJob{}
+	for i := range jobs {
+		byID[jobs[i].ID] = &jobs[i]
+	}
+	unknown := map[string]bool{}
+	for rows.Next() {
+		var id string
+		var cost sql.NullFloat64
+		var estimated float64
+		var unpriced bool
+		if err := rows.Scan(&id, &cost, &estimated, &unpriced); err != nil {
+			return err
+		}
+		job := byID[id]
+		if job == nil {
+			continue
+		}
+		job.Cost += cost.Float64
+		job.EstimatedCost += estimated
+		unknown[id] = unknown[id] || unpriced
+		job.Priced = job.Priced || cost.Valid || estimated > 0
+	}
+	for id := range unknown {
+		if unknown[id] {
+			byID[id].Priced = false
+		}
+	}
+	return rows.Err()
+}
+
 // pullRequestStats fills in the pull requests, cycle times and human touches.
 // Every number comes from times Machinist stored: when the job was created,
 // when GitHub says its pull request opened and merged, when the first person
@@ -568,7 +630,7 @@ func (s *Store) pullRequestStats(ctx context.Context, stats *Stats, first time.T
 	}
 
 	mergedWhere, mergedArgs := repoClause("repo", repo, []any{since})
-	merged, err := s.q().QueryContext(ctx, `SELECT created_at,pr_opened_at,first_review_at,merged_at,COALESCE(human_reviews,0),agent,repo,origin FROM tickets WHERE merged_at>=?`+mergedWhere, mergedArgs...)
+	merged, err := s.q().QueryContext(ctx, `SELECT created_at,pr_opened_at,first_review_at,merged_at,COALESCE(human_reviews,0),agent,repo,origin,id,title,COALESCE(pr_number,0),merged_in FROM tickets WHERE merged_at>=?`+mergedWhere+` ORDER BY merged_at DESC,id`, mergedArgs...)
 	if err != nil {
 		return err
 	}
@@ -579,7 +641,8 @@ func (s *Store) pullRequestStats(ctx context.Context, stats *Stats, first time.T
 		var created, prOpened, reviewed, mergedAt sql.NullString
 		var reviews int
 		var preset, repoName, source string
-		if err := merged.Scan(&created, &prOpened, &reviewed, &mergedAt, &reviews, &preset, &repoName, &source); err != nil {
+		var job MergedJob
+		if err := merged.Scan(&created, &prOpened, &reviewed, &mergedAt, &reviews, &preset, &repoName, &source, &job.ID, &job.Title, &job.PRNumber, &job.MergedIn); err != nil {
 			return err
 		}
 		startedAt, openedAt, reviewedAt, mergedTime := parseTime(created), parseTime(prOpened), parseTime(reviewed), parseTime(mergedAt)
@@ -594,6 +657,8 @@ func (s *Store) pullRequestStats(ctx context.Context, stats *Stats, first time.T
 			stats.Daily[i].Touches += reviews
 		}
 		toMerge = append(toMerge, between(startedAt, mergedTime))
+		job.Repo, job.MergedAt, job.Millis = repoName, *mergedTime, between(startedAt, mergedTime)
+		stats.MergedJobs = append(stats.MergedJobs, job)
 		if openedAt != nil {
 			toPR = append(toPR, between(startedAt, openedAt))
 		}
@@ -610,6 +675,9 @@ func (s *Store) pullRequestStats(ctx context.Context, stats *Stats, first time.T
 	}
 	stats.Cycle.ToMerge, stats.Cycle.ToPR = spread(toMerge), spread(toPR)
 	stats.Cycle.ToReview, stats.Cycle.ReviewToMerge = spread(toReview), spread(reviewToMerge)
+	if err := s.mergedJobSpend(ctx, stats.MergedJobs, since, repo); err != nil {
+		return err
+	}
 
 	touchesWhere, touchesArgs := repoClause("t.repo", repo, []any{since})
 	touches, err := s.q().QueryContext(ctx, `SELECT substr(t.merged_at,1,10),h.kind,COUNT(*) FROM human_touches h JOIN tickets t ON t.id=h.ticket_id

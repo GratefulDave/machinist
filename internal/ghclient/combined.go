@@ -46,12 +46,17 @@ type combinedView struct {
 	} `json:"mergeCommit"`
 }
 
+// carried matches a comment's line that says the pull request went in with
+// another, such as "Merged to main as part of #7."
+var carried = regexp.MustCompile(`(?im)^\s*merged(?: to \S+)? (?:as part of|in|into|with|via) (\S+)`)
+
 // maxCandidates bounds the requests one closed pull request costs.
 const maxCandidates = 5
 
-// MergedIn finds the pull request that a closed one went in with: one its
-// comments or text name, which is merged into the same base branch and names it
-// back. It returns a zero Combined when there is none.
+// MergedIn finds the pull request that a closed one went in with: one that a
+// "Merged in #n" comment on it names, which is merged into the same base branch
+// and names it back. A mere mention is not enough: a pull request may name the
+// ones it left out. It returns a zero Combined when there is none.
 func (c *Client) MergedIn(ctx context.Context, repository string, number int) (Combined, error) {
 	if err := validRepository(repository); err != nil {
 		return Combined{}, err
@@ -71,9 +76,10 @@ func (c *Client) MergedIn(ctx context.Context, repository string, number int) (C
 	// The newest comment says how it ended, so it is read first.
 	var named []int
 	for _, comment := range slices.Backward(closed.Comments) {
-		named = append(named, references(comment.Body, repository)...)
+		for _, line := range carried.FindAllStringSubmatch(comment.Body, -1) {
+			named = append(named, references(line[1], repository)...)
+		}
 	}
-	named = append(named, references(closed.Body, repository)...)
 	tried := map[int]bool{number: true}
 	for _, candidate := range named {
 		if tried[candidate] || len(tried) > maxCandidates {

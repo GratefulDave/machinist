@@ -90,7 +90,10 @@ func TestMergedInNeedsBothPullRequestsToSaySo(t *testing.T) {
 	}{
 		{comment: "Closing."},
 		{comment: "Merged as part of https://github.com/other/repo/pull/23"},
-		{comment: "See #20, #21 and #22"},
+		{comment: "Merged in #20\nMerged in #21\nMerged into #22"},
+		// A mention is not a merge: #23 may say it left this one out.
+		{comment: "See #23"},
+		{comment: "Not merged in #23."},
 		{comment: "Merged to main as part of https://github.com/owner/repo/pull/23 (abc).", want: 23},
 	} {
 		github.SetView(7, map[string]any{"state": "CLOSED", "baseRefName": "main", "body": "Fixes #1", "comments": []map[string]any{{"body": test.comment}}})

@@ -128,6 +128,40 @@ func TestAClosedPRThatWentInWithAnotherShowsMergedInIt(t *testing.T) {
 	}
 }
 
+// Jobs that an older Machinist recorded as closed are all corrected by the
+// first round, and the figures count each with its own time.
+func TestTheFirstRoundCountsJobsThatWentInWithAnother(t *testing.T) {
+	e, github, _ := jobWithOpenPR(t)
+	prReady(t, e, newTicket(t, e, "web"))
+	now := time.Now()
+	e.now = func() time.Time { return now }
+	github.pr = PR{Number: 42, Closed: true, ChangedAt: now}
+	if err := e.CheckPRs(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	merged := now.Add(time.Hour)
+	e.MergedIn = func(context.Context, string, int) (*PR, error) {
+		return &PR{Number: 50, Merged: true, ChangedAt: merged, MergeSHA: "abc"}, nil
+	}
+	// A restart forgets when each was last looked at.
+	e.closedChecked = time.Time{}
+	if err := e.CheckPRs(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := e.Store.Stats(t.Context(), 7, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.PRs.Merged != 2 || stats.PRs.MergeRate == nil || *stats.PRs.MergeRate != 1 || stats.Cycle.Merged != 2 || stats.Cycle.ToMerge.Median == nil || len(stats.MergedJobs) != 2 {
+		t.Fatalf("prs = %+v, cycle = %+v, jobs = %+v", stats.PRs, stats.Cycle, stats.MergedJobs)
+	}
+	for _, job := range stats.MergedJobs {
+		if job.MergedIn != 50 || job.Millis < time.Hour.Milliseconds()-1000 {
+			t.Errorf("job = %+v", job)
+		}
+	}
+}
+
 func TestAMergedPRIsRecordedAndThenNoLongerChecked(t *testing.T) {
 	e, github, ticket := jobWithOpenPR(t)
 	if got := ticketOf(t, e, ticket.ID); got.PRState != tickets.PROpen || got.PRStateAt == nil {
