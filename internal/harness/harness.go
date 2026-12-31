@@ -7,6 +7,7 @@ package harness
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -110,6 +111,9 @@ func eachLine(r io.Reader, w io.Writer, cwd string, handle func(line string) ([]
 	scanner.Buffer(make([]byte, 64<<10), maxLine)
 	for scanner.Scan() {
 		line := scanner.Text()
+		if isTrustNotice(line) {
+			continue
+		}
 		out, known := handle(line)
 		if !known {
 			out = []string{line}
@@ -218,6 +222,46 @@ func (a *activity) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// isTrustNotice finds Claude Code's notice that it ignores a repository's
+// permission settings in a workspace nobody has trusted. Machinist skips
+// permissions, so the notice says nothing about the run.
+func isTrustNotice(line string) bool {
+	return strings.HasPrefix(line, "Ignoring ") && strings.Contains(line, " permissions.allow entr") && strings.Contains(line, "not been trusted")
+}
+
+// noticeFilter copies lines to w, leaving out the trust notice. flush writes a
+// last line that has no newline.
+type noticeFilter struct {
+	w    io.Writer
+	line []byte
+}
+
+func (f *noticeFilter) Write(p []byte) (int, error) {
+	f.line = append(f.line, p...)
+	for {
+		end := bytes.IndexByte(f.line, '\n')
+		if end < 0 && len(f.line) < 64<<10 {
+			return len(p), nil
+		}
+		if end < 0 {
+			end = len(f.line) - 1
+		}
+		if !isTrustNotice(string(f.line[:end+1])) {
+			if _, err := f.w.Write(f.line[:end+1]); err != nil {
+				return 0, err
+			}
+		}
+		f.line = f.line[end+1:]
+	}
+}
+
+func (f *noticeFilter) flush() {
+	if len(f.line) > 0 && !isTrustNotice(string(f.line)) {
+		_, _ = f.w.Write(f.line)
+	}
+	f.line = nil
+}
+
 // addUsage adds usage to what earlier agents in the same step left at path,
 // so a step that runs two agents reports both.
 func addUsage(path string, usage Usage) {
@@ -290,7 +334,10 @@ func Run(ctx context.Context, format Formatter, command []string, stdin io.Reade
 		process.Env = append(process.Environ(), extraEnv...)
 	}
 	process.Stdin = stdin
-	process.Stderr = stderr
+	notices := &noticeFilter{w: stderr}
+	process.Stderr = notices
+	// A background child that keeps stderr open must not hold the step.
+	process.WaitDelay = 5 * time.Second
 	output, err := process.StdoutPipe()
 	if err != nil {
 		return 1, err
@@ -312,6 +359,10 @@ func Run(ctx context.Context, format Formatter, command []string, stdin io.Reade
 		_, _ = io.Copy(io.Discard, output)
 	}
 	waitErr := process.Wait()
+	notices.flush()
+	if errors.Is(waitErr, exec.ErrWaitDelay) {
+		waitErr = nil
+	}
 	if usage != nil && usagePath != "" {
 		addUsage(usagePath, *usage)
 	}

@@ -68,6 +68,18 @@ func TestToolActionsNameTheToolAndWhatItDoes(t *testing.T) {
 	}
 }
 
+func TestRunHidesTheUntrustedWorkspaceNotice(t *testing.T) {
+	notice := `Ignoring 3 permissions.allow entries from .claude/settings.json: this workspace has not been trusted. Run Claude Code interactively here once.`
+	var stdout, stderr bytes.Buffer
+	script := "echo '" + notice + "' >&2; echo '" + notice + "'; echo real problem >&2; printf tail >&2"
+	if _, err := Run(context.Background(), Format, []string{"sh", "-c", script}, strings.NewReader(""), &stdout, &stderr, ""); err != nil {
+		t.Fatal(err)
+	}
+	if stdout.String() != "" || stderr.String() != "real problem\ntail" {
+		t.Fatalf("stdout %q, stderr %q", stdout.String(), stderr.String())
+	}
+}
+
 func TestRunMarksActivityForSwallowedOutput(t *testing.T) {
 	directory := t.TempDir()
 	var out bytes.Buffer
