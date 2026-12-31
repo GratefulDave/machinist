@@ -39,6 +39,24 @@ func TestPiReportsTheProviderAndModelOfItsMessages(t *testing.T) {
 	}
 }
 
+func TestAgyInitModelStandsForItsFamilyInTheLog(t *testing.T) {
+	for _, c := range []struct {
+		label string
+		want  []string
+	}{
+		{"Gemini Neon (High)", []string{"reported gemini-4-neon-high"}},
+		{"Gemini Hydrogen (Low)", []string{"reported gemini-4-neon-high", "reported Gemini Hydrogen (Low)"}},
+		{"Orchestrator (Neon)", []string{"reported gemini-4-neon-high", "reported Orchestrator (Neon)"}},
+	} {
+		log := filepath.Join(t.TempDir(), "agy.log")
+		writeTestFile(t, log, `I1227 23:08:53.425202     330 model_config_manager.go:507] Propagating selected model override to backend: label="`+c.label+`"`+"\n")
+		got := reportedModels(t, Agent{Harness: "agy", LogFile: log}.Format(), `{"event":"init","init":{"model":"gemini-4-neon-high"}}`+"\n")
+		if !slices.Equal(got, c.want) {
+			t.Fatalf("%s: reports = %q, want %q", c.label, got, c.want)
+		}
+	}
+}
+
 func TestAgyReportsTheModelItsLogNames(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "agy.log")
 	writeTestFile(t, log, `I1231 model_config_manager.go:568] Propagating selected model override to backend: label="Orchestrator (Neon)"`+"\n")

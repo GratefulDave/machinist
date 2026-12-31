@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -85,6 +86,7 @@ func (a Agy) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*
 	var model string
 	var looked time.Time
 	var text strings.Builder
+	var initModel string
 	found := func(name string) {
 		if name != "" && name != model {
 			model = name
@@ -98,7 +100,8 @@ func (a Agy) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*
 		}
 		switch e.Event {
 		case "init":
-			found(e.Init.Model)
+			initModel = e.Init.Model
+			found(initModel)
 			if e.Init.Model != "" {
 				return []string{"Antigravity started with " + e.Init.Model}, true
 			}
@@ -155,12 +158,28 @@ func (a Agy) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*
 	if said := strings.TrimSpace(text.String()); err == nil && said != "" {
 		_, err = fmt.Fprintln(w, unlinkFiles(cwd, said))
 	}
-	// The log names the model in use last, after any fallback.
-	found(a.loggedModel())
+	// The log names the model in use last, after any fallback. It drops the
+	// version that the price list needs, so init's name stands for its family.
+	if label := a.loggedModel(); !sameFamily(label, initModel) {
+		found(label)
+	}
 	if model == "" {
 		report(agyConfiguredModel(), protocol.ModelFromSettings)
 	}
 	return usage, err
+}
+
+// sameFamily reports whether each word of a log label, its effort aside, is in
+// the model id: "Gemini Neon (High)" names the family of gemini-4-neon-high.
+func sameFamily(label, id string) bool {
+	name, _, _ := strings.Cut(strings.ToLower(label), "(")
+	parts := strings.Split(strings.ToLower(id), "-")
+	for _, word := range strings.Fields(name) {
+		if !slices.Contains(parts, word) {
+			return false
+		}
+	}
+	return name != ""
 }
 
 var agyLogModel = regexp.MustCompile(`Propagating selected model override to backend: label="([^"]+)"`)
