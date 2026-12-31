@@ -40,7 +40,7 @@ case "$1 $2" in
   esac
   if [ -z "$number" ]; then echo "no pull requests found for branch \"$3\"" >&2; exit 1; fi
   case "$*" in
-  *mergeStateStatus*)
+  *mergeStateStatus*|*comments*)
     # A test can say what the control plane sees now, and what it sees next.
     if [ -f "$dir/view-$number" ]; then
       cat "$dir/view-$number"

@@ -177,6 +177,7 @@ test("a job's pull request chip has its number, state and GitHub link", () => {
   assert.deepEqual(prChip({ repo: "owner/repo", pr_number: 4, pr_state: "merged" }), { number: 4, state: "merged", label: "Merged", href: "https://github.com/owner/repo/pull/4" });
   assert.deepEqual(prChip({ repo: "owner/repo", pr_number: 4 }), { number: 4, state: "", label: "", href: "https://github.com/owner/repo/pull/4" });
   assert.equal(prChip({ repo: "owner/repo" }), null);
+  assert.deepEqual(prChip({ repo: "owner/repo", pr_number: 4, pr_state: "merged", merged_in: 9 }), { number: 4, state: "merged", label: "Merged in #9", href: "https://github.com/owner/repo/pull/9" });
 });
 
 test("a job's original is named by the site it is on", () => {

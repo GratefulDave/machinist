@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"math"
+	"slices"
 	"time"
 
 	"github.com/owainlewis/machinist/internal/prices"
@@ -60,6 +60,10 @@ func (s *Store) SetPrices(ctx context.Context, list prices.List) error {
 // PriceStages estimates the steps with tokens that have no price yet,
 // including those recorded before Machinist kept tokens by kind.
 func (s *Store) PriceStages(ctx context.Context) error {
+	// Earlier releases stored a range for a step with only a token total.
+	if _, err := s.q().ExecContext(ctx, `UPDATE run_stages SET estimated_cost=NULL,estimated_cost_high=NULL WHERE estimated_cost_high IS NOT NULL`); err != nil {
+		return err
+	}
 	list, err := s.priceList(ctx)
 	if err != nil {
 		return err
@@ -107,20 +111,28 @@ func (s *Store) PriceStages(ctx context.Context) error {
 		if r.stage.EstimatedCost == nil {
 			continue
 		}
-		if _, err := s.q().ExecContext(ctx, `UPDATE run_stages SET estimated_cost=?,estimated_cost_high=?,no_list_price=? WHERE run=? AND position=?`,
-			r.stage.EstimatedCost, r.stage.EstimatedCostHigh, boolToInt(r.stage.NoListPrice), r.run, r.position); err != nil {
+		if _, err := s.q().ExecContext(ctx, `UPDATE run_stages SET estimated_cost=?,no_list_price=? WHERE run=? AND position=?`,
+			r.stage.EstimatedCost, boolToInt(r.stage.NoListPrice), r.run, r.position); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// priceStage estimates what a step spent and did not report. With tokens by
-// kind it is one figure. With only the total it is a range, from every token
-// read from cache to every token written as output. A step whose model has no
-// price says so and is never counted as free.
+func negative(use protocol.TokenUse) bool {
+	return min(use.Input, use.CacheRead, use.CacheWrite, use.Output) < 0
+}
+
+// priceStage estimates what a step spent and did not report, from its tokens
+// by kind. A step with only a token total keeps what its runner estimated, and
+// is otherwise left without a price rather than guessed at. A step whose model
+// has no price says so and is never counted as free.
 func priceStage(stage *protocol.StageResult, list prices.List) {
-	stage.EstimatedCostHigh = nil
+	// Counts below zero are not tokens: neither they nor what a runner made
+	// of them is kept.
+	if slices.ContainsFunc(stage.Unpriced, negative) {
+		stage.Unpriced, stage.EstimatedCost = nil, nil
+	}
 	if !stage.CostUnknown {
 		return
 	}
@@ -140,26 +152,4 @@ func priceStage(stage *protocol.StageResult, list prices.List) {
 		}
 		return
 	}
-	// An older runner's own estimate stands.
-	if stage.EstimatedCost != nil && !stage.NoListPrice {
-		return
-	}
-	if stage.Tokens == nil || *stage.Tokens <= 0 || len(stage.Agents) == 0 {
-		return
-	}
-	low, high := math.Inf(1), 0.0
-	for _, agent := range stage.Agents {
-		price, ok := list.Find(agent.Model)
-		if !ok {
-			stage.NoListPrice = true
-			return
-		}
-		low, high = min(low, price.CacheRead), max(high, price.Output)
-	}
-	// Part of the total may already be in a reported cost.
-	if stage.Cost != nil {
-		low = 0
-	}
-	low, high = low*float64(*stage.Tokens)/1e6, high*float64(*stage.Tokens)/1e6
-	stage.EstimatedCost, stage.EstimatedCostHigh, stage.NoListPrice = &low, &high, false
 }

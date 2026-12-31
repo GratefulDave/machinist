@@ -103,9 +103,15 @@ graph after `extends` expansion.
 
 An agent that reports tokens and no dollars (Codex, agy) gets an estimate at its model's list
 price. The runner sends those tokens by kind (input, cache read, cache write, output) and the
-control plane prices them. A step stored with only its token total gets a range, from every token
-read from cache to every token written as output. Estimates are stored and totalled apart from
+control plane prices them. A step stored with only its token total is not guessed at: the page says its price is not known.
+Estimates are stored and totalled apart from
 reported cost and shown as `est.`; a model with no price is named.
+
+Each look at an open pull request also reads where its checks stand, in the same request, and the
+job shows it as a CI line. A token that may not read checks still finds the pull request and shows
+no line. A pull request closed in the last week is read again every ten minutes, so that reopening
+returns the job to review. A closed one shows Merged in another when its comments or text name a
+pull request that names it back and merged into the same base branch.
 
 `machinist server` downloads the list from `https://models.dev/api.json` at most once a day, the
 only request it makes there, and sends nothing about the installation. It accepts a file of at

@@ -86,7 +86,7 @@ func (s *Store) RunsByTicketIDs(ctx context.Context, ticketIDs []string) (map[st
 		for i, id := range chunk {
 			args[i] = id
 		}
-		stages, err := s.q().QueryContext(ctx, `SELECT run,name,kind,state,outcome,tokens,cost,cost_unknown,duration_millis,error,agents,estimated_cost,no_list_price,estimated_cost_high FROM run_stages WHERE run IN (`+inPlaceholders(len(chunk))+`) ORDER BY run,position`, args...)
+		stages, err := s.q().QueryContext(ctx, `SELECT run,name,kind,state,outcome,tokens,cost,cost_unknown,duration_millis,error,agents,estimated_cost,no_list_price FROM run_stages WHERE run IN (`+inPlaceholders(len(chunk))+`) ORDER BY run,position`, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -94,17 +94,14 @@ func (s *Store) RunsByTicketIDs(ctx context.Context, ticketIDs []string) (map[st
 			var runID string
 			var stage protocol.StageResult
 			var tokens sql.NullInt64
-			var cost, estimate, high sql.NullFloat64
+			var cost, estimate sql.NullFloat64
 			var costUnknown, noListPrice int
 			var agents string
-			if err := stages.Scan(&runID, &stage.Name, &stage.Kind, &stage.State, &stage.Outcome, &tokens, &cost, &costUnknown, &stage.DurationMillis, &stage.Error, &agents, &estimate, &noListPrice, &high); err != nil {
+			if err := stages.Scan(&runID, &stage.Name, &stage.Kind, &stage.State, &stage.Outcome, &tokens, &cost, &costUnknown, &stage.DurationMillis, &stage.Error, &agents, &estimate, &noListPrice); err != nil {
 				_ = stages.Close()
 				return nil, err
 			}
 			stage.CostUnknown, stage.NoListPrice = costUnknown != 0, noListPrice != 0
-			if high.Valid {
-				stage.EstimatedCostHigh = &high.Float64
-			}
 			if estimate.Valid {
 				stage.EstimatedCost = &estimate.Float64
 			}

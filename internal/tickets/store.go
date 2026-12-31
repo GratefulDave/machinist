@@ -315,6 +315,11 @@ type Ticket struct {
 	// it change. Both are empty until the job has a pull request.
 	PRState   string     `json:"pr_state,omitempty"`
 	PRStateAt *time.Time `json:"pr_state_at,omitempty"`
+	// MergedIn is the pull request the changes went in with, when this one was
+	// closed rather than merged.
+	MergedIn int `json:"merged_in,omitempty"`
+	// CI is where the open pull request's checks stood at the last look.
+	CI *protocol.CI `json:"ci,omitempty"`
 	// MergeGateDecision, MergeGateRisk and MergeGateReason record the merge
 	// gate's judgment when the merge-gate step ran. All three are empty when
 	// no merge gate ran.
@@ -628,7 +633,7 @@ func openSQLite(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	if err = addColumns(db, "tickets", "merge_hold TEXT NOT NULL DEFAULT ''"); err != nil {
+	if err = addColumns(db, "tickets", "merge_hold TEXT NOT NULL DEFAULT ''", "ci TEXT NOT NULL DEFAULT ''", "merged_in INTEGER NOT NULL DEFAULT 0"); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -861,9 +866,9 @@ func decodeVars(raw string) (map[string]string, error) {
 	return vars, nil
 }
 
-const ticketColumns = `id,source,origin,source_url,repo,COALESCE(base_branch,''),issue_number,title,state,agent,COALESCE(harness,''),COALESCE(model,''),COALESCE(runs_on,''),COALESCE(vars,''),pr_number,COALESCE(previous_pr_number,0),created_by,human_commits,merged_at,created_at,updated_at,COALESCE(pr_state,''),pr_state_at,COALESCE(shipping,''),COALESCE(merge_gate_decision,''),COALESCE(merge_gate_risk,''),COALESCE(merge_gate_reason,''),COALESCE(steward_retries,0),COALESCE(gate_step,''),COALESCE(gate_message,''),COALESCE(gate_details,''),gate_waiting_since,gate_timeout_at,COALESCE(gate_decided_by,''),gate_decided_at,COALESCE(gate_decision,''),COALESCE(gate_reason,''),remaining_timeout_ms,COALESCE(parent_ticket_id,''),COALESCE(merge_sha,''),COALESCE(merge_hold,'')`
+const ticketColumns = `id,source,origin,source_url,repo,COALESCE(base_branch,''),issue_number,title,state,agent,COALESCE(harness,''),COALESCE(model,''),COALESCE(runs_on,''),COALESCE(vars,''),pr_number,COALESCE(previous_pr_number,0),created_by,human_commits,merged_at,created_at,updated_at,COALESCE(pr_state,''),pr_state_at,COALESCE(shipping,''),COALESCE(merge_gate_decision,''),COALESCE(merge_gate_risk,''),COALESCE(merge_gate_reason,''),COALESCE(steward_retries,0),COALESCE(gate_step,''),COALESCE(gate_message,''),COALESCE(gate_details,''),gate_waiting_since,gate_timeout_at,COALESCE(gate_decided_by,''),gate_decided_at,COALESCE(gate_decision,''),COALESCE(gate_reason,''),remaining_timeout_ms,COALESCE(parent_ticket_id,''),COALESCE(merge_sha,''),COALESCE(merge_hold,''),COALESCE(ci,''),COALESCE(merged_in,0)`
 
-const ticketColumnsT = `t.id,t.source,t.origin,t.source_url,t.repo,COALESCE(t.base_branch,''),t.issue_number,t.title,t.state,t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),COALESCE(t.runs_on,''),COALESCE(t.vars,''),t.pr_number,COALESCE(t.previous_pr_number,0),t.created_by,t.human_commits,t.merged_at,t.created_at,t.updated_at,COALESCE(t.pr_state,''),t.pr_state_at,COALESCE(t.shipping,''),COALESCE(t.merge_gate_decision,''),COALESCE(t.merge_gate_risk,''),COALESCE(t.merge_gate_reason,''),COALESCE(t.steward_retries,0),COALESCE(t.gate_step,''),COALESCE(t.gate_message,''),COALESCE(t.gate_details,''),t.gate_waiting_since,t.gate_timeout_at,COALESCE(t.gate_decided_by,''),t.gate_decided_at,COALESCE(t.gate_decision,''),COALESCE(t.gate_reason,''),t.remaining_timeout_ms,COALESCE(t.parent_ticket_id,''),COALESCE(t.merge_sha,''),COALESCE(t.merge_hold,'')`
+const ticketColumnsT = `t.id,t.source,t.origin,t.source_url,t.repo,COALESCE(t.base_branch,''),t.issue_number,t.title,t.state,t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),COALESCE(t.runs_on,''),COALESCE(t.vars,''),t.pr_number,COALESCE(t.previous_pr_number,0),t.created_by,t.human_commits,t.merged_at,t.created_at,t.updated_at,COALESCE(t.pr_state,''),t.pr_state_at,COALESCE(t.shipping,''),COALESCE(t.merge_gate_decision,''),COALESCE(t.merge_gate_risk,''),COALESCE(t.merge_gate_reason,''),COALESCE(t.steward_retries,0),COALESCE(t.gate_step,''),COALESCE(t.gate_message,''),COALESCE(t.gate_details,''),t.gate_waiting_since,t.gate_timeout_at,COALESCE(t.gate_decided_by,''),t.gate_decided_at,COALESCE(t.gate_decision,''),COALESCE(t.gate_reason,''),t.remaining_timeout_ms,COALESCE(t.parent_ticket_id,''),COALESCE(t.merge_sha,''),COALESCE(t.merge_hold,''),COALESCE(t.ci,''),COALESCE(t.merged_in,0)`
 
 type scanner interface{ Scan(...any) error }
 
@@ -871,11 +876,11 @@ func scanTicketWithPrefix(row scanner, prefix ...any) (Ticket, error) {
 	var ticket Ticket
 	var issue, pr, commits, remainingTimeout sql.NullInt64
 	var merged, prStateAt, gateWaitingSince, gateTimeoutAt, gateDecidedAt sql.NullString
-	var runsOn, rawVars, created, updated, mergeHold string
+	var runsOn, rawVars, created, updated, mergeHold, ci string
 	var gate Gate
-	dest := make([]any, 0, len(prefix)+41)
+	dest := make([]any, 0, len(prefix)+43)
 	dest = append(dest, prefix...)
-	dest = append(dest, &ticket.ID, &ticket.Source, &ticket.Origin, &ticket.SourceURL, &ticket.Repo, &ticket.BaseBranch, &issue, &ticket.Title, &ticket.State, &ticket.Agent, &ticket.Harness, &ticket.Model, &runsOn, &rawVars, &pr, &ticket.PreviousPRNumber, &ticket.CreatedBy, &commits, &merged, &created, &updated, &ticket.PRState, &prStateAt, &ticket.Shipping, &ticket.MergeGateDecision, &ticket.MergeGateRisk, &ticket.MergeGateReason, &ticket.StewardRetries, &gate.Step, &gate.Message, &gate.Details, &gateWaitingSince, &gateTimeoutAt, &gate.DecidedBy, &gateDecidedAt, &gate.Decision, &gate.Reason, &remainingTimeout, &ticket.ParentTicketID, &ticket.MergeSHA, &mergeHold)
+	dest = append(dest, &ticket.ID, &ticket.Source, &ticket.Origin, &ticket.SourceURL, &ticket.Repo, &ticket.BaseBranch, &issue, &ticket.Title, &ticket.State, &ticket.Agent, &ticket.Harness, &ticket.Model, &runsOn, &rawVars, &pr, &ticket.PreviousPRNumber, &ticket.CreatedBy, &commits, &merged, &created, &updated, &ticket.PRState, &prStateAt, &ticket.Shipping, &ticket.MergeGateDecision, &ticket.MergeGateRisk, &ticket.MergeGateReason, &ticket.StewardRetries, &gate.Step, &gate.Message, &gate.Details, &gateWaitingSince, &gateTimeoutAt, &gate.DecidedBy, &gateDecidedAt, &gate.Decision, &gate.Reason, &remainingTimeout, &ticket.ParentTicketID, &ticket.MergeSHA, &mergeHold, &ci, &ticket.MergedIn)
 	if err := row.Scan(dest...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Ticket{}, ErrNotFound
@@ -910,6 +915,10 @@ func scanTicketWithPrefix(row scanner, prefix ...any) (Ticket, error) {
 		return Ticket{}, err
 	}
 	ticket.MergeView = ticket.mergeView()
+	// An unreadable line is left out until the next look writes it again.
+	if ci != "" && json.Unmarshal([]byte(ci), &ticket.CI) != nil {
+		ticket.CI = nil
+	}
 	return ticket, nil
 }
 
@@ -1096,7 +1105,7 @@ func (s *Store) Runs(ctx context.Context, ticketID string) ([]Run, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	stages, err := s.q().QueryContext(ctx, `SELECT run,name,kind,state,outcome,tokens,cost,cost_unknown,duration_millis,error,agents,estimated_cost,no_list_price,estimated_cost_high FROM run_stages
+	stages, err := s.q().QueryContext(ctx, `SELECT run,name,kind,state,outcome,tokens,cost,cost_unknown,duration_millis,error,agents,estimated_cost,no_list_price FROM run_stages
 	  WHERE run IN (SELECT id FROM runs WHERE ticket_id=?) ORDER BY run,position`, ticketID)
 	if err != nil {
 		return nil, err
@@ -1107,16 +1116,13 @@ func (s *Store) Runs(ctx context.Context, ticketID string) ([]Run, error) {
 		var run string
 		var stage protocol.StageResult
 		var tokens sql.NullInt64
-		var cost, estimate, high sql.NullFloat64
+		var cost, estimate sql.NullFloat64
 		var costUnknown, noListPrice int
 		var agents string
-		if err := stages.Scan(&run, &stage.Name, &stage.Kind, &stage.State, &stage.Outcome, &tokens, &cost, &costUnknown, &stage.DurationMillis, &stage.Error, &agents, &estimate, &noListPrice, &high); err != nil {
+		if err := stages.Scan(&run, &stage.Name, &stage.Kind, &stage.State, &stage.Outcome, &tokens, &cost, &costUnknown, &stage.DurationMillis, &stage.Error, &agents, &estimate, &noListPrice); err != nil {
 			return nil, err
 		}
 		stage.CostUnknown, stage.NoListPrice = costUnknown != 0, noListPrice != 0
-		if high.Valid {
-			stage.EstimatedCostHigh = &high.Float64
-		}
 		if estimate.Valid {
 			stage.EstimatedCost = &estimate.Float64
 		}
@@ -2112,7 +2118,7 @@ func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments [
 		// again that it started and how it ends. A pull request that merged or
 		// closed is finished with, so the new run opens and counts its own. An
 		// open one stays, so the new run keeps working on it.
-		if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,pr_state=NULL,pr_state_at=NULL,shipping=NULL,merge_gate_decision='',merge_gate_risk='',merge_gate_reason='',steward_retries=0,resume_from_step=?,resume_checkpoint_run=?,gate_step='',gate_message='',gate_details='',gate_waiting_since=NULL,gate_timeout_at=NULL,gate_decided_by='',gate_decided_at=NULL,gate_decision='',gate_reason='',remaining_timeout_ms=NULL,updated_at=? WHERE id=?`, StateWorking, fromStep, checkpointRunID, stamp(now), ticketID); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,pr_state=NULL,pr_state_at=NULL,merged_in=0,shipping=NULL,merge_gate_decision='',merge_gate_risk='',merge_gate_reason='',steward_retries=0,resume_from_step=?,resume_checkpoint_run=?,gate_step='',gate_message='',gate_details='',gate_waiting_since=NULL,gate_timeout_at=NULL,gate_decided_by='',gate_decided_at=NULL,gate_decision='',gate_reason='',remaining_timeout_ms=NULL,updated_at=? WHERE id=?`, StateWorking, fromStep, checkpointRunID, stamp(now), ticketID); err != nil {
 			return err
 		}
 		if ticket.MergedAt != nil || ticket.PRState == PRMerged || ticket.PRState == PRClosed {
@@ -2684,6 +2690,7 @@ func (s *Store) CompleteRun(ctx context.Context, completion RunCompletion, decid
 				}
 				agents = string(body)
 			}
+			priceStage(&stage, list)
 			split := ""
 			if len(stage.Unpriced) > 0 {
 				body, err := json.Marshal(stage.Unpriced)
@@ -2692,9 +2699,8 @@ func (s *Store) CompleteRun(ctx context.Context, completion RunCompletion, decid
 				}
 				split = string(body)
 			}
-			priceStage(&stage, list)
-			if _, err = tx.ExecContext(ctx, `INSERT INTO run_stages(run,position,name,kind,state,outcome,tokens,cost,cost_unknown,duration_millis,error,agents,estimated_cost,no_list_price,estimated_cost_high,token_split) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-				run.ID, position, stage.Name, stage.Kind, stage.State, stage.Outcome, stage.Tokens, stage.Cost, boolToInt(stage.CostUnknown), stage.DurationMillis, stage.Error, agents, stage.EstimatedCost, boolToInt(stage.NoListPrice), stage.EstimatedCostHigh, split); err != nil {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO run_stages(run,position,name,kind,state,outcome,tokens,cost,cost_unknown,duration_millis,error,agents,estimated_cost,no_list_price,token_split) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				run.ID, position, stage.Name, stage.Kind, stage.State, stage.Outcome, stage.Tokens, stage.Cost, boolToInt(stage.CostUnknown), stage.DurationMillis, stage.Error, agents, stage.EstimatedCost, boolToInt(stage.NoListPrice), split); err != nil {
 				return err
 			}
 		}

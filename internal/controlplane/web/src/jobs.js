@@ -305,7 +305,9 @@ export function quickCounts(tickets = [], source = "", running = new Set(), repo
 export function prChip(ticket) {
   if (!ticket?.pr_number) return null;
   const state = prStateLabels[ticket.pr_state] ? ticket.pr_state : "";
-  return { number: ticket.pr_number, state, label: prState(ticket), href: prLink(ticket) };
+  // Changes that went in with another pull request link to that one.
+  const href = prLink(ticket.merged_in ? { ...ticket, pr_number: ticket.merged_in } : ticket);
+  return { number: ticket.pr_number, state, label: ticket.merged_in ? `Merged in #${ticket.merged_in}` : prState(ticket), href };
 }
 
 const mergeGateRiskLabels = {

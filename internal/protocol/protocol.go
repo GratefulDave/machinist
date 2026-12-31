@@ -1,6 +1,9 @@
 package protocol
 
-import "regexp"
+import (
+	"regexp"
+	"time"
+)
 
 var validControlFileName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
@@ -186,12 +189,9 @@ type StageResult struct {
 	NoListPrice bool `json:"no_list_price,omitempty"`
 	// Unpriced is the tokens by kind that the control plane prices. A runner
 	// sends it; reads leave it out.
-	Unpriced []TokenUse `json:"unpriced,omitempty"`
-	// EstimatedCostHigh is set when only the step's token total is known, so
-	// the estimate is a range from EstimatedCost to this.
-	EstimatedCostHigh *float64 `json:"estimated_cost_high,omitempty"`
-	DurationMillis    int64    `json:"duration_millis,omitempty"`
-	Error             string   `json:"error,omitempty"`
+	Unpriced       []TokenUse `json:"unpriced,omitempty"`
+	DurationMillis int64      `json:"duration_millis,omitempty"`
+	Error          string     `json:"error,omitempty"`
 	// Agents are the factory agents the step ran, in order.
 	Agents []Agent `json:"agents,omitempty"`
 }
@@ -203,6 +203,31 @@ type TokenUse struct {
 	CacheRead  int64  `json:"cache_read,omitempty"`
 	CacheWrite int64  `json:"cache_write,omitempty"`
 	Output     int64  `json:"output,omitempty"`
+}
+
+// CI is where the checks of an open pull request stand. State is "not
+// started", "waiting in line", "running", "passed" or "failed".
+type CI struct {
+	State string `json:"state"`
+	Draft bool   `json:"draft,omitempty"`
+	// Deferred is true when the run left its tests for later.
+	Deferred bool `json:"deferred,omitempty"`
+	// Passed and Total leave out skipped checks.
+	Passed int `json:"passed"`
+	Total  int `json:"total"`
+	// Failed names the first failed check, and URL links to it.
+	Failed string    `json:"failed,omitempty"`
+	URL    string    `json:"url,omitempty"`
+	Checks []CICheck `json:"checks,omitempty"`
+	AsOf   time.Time `json:"as_of"`
+}
+
+// CICheck is one check, whose State is "passed", "failed", "skipped",
+// "running" or "waiting".
+type CICheck struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
+	URL   string `json:"url,omitempty"`
 }
 
 // Agent names one of the factory's agents and what runs it. Model is empty

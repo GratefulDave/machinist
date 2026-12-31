@@ -110,6 +110,27 @@ func TestPostgresMigrationsIdempotent(t *testing.T) {
 	}
 }
 
+// A version below the newest one, left out by an earlier release, still runs.
+func TestPostgresAppliesAMigrationBelowTheNewest(t *testing.T) {
+	pgURL := strings.TrimSpace(os.Getenv("TEST_POSTGRES_URL"))
+	if pgURL == "" {
+		t.Skip("TEST_POSTGRES_URL not set")
+	}
+	store1, testDSN := openPostgresTestStoreWithDSN(t, pgURL)
+	if _, err := store1.q().ExecContext(t.Context(), `DELETE FROM schema_migrations WHERE version=16`); err != nil {
+		t.Fatal(err)
+	}
+	store2, err := Open(testDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store2.Close()
+	var count int
+	if err := store1.q().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM schema_migrations WHERE version=16`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("version 16 recorded %d times, %v", count, err)
+	}
+}
+
 func TestConcurrentClaimRunNoDuplicates(t *testing.T) {
 	store := openStore(t)
 	ctx := t.Context()

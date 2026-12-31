@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/owainlewis/machinist/internal/githubauth"
+
+	"github.com/owainlewis/machinist/internal/protocol"
 )
 
 const (
@@ -431,6 +433,8 @@ type PRRef struct {
 	// MergeSHA is the commit SHA landed on the base branch when State is StateMerged.
 	MergeSHA string
 	Head     string
+	// CI is set for an open PR whose checks the token may read.
+	CI *protocol.CI
 }
 
 // FindPR returns the open PR for a branch, or otherwise the newest. PRs from
@@ -439,7 +443,18 @@ func (c *Client) FindPR(ctx context.Context, repository, branch string) (*PRRef,
 	if err := validRepository(repository); err != nil {
 		return nil, err
 	}
-	output, err := c.run(ctx, repository, "find PR", nil, "pr", "list", "--repo", repository, "--head", branch, "--state", "all", "--limit", "100", "--json", "number,state,isCrossRepository,mergedAt,closedAt,createdAt,mergeCommit,headRefOid")
+	const fields = "number,state,isCrossRepository,mergedAt,closedAt,createdAt,mergeCommit,headRefOid"
+	list := func(operation, fields string) ([]byte, error) {
+		return c.run(ctx, repository, operation, nil, "pr", "list", "--repo", repository, "--head", branch, "--state", "all", "--limit", "100", "--json", fields)
+	}
+	// The checks come with the list, so that they cost no request of their own.
+	// A token that may not read them still finds the pull request.
+	output, err := list("read checks", fields+",isDraft,statusCheckRollup")
+	checks := true
+	if IsCheckAccessDenied(err) {
+		checks = false
+		output, err = list("find PR", fields)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -451,7 +466,10 @@ func (c *Client) FindPR(ctx context.Context, repository, branch string) (*PRRef,
 		ClosedAt          *time.Time `json:"closedAt"`
 		CreatedAt         *time.Time `json:"createdAt"`
 		Head              string     `json:"headRefOid"`
-		MergeCommit       *struct {
+		IsDraft           bool       `json:"isDraft"`
+		// Rollup is null when the head commit has no checks.
+		Rollup      []rollupCheck `json:"statusCheckRollup"`
+		MergeCommit *struct {
 			OID string `json:"oid"`
 		} `json:"mergeCommit"`
 	}
@@ -477,6 +495,9 @@ func (c *Client) FindPR(ctx context.Context, repository, branch string) (*PRRef,
 			reference.MergeSHA = strings.TrimSpace(candidate.MergeCommit.OID)
 		}
 		if reference.State == StateOpen {
+			if checks {
+				reference.CI = summarizeCI(candidate.Rollup, candidate.IsDraft)
+			}
 			return reference, nil
 		}
 		if found == nil || reference.Number > found.Number {

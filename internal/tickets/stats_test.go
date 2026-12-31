@@ -251,6 +251,24 @@ func TestStatsModelRowsCarryTheOmpCommand(t *testing.T) {
 	if want := []string{"agy ", "pi ", "pi omp-astra.sh", "pi omp-sol.sh"}; !slices.Equal(got, want) {
 		t.Fatalf("model rows = %q, want %q", got, want)
 	}
+	// Rows equal in all else keep one order between refreshes.
+	for range 20 {
+		stats, err := store.Stats(t.Context(), 7, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, rows := range [][]ModelStats{stats.Models, stats.ModelSteps} {
+			var pi []string
+			for _, row := range rows {
+				if row.Harness == "pi" {
+					pi = append(pi, row.Command)
+				}
+			}
+			if want := []string{"", "omp-astra.sh", "omp-sol.sh"}; !slices.Equal(pi, want) {
+				t.Fatalf("pi rows = %q, want %q", pi, want)
+			}
+		}
+	}
 }
 
 func TestStatsCostUnknownCountsOnlySpendWithNoCostOrEstimate(t *testing.T) {

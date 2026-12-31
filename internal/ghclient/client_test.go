@@ -3,6 +3,7 @@ package ghclient
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +13,82 @@ import (
 
 	"github.com/owainlewis/machinist/internal/fakegh"
 )
+
+func TestFindPRReadsWhereCIStands(t *testing.T) {
+	github := fakegh.Install(t, "bot")
+	run := func(name, status, conclusion, started string) map[string]any {
+		return map[string]any{"__typename": "CheckRun", "workflowName": "CI", "name": name, "status": status, "conclusion": conclusion, "startedAt": started, "detailsUrl": "https://github.com/owner/repo/runs/" + name}
+	}
+	for _, test := range []struct {
+		draft         bool
+		checks        []map[string]any
+		state, failed string
+		passed, total int
+	}{
+		{state: "not started"},
+		{checks: []map[string]any{run("test", "QUEUED", "", "")}, state: "waiting in line", total: 1},
+		{checks: []map[string]any{run("lint", "COMPLETED", "SUCCESS", ""), run("test", "IN_PROGRESS", "", ""), run("docs", "COMPLETED", "SKIPPED", "")}, state: "running", passed: 1, total: 2},
+		{checks: []map[string]any{run("test", "COMPLETED", "FAILURE", "2026-12-31T01:00:00Z"), run("test", "COMPLETED", "SUCCESS", "2026-12-31T02:00:00Z")}, state: "passed", passed: 1, total: 1},
+		{checks: []map[string]any{run("test", "IN_PROGRESS", "", ""), {"__typename": "StatusContext", "context": "deploy", "state": "ERROR", "targetUrl": "javascript:alert(1)"}}, state: "failed", failed: "deploy", total: 2},
+		{draft: true, checks: []map[string]any{run("classify", "COMPLETED", "SUCCESS", ""), run("test", "COMPLETED", "SKIPPED", "")}, state: "not started", passed: 1, total: 1},
+		// A deferred run skips each job under the unexpanded name.
+		{checks: []map[string]any{run("classify", "COMPLETED", "SUCCESS", ""), run("mode && 'lint' || 'Deferred / lint'", "COMPLETED", "SKIPPED", "")}, state: "not started", passed: 1, total: 1},
+		{checks: []map[string]any{run("mode && 'lint' || 'Deferred / lint'", "COMPLETED", "SKIPPED", ""), run("lint", "COMPLETED", "SUCCESS", "")}, state: "passed", passed: 1, total: 1},
+		// GitHub gives a queued rerun no start time.
+		{checks: []map[string]any{run("test", "QUEUED", "", "0001-01-01T00:00:00Z"), run("test", "COMPLETED", "SUCCESS", "2026-12-31T02:00:00Z")}, state: "waiting in line", total: 1},
+	} {
+		github.SetBranchPRs("machinist/t_1", []map[string]any{{"number": 4, "state": "OPEN", "isDraft": test.draft, "statusCheckRollup": test.checks}})
+		found, err := New().FindPR(t.Context(), "owner/repo", "machinist/t_1")
+		if err != nil || found.CI == nil {
+			t.Fatalf("found = %+v, err = %v", found, err)
+		}
+		ci := found.CI
+		if ci.State != test.state || ci.Failed != test.failed || ci.Passed != test.passed || ci.Total != test.total || ci.AsOf.IsZero() {
+			t.Errorf("ci = %+v, want %+v", ci, test)
+		}
+		if ci.Draft != test.draft {
+			t.Errorf("draft = %v, want %v", ci.Draft, test.draft)
+		}
+		if ci.State == "failed" && ci.URL != "" {
+			t.Errorf("kept the link %q", ci.URL)
+		}
+	}
+}
+
+func TestMergedInNeedsBothPullRequestsToSaySo(t *testing.T) {
+	github := fakegh.Install(t, "bot")
+	github.SetBranchPRs("one", []map[string]any{{"number": 7, "state": "CLOSED"}})
+	view := func(number int, state, base, body string, comments ...string) {
+		said := []map[string]any{}
+		for _, comment := range comments {
+			said = append(said, map[string]any{"body": comment})
+		}
+		github.SetBranchPRs(fmt.Sprint("b", number), []map[string]any{{"number": number, "state": state}})
+		github.SetView(number, map[string]any{"state": state, "baseRefName": base, "body": body, "comments": said, "mergedAt": "2026-12-31T11:00:00Z", "mergeCommit": map[string]any{"oid": "abc"}})
+	}
+	view(20, "MERGED", "main", "Unrelated, see #70 and other/repo#7")
+	view(21, "OPEN", "main", "carries #7")
+	view(22, "MERGED", "staging", "carries #7")
+	view(23, "MERGED", "main", "- **#7, public pages**")
+	for _, test := range []struct {
+		comment string
+		want    int
+	}{
+		{comment: "Closing."},
+		{comment: "Merged as part of https://github.com/other/repo/pull/23"},
+		{comment: "See #20, #21 and #22"},
+		{comment: "Merged to main as part of https://github.com/owner/repo/pull/23 (abc).", want: 23},
+	} {
+		github.SetView(7, map[string]any{"state": "CLOSED", "baseRefName": "main", "body": "Fixes #1", "comments": []map[string]any{{"body": test.comment}}})
+		got, err := New().MergedIn(t.Context(), "owner/repo", 7)
+		if err != nil || got.Number != test.want {
+			t.Errorf("%s: %+v %v, want #%d", test.comment, got, err, test.want)
+		}
+		if test.want != 0 && (got.MergeSHA != "abc" || got.MergedAt.IsZero()) {
+			t.Errorf("merge = %+v", got)
+		}
+	}
+}
 
 func TestFindPRPrefersOpenAndIgnoresForks(t *testing.T) {
 	github := fakegh.Install(t, "bot")

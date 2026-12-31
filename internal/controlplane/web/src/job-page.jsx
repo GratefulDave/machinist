@@ -15,6 +15,7 @@ import { jobHref } from "./routes.js";
 import { Source } from "./source-mark.jsx";
 import { executionDuration, gateDecisionNote, groupExecutions, latestAction, noStepsNote, pipeline, pollEvents, runSpend, spend, spendTitle, stepTime, steps, stitchExecution } from "./step-log.js";
 import { Button } from "@/components/ui/button";
+import { CILine } from "./ci-line.jsx";
 import { MergeAction } from "./merge-action.jsx";
 import { ErrorBanner } from "@/components/ui/error-banner";
 
@@ -27,7 +28,7 @@ function PullRequest({ ticket, link }) {
   const state = prState(ticket);
   return <span className="job-pr-value">
     <a href={link} target="_blank" rel="noreferrer">#{ticket.pr_number}</a>
-    {state && <> · {state}{ticket.pr_state_at && <> <time dateTime={ticket.pr_state_at}>{relativeTime(ticket.pr_state_at)}</time></>}</>}
+    {state && <> · {ticket.merged_in ? <a href={prLink({ ...ticket, pr_number: ticket.merged_in })} target="_blank" rel="noreferrer">Merged in #{ticket.merged_in}</a> : state}{ticket.pr_state_at && <> <time dateTime={ticket.pr_state_at}>{relativeTime(ticket.pr_state_at)}</time></>}</>}
   </span>;
 }
 
@@ -899,7 +900,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
     </dl>
     {/* The panel comes first: on top when narrow, a column on the right when wide. */}
     <div className="job-body">
-      <MergePanel confidence={confidence} earlier={earlier} expected={expected} mergeState={ticket.merge_state}>{mergeAction}</MergePanel>
+      <MergePanel confidence={confidence} earlier={earlier} expected={expected} mergeState={ticket.merge_state} ci={ticket.ci && ticket.pr_state === "open" ? <CILine ticket={ticket} list /> : null}>{mergeAction}</MergePanel>
       <div className="job-main">
       {waitingWarning && <p className="page-warning" role="status">{waitingWarning}</p>}
       {state === "waiting" && <GatePanel key={`${ticket.id}:${ticket.gate?.step || ""}`} ticket={ticket} canRun={canRun} onDone={onChange} onSignedOut={onSignedOut} />}

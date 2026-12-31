@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/owainlewis/machinist/internal/protocol"
@@ -137,6 +138,19 @@ func (Pi) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usa
 			usage.Split.CacheRead += u.CacheRead
 			usage.Split.CacheWrite += u.CacheWrite
 			usage.Split.Output += u.Output
+			// One call can change model, and each has its own price.
+			name := message.Model
+			if name != "" && message.Provider != "" {
+				name = message.Provider + "/" + name
+			}
+			i := slices.IndexFunc(usage.Unpriced, func(use protocol.TokenUse) bool { return use.Model == name })
+			if i < 0 {
+				i, usage.Unpriced = len(usage.Unpriced), append(usage.Unpriced, protocol.TokenUse{Model: name})
+			}
+			usage.Unpriced[i].Input += u.Input
+			usage.Unpriced[i].CacheRead += u.CacheRead
+			usage.Unpriced[i].CacheWrite += u.CacheWrite
+			usage.Unpriced[i].Output += u.Output
 			var lines []string
 			for _, block := range message.Content {
 				if text := strings.TrimSpace(block.Text); block.Type == "text" && text != "" {

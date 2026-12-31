@@ -1130,3 +1130,8 @@ span.retry-as-new { display: inline-flex; }
 }
 
 
+
+.ci-line { font-size: 0.8125rem; color: var(--muted-foreground); }
+.ci-line p { margin: 0; }
+.ci-line[data-state="failed"] p { color: var(--danger); }
+.ci-line[data-state="passed"] p { color: var(--success); }

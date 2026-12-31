@@ -211,6 +211,13 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		AutoMerge:      machinistConfig.GitHub.AutoMerges(),
 		StewardRetries: machinistConfig.GitHub.StewardRetryLimit(),
 		FindPR:         findPR(client),
+		MergedIn: func(ctx context.Context, repository string, number int) (*engine.PR, error) {
+			found, err := client.MergedIn(ctx, repository, number)
+			if err != nil || found.Number == 0 {
+				return nil, err
+			}
+			return &engine.PR{Number: found.Number, Merged: true, ChangedAt: found.MergedAt, MergeSHA: found.MergeSHA}, nil
+		},
 		PullRequests: func(ticket tickets.Ticket, number int) engine.PullRequest {
 			return pullRequest{client: client, repository: ticket.Repo, number: number, source: ticket.SourceURL}
 		},
@@ -485,7 +492,7 @@ func findPR(client *ghclient.Client) engine.PRFinder {
 		if err != nil || found == nil {
 			return nil, err
 		}
-		pr := &engine.PR{Number: found.Number, Closed: found.State == ghclient.StateClosed, Merged: found.State == ghclient.StateMerged, OpenedAt: found.CreatedAt, Head: found.Head}
+		pr := &engine.PR{Number: found.Number, Closed: found.State == ghclient.StateClosed, Merged: found.State == ghclient.StateMerged, OpenedAt: found.CreatedAt, Head: found.Head, CI: found.CI}
 		if pr.Merged {
 			pr.ChangedAt = found.MergedAt
 			pr.MergeSHA = found.MergeSHA

@@ -1469,6 +1469,17 @@ test("the job page offers Merge beside the pull request", async context => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
   context.after(() => server.close());
   const { JobView } = await server.ssrLoadModule("/src/job-page.jsx");
+  const running = { ...ticket, state: "done", pr_number: 7, pr_state: "open", ci: { state: "running", passed: 1, total: 3, checks: [{ name: "lint", state: "passed" }], as_of: "2026-12-31T10:00:00Z" } };
+  const checks = new JSDOM(renderToStaticMarkup(React.createElement(JobView, { detail: { ticket: running, runs: [], entries: [] } }))).window.document.querySelector(".merge-panel .ci-line");
+  assert.match(checks.textContent, /^CI: running \(1 of 3 done\).*as of/);
+  assert.match(checks.textContent, /lint/);
+  const line = extra => new JSDOM(renderToStaticMarkup(React.createElement(JobView, { detail: { ticket: { ...running, ...extra }, runs: [], entries: [] } }))).window.document.querySelector(".ci-line p").textContent;
+  assert.match(line({ merge_state: "waiting for CI" }), /merges by itself when CI passes/);
+  assert.match(line({ merge_state: "ready", ci: { state: "passed" } }), /^CI: passed · waiting for your approval/);
+  assert.doesNotMatch(line({ merge_state: "waiting for CI", ci: { state: "failed", failed: "test" } }), /merges by itself/);
+  assert.match(line({ ci: { state: "not started", draft: true } }), /^CI: not started: the pull request is a draft/);
+  assert.equal(line({ merge_state: "waiting for CI", ci: { state: "not started", deferred: true } }).split(" · ")[0], "CI: tests not started, waiting for the merge queue");
+  assert.match(line({ ci: { state: "waiting in line" } }), /^CI: waiting for a runner or in the queue/);
   const open = { ...ticket, state: "done", pr_number: 7, pr_state: "open", merge_state: "ready", can_merge: true, head_sha: "abc" };
   const { document } = new JSDOM(renderToStaticMarkup(React.createElement(JobView, { detail: { ticket: open, runs: [], entries: [] }, role: "admin" }))).window;
   assert.equal(document.querySelector(".merge-panel .merge-action button")?.textContent, "Merge");

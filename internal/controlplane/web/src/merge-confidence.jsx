@@ -56,7 +56,7 @@ export function MergePanel({ confidence, earlier, expected, mergeState = "", ci,
   const current = readableConfidence(confidence) ? confidence : null;
   const carried = !confidence && readableConfidence(earlier) ? earlier : null;
   const unreadable = !current && !carried && !!(confidence || earlier);
-  if (!current && !carried && !unreadable && !expected && !mergeState) return null;
+  if (!current && !carried && !unreadable && !expected && !mergeState && !ci) return null;
   const summary = current
     ? `${current.confidence_pct}% · ${current.hold ? `Held for human review: ${holdReason(current)}` : "Not held for human review"}.`
     : carried ? carried.hold ? `Held for human review by the confidence step of an earlier attempt: ${holdReason(carried)}.`

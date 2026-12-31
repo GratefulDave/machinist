@@ -2,8 +2,11 @@ package tickets
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/owainlewis/machinist/internal/protocol"
 )
 
 // TicketsWithOpenPRs lists the jobs whose pull request was open when
@@ -13,6 +16,13 @@ import (
 func (s *Store) TicketsWithOpenPRs(ctx context.Context) ([]Ticket, error) {
 	return s.ticketsWhere(ctx, `state IN (?,?,?) AND COALESCE(pr_number,0)>0 AND COALESCE(pr_state,'') IN ('',?) ORDER BY created_at`,
 		StatePRReady, StateFailed, StateCancelled, PROpen)
+}
+
+// TicketsWithClosedPRs lists the jobs whose pull request closed unmerged
+// since then.
+func (s *Store) TicketsWithClosedPRs(ctx context.Context, since time.Time) ([]Ticket, error) {
+	return s.ticketsWhere(ctx, `state IN (?,?,?) AND COALESCE(pr_number,0)>0 AND pr_state=? AND pr_state_at>=? ORDER BY created_at`,
+		StateDone, StateFailed, StateCancelled, PRClosed, stamp(since))
 }
 
 func tracksOpenPR(state string) bool {
@@ -31,6 +41,11 @@ type PRUpdate struct {
 	At time.Time
 	// OpenedAt is when the pull request was opened. Zero means GitHub did not say.
 	OpenedAt time.Time
+	// MergedIn is the pull request that carried this one's changes in, when it
+	// was closed rather than merged itself.
+	MergedIn int
+	// CI, when set, is where the open pull request's checks stand.
+	CI *protocol.CI
 	// Reviews, when set, are the people's reviews. Machinist reads them once,
 	// when the pull request merges.
 	Reviews *Reviews
@@ -62,7 +77,12 @@ func (s *Store) SetPRState(ctx context.Context, listed Ticket, update PRUpdate) 
 			return err
 		}
 		current = ticket
-		if !tracksOpenPR(ticket.State) || ticket.State != listed.State || !openPRState(ticket.PRState) || !sameTime(ticket.PRStateAt, listed.PRStateAt) {
+		// A job listed as closed is written only when that changed.
+		tracked := tracksOpenPR(ticket.State) && openPRState(ticket.PRState)
+		if listed.PRState == PRClosed {
+			tracked = ticket.PRState == PRClosed && update.State != PRClosed
+		}
+		if !tracked || ticket.State != listed.State || !sameTime(ticket.PRStateAt, listed.PRStateAt) {
 			return nil
 		}
 		same = true
@@ -74,8 +94,24 @@ func (s *Store) SetPRState(ctx context.Context, listed Ticket, update PRUpdate) 
 			}
 		}
 		if update.State == PROpen {
+			if update.CI != nil {
+				// updated_at stays, so that a look does not reorder jobs.
+				body, err := json.Marshal(update.CI)
+				if err != nil {
+					return err
+				}
+				if _, err = tx.ExecContext(ctx, `UPDATE tickets SET ci=? WHERE id=?`, string(body), ticketID); err != nil {
+					return err
+				}
+			}
 			if update.Number != ticket.PRNumber || ticket.PRState != PROpen {
-				if _, err = tx.ExecContext(ctx, `UPDATE tickets SET pr_number=?,pr_state=?,pr_state_at=?,updated_at=? WHERE id=?`, update.Number, PROpen, stamp(update.At), stamp(s.now()), ticketID); err != nil {
+				// Closing was what ended a done job, so reopening returns it to
+				// review.
+				reopened := ticket.State
+				if reopened == StateDone {
+					reopened = StatePRReady
+				}
+				if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,pr_number=?,pr_state=?,pr_state_at=?,updated_at=? WHERE id=?`, reopened, update.Number, PROpen, stamp(update.At), stamp(s.now()), ticketID); err != nil {
 					return err
 				}
 			}
@@ -91,8 +127,8 @@ func (s *Store) SetPRState(ctx context.Context, listed Ticket, update PRUpdate) 
 			if update.State == PRMerged {
 				merged = stamp(update.At)
 			}
-			if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,pr_number=?,pr_state=?,pr_state_at=?,merged_at=COALESCE(?,merged_at),shipping=NULL,updated_at=? WHERE id=?`,
-				nextState, update.Number, update.State, stamp(update.At), merged, stamp(s.now()), ticketID); err != nil {
+			if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,pr_number=?,pr_state=?,pr_state_at=?,merged_at=COALESCE(?,merged_at),merged_in=?,shipping=NULL,updated_at=? WHERE id=?`,
+				nextState, update.Number, update.State, stamp(update.At), merged, update.MergedIn, stamp(s.now()), ticketID); err != nil {
 				return err
 			}
 			if err = setReviews(ctx, tx, ticketID, update.Reviews); err != nil {

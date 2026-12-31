@@ -455,6 +455,14 @@ var postgresMigrations = []postgresMigration{
 			`CREATE TABLE IF NOT EXISTS price_list (id INTEGER PRIMARY KEY, fetched_at TEXT NOT NULL, body TEXT NOT NULL)`,
 		},
 	},
+	{
+		version:    19,
+		statements: []string{`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS ci TEXT NOT NULL DEFAULT ''`},
+	},
+	{
+		version:    20,
+		statements: []string{`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS merged_in INTEGER NOT NULL DEFAULT 0`},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {
@@ -517,6 +525,23 @@ func sanitizeDSNError(err error, rawDSN, redacted string) error {
 	return err
 }
 
+func appliedMigrations(ctx context.Context, tx *sql.Tx) (map[int]bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT version FROM schema_migrations`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	applied := map[int]bool{}
+	for rows.Next() {
+		var version int
+		if err := rows.Scan(&version); err != nil {
+			return nil, err
+		}
+		applied[version] = true
+	}
+	return applied, rows.Err()
+}
+
 func migratePostgres(db *sql.DB) error {
 	ctx, cancel := context.WithTimeout(context.Background(), postgresMigrationTimeout)
 	defer cancel()
@@ -543,14 +568,16 @@ func migratePostgres(db *sql.DB) error {
 		return fmt.Errorf("ensure schema_migrations table: %w", err)
 	}
 
-	var current int
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&current); err != nil {
-		return fmt.Errorf("read current schema version: %w", err)
+	// Each version is looked up by itself: a release can ship one numbered
+	// below a version already applied.
+	applied, err := appliedMigrations(ctx, tx)
+	if err != nil {
+		return fmt.Errorf("read applied schema versions: %w", err)
 	}
 
 	nowStamp := stamp(time.Now().UTC())
 	for _, m := range postgresMigrations {
-		if m.version <= current {
+		if applied[m.version] {
 			continue
 		}
 		for i, stmt := range m.statements {
