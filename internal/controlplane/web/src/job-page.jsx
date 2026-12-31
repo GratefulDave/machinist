@@ -902,7 +902,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       <div><dt>Started by</dt><dd>{ticket.created_by}</dd></div>
       <div><dt>Created</dt><dd><time dateTime={ticket.created_at}>{relativeTime(ticket.created_at)}</time></dd></div>
     </dl>
-    {/* The panel comes first: on top when narrow, a column on the right when wide. */}
+    {/* The panel comes first, at full width. */}
     <div className="job-body">
       <MergePanel confidence={confidence} earlier={earlier} expected={expected} fromText={fromText} reading={expected && text === null} mergeState={ticket.merge_state} ci={ticket.ci && ticket.pr_state === "open" ? <CILine ticket={ticket} list /> : null}>{mergeAction}</MergePanel>
       <div className="job-main">

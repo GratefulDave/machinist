@@ -40,7 +40,7 @@ test("missing or malformed Merge Confidence says so and never looks approved", {
   for (const [mergeState, word] of [["held: the review needs a person's decision", /^Held/], ["cannot merge: it conflicts", /^Cannot merge/], ["waiting for CI", /^Waiting for CI/], ["merged", /^Merged/]]) {
     assert.match(panel({ confidence, mergeState }).querySelector("h2").textContent, word, mergeState);
   }
-  assert.equal(panel({ confidence, ci: React.createElement("p", { id: "ci" }, "CI passed") }).querySelector(".merge-card").firstElementChild.id, "ci");
+  assert.equal(panel({ confidence, ci: React.createElement("p", { id: "ci" }, "CI passed") }).querySelector(".merge-card > h2 + *").id, "ci", "the CI line stands right under the header");
 
   assert.equal(withoutConfidenceReport(`Done.\n\n${report}\n\n## Tests\n\nAll pass.`), "Done.\n\nReviewed commit: abc123\n\n## Tests\n\nAll pass.");
   assert.equal(withoutConfidenceReport(`Done.\n<!-- superplane:merge-confidence:start -->\n${report}\n<!-- superplane:merge-confidence:end -->`), "Done.\nReviewed commit: abc123");

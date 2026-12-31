@@ -48,6 +48,12 @@ function status(mergeState, hold, assessed) {
   return ["clear", "Not held", CircleCheck];
 }
 
+// Review findings longer than this start closed.
+const longFindings = 600;
+
+// A check's sentence names code in backticks; it shows as code.
+const inlineCode = text => String(text).split(/`([^`]+)`/).map((part, index) => index % 2 ? <code key={index}>{part}</code> : part);
+
 // MergePanel is where a job's pull request is decided: a card with the overall
 // result, the review's open problems and the Merge button, above the five
 // checks of Merge Confidence. `earlier` is an earlier attempt's assessment that
@@ -74,8 +80,8 @@ export function MergePanel({ confidence, earlier, expected, fromText, reading, m
   const [tone, word, Icon] = status(mergeState, checks?.hold || carried?.hold || unreadable, checks || carried);
   const attention = checks ? axes.filter(([key]) => checks.axes[key].status !== "ok").length : 0;
   return <section className="merge-panel" data-tone={tone} data-band={band || undefined} aria-labelledby="job-merge-panel">
-    <h2 id="job-merge-panel" className="merge-panel-status"><Icon className="size-4" aria-hidden="true" />{word}<span className="sr-only">: merge status</span></h2>
     <div className="merge-card">
+      <h2 id="job-merge-panel" className="merge-panel-status"><Icon className="size-4" aria-hidden="true" />{word}<span className="sr-only">: merge status</span></h2>
       {ci}
       {summary && <div className="merge-card-head">
         <p className="merge-confidence-overall">{summary}</p>
@@ -100,11 +106,11 @@ export function MergePanel({ confidence, earlier, expected, fromText, reading, m
           <StatusIcon className="size-4 merge-check-icon" aria-hidden="true" />
           <h4>{label}</h4>
           <span className="merge-badge" data-level={axis.status}>{name}</span>
-          {axis.reason && <p>{axis.reason}</p>}
+          {axis.reason && <p>{inlineCode(axis.reason)}</p>}
         </li>;
       })}</ul>
     </details>}
-    {fromText?.review && <details className="merge-findings" open>
+    {fromText?.review && <details className="merge-findings" open={fromText.review.length <= longFindings}>
       <summary>Review findings</summary>
       <MarkdownText text={fromText.review} />
     </details>}

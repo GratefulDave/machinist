@@ -47,6 +47,7 @@ test("a job with nothing stored shows the text's table and never says it is miss
   assert.match(shown, /From the pull request text, last changed <time/);
   assert.match(shown, /Rows stay unclickable\./);
   assert.match(shown, /Review findings/);
+  assert.match(page({ body: body.replace("Frontend only.", "Only `__init__.py` changes."), updated_at: now }), /Only <code>__init__\.py<\/code> changes\./);
   assert.doesNotMatch(shown, /missing|not been assessed|without assessment/);
   assert.match(page({ failed: true }), /Merge Confidence is missing/);
 });

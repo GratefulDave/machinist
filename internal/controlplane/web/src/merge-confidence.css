@@ -1,15 +1,15 @@
 /* The merge panel follows SuperPlane's status panel: a status word, one tinted
    card with the actions, then the checks as hairline-separated rows. */
-.merge-panel { --success: #34d399; --warning: #fbbf24; --danger: #f87171; --tone: var(--faint); display: flex; flex-direction: column; min-width: 0; max-width: 96ch; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); padding: 4px; }
+.merge-panel { --success: #34d399; --warning: #fbbf24; --danger: #f87171; --tone: var(--faint); display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); padding: 4px; }
 .merge-panel[data-tone="clear"], .merge-panel[data-tone="done"] { --tone: var(--success); }
 .merge-panel[data-tone="held"] { --tone: var(--warning); }
 .merge-panel h2, .merge-panel h3, .merge-panel h4, .merge-panel p { margin: 0; }
-.merge-panel-status { display: flex; align-items: center; gap: 8px; padding: 8px 12px; font-size: 14px; font-weight: 600; line-height: 20px; }
+.merge-panel-status { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; line-height: 20px; }
 .merge-panel-status svg { color: var(--tone); }
-.merge-card { display: flex; flex-direction: column; gap: 12px; border: 1px solid color-mix(in srgb, var(--tone) 34%, var(--border)); border-radius: 6px; background: color-mix(in srgb, var(--tone) 7%, transparent); padding: 12px; }
+.merge-card { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; border: 1px solid color-mix(in srgb, var(--tone) 34%, var(--border)); border-radius: 6px; background: color-mix(in srgb, var(--tone) 7%, transparent); padding: 12px; }
 .merge-card:empty { display: none; }
-.merge-card-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; }
-.merge-confidence-overall { flex: 1 1 28ch; font-size: 15px; font-weight: 600; line-height: 20px; overflow-wrap: anywhere; }
+.merge-card-head { order: 1; display: flex; flex: 1 1 32ch; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
+.merge-confidence-overall { min-width: 0; font-size: 15px; font-weight: 600; line-height: 20px; overflow-wrap: anywhere; }
 .merge-badge { --level: var(--success); flex: none; border-radius: 4px; background: color-mix(in srgb, var(--level) 14%, transparent); color: var(--level); padding: 0 6px; font-size: 12px; font-weight: 500; line-height: 20px; }
 .merge-badge[data-level="caution"] { --level: var(--warning); }
 .merge-badge[data-level="critical"] { --level: var(--danger); }
@@ -46,14 +46,23 @@ li[data-level="critical"] > .merge-check-icon { fill: #dc2626; }
   .merge-card .merge-action :is(button, a) { flex: 1 1 auto; min-height: 40px; }
 }
 
-/* The job beside its merge panel. Below 1360px the panel is too wide to leave
-   the step log readable, so it stays on top. */
+/* The panel is first on the page, at its full width. */
 .job-body, .job-main { display: flex; min-width: 0; flex-direction: column; gap: 18px; }
-@media (min-width: 1360px) {
-  .job-body:has(> .merge-panel) { display: grid; grid-template-columns: minmax(0, 1fr) 400px; align-items: start; }
-  .job-body > .merge-panel { position: sticky; top: 16px; grid-area: 1 / 2; max-height: calc(100vh - 32px); overflow-y: auto; }
-  .job-body:has(> .merge-panel) > .job-main { grid-area: 1 / 1; }
-}
 .merge-source { margin: 6px 0 0; color: var(--muted-foreground); font-size: 12px; }
 .merge-findings { padding: 10px 14px; overflow-wrap: anywhere; font-size: 13px; }
 .merge-findings summary { cursor: pointer; font-weight: 600; }
+/* One header line: state, percent, buttons. Anything else takes a line of its own. */
+.merge-card > * { order: 3; flex-basis: 100%; }
+.merge-card > .merge-panel-status { order: 0; flex-basis: auto; }
+.merge-card > .merge-card-head { order: 1; flex-basis: 32ch; }
+.merge-card > .merge-action { order: 2; flex-basis: auto; margin-left: auto; align-items: flex-end; }
+.merge-confidence code { border-radius: 4px; background: color-mix(in srgb, var(--foreground) 9%, transparent); padding: 0 4px; color: var(--foreground); font-size: .92em; }
+@media (min-width: 900px) {
+  .merge-confidence li { grid-template-columns: 16px 190px minmax(0, 1fr) auto; align-items: start; }
+  .merge-confidence li > * { grid-row: 1; }
+  .merge-confidence li p { grid-column: 3; margin-top: 1px; }
+  .merge-confidence li .merge-badge { grid-column: 4; }
+}
+@media (max-width: 640px) {
+  .merge-card > .merge-action { flex-basis: 100%; align-items: stretch; }
+}
