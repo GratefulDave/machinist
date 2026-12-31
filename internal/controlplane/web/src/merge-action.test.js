@@ -55,6 +55,17 @@ test("the Merge button says what it will do, confirms in the page and shows the 
     assert.deepEqual(buttons(), wantButtons, fields.merge_state);
     assert.equal(text(), wantText + (wantButtons[0] || ""), fields.merge_state);
   }
+  const marker = "held: the review needs a person's decision: Fine. [Held by Merge Confidence: critical risk axis detected.]";
+  const showHeld = (state, holdShown) => act(async () => root.render(React.createElement(MergeAction, { key: ++key, holdShown, canRun: true, ticket: { ...job, merge_state: state } })));
+  await showHeld(marker, true);
+  assert.equal(text(), "Approve and merge", "the headline already says this hold");
+  await showHeld(`${marker}; it has the hold label`, true);
+  assert.match(text(), /it has the hold label/);
+  await showHeld("held: it has the hold label", true);
+  assert.match(text(), /Held: it has the hold label/);
+  await showHeld(marker, false);
+  assert.match(text(), /Held by Merge Confidence/, "nothing else on the page says it");
+
   await show({}, false);
   assert.deepEqual(buttons(), [], "a viewer gets no button");
 

@@ -901,7 +901,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
   // The Merge button sits with the assessment when there is one.
   const held = carriedHold(runs, presetSteps);
   const assessed = confidence || held;
-  const mergeAction = <MergeAction ticket={ticket} canRun={canRun} onDone={onChange} onSignedOut={onSignedOut} />;
+  const mergeAction = <MergeAction ticket={ticket} canRun={canRun} holdShown={!!(held || confidence?.hold)} onDone={onChange} onSignedOut={onSignedOut} />;
   return <div className="page job-page">
     <a className="back-link" href="#/jobs"><ArrowLeft className="size-3.5" aria-hidden="true" />Jobs</a>
     {error && <ErrorBanner message={error} onRetry={onRetry} retrying={retrying} />}

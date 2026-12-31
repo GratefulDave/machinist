@@ -6,11 +6,16 @@ import { api, SignedOutError } from "./api.js";
 const fields = job => ({ can_merge: job.can_merge, merge_state: job.merge_state, head_sha: job.head_sha, approved_by: job.approved_by });
 const capitalize = text => text.charAt(0).toUpperCase() + text.slice(1);
 
+// A hold that only the confidence step put on ends with the marker that the
+// factory's confidence script adds to the review. A further hold follows it.
+const confidenceHoldOnly = /\[Held by Merge Confidence[^\]]*\]$/;
+
 // mergeNote says where a job's pull request stands, when that needs words
 // beyond the button.
-function mergeNote({ can_merge: canMerge, merge_state: state, approved_by: approvedBy }) {
+function mergeNote({ can_merge: canMerge, merge_state: state, approved_by: approvedBy }, holdShown) {
   if (state === "merged") return "Merged";
   const waiting = state === "waiting for CI";
+  if (holdShown && confidenceHoldOnly.test(state)) return approvedBy ? `Approved by ${approvedBy}` : "";
   if (approvedBy) return waiting ? `Approved by ${approvedBy}, waiting for CI` : `Approved by ${approvedBy}. ${capitalize(state)}`;
   if (state === "ready" || (waiting && canMerge)) return "";
   return capitalize(state);
@@ -18,7 +23,7 @@ function mergeNote({ can_merge: canMerge, merge_state: state, approved_by: appro
 
 // MergeAction is a job's Merge button with an in-page confirmation. The server
 // says whether the pull request can merge and why not.
-export function MergeAction({ ticket, canRun, onDone, onSignedOut }) {
+export function MergeAction({ ticket, canRun, holdShown, onDone, onSignedOut }) {
   const [sent, setSent] = useState(null);
   const [confirming, setConfirming] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -40,7 +45,7 @@ export function MergeAction({ ticket, canRun, onDone, onSignedOut }) {
   const state = job.merge_state;
   const offered = canRun && job.can_merge && !!job.head_sha;
   const label = state.startsWith("held: ") ? "Approve and merge" : state === "waiting for CI" ? "Merge when CI passes" : "Merge";
-  const note = mergeNote(job);
+  const note = mergeNote(job, holdShown);
 
   async function merge() {
     setBusy(true);
