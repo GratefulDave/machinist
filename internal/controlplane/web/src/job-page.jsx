@@ -168,7 +168,7 @@ function StepExecutionDetails({ step, pipeline = false }) {
     : "";
   return <span className={pipeline ? "step-executor pipeline-executor" : "step-executor"}>
     {executor && <span className="step-executor-label" title={hasAgents ? (recorded ? "What ran in this step. Hover an agent to see where its model came from." : "Planned harness and requested model; execution not yet recorded.") : undefined}>{executor}</span>}
-    {hasAgents && <AgentBadges agents={step.agents} step={step.name} compact={pipeline} showHarness />}
+    {hasAgents && <AgentBadges agents={step.agents} step={step.name} showHarness />}
     {step.executionRecorded && step.runner && <span className="step-executor-runner">Runner: {step.runner}</span>}
   </span>;
 }

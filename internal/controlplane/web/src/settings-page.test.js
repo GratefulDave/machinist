@@ -392,13 +392,13 @@ test("Settings: a new install opens on the overview, each page has a route, and 
   const pipelineSpecificToggle = [...document.querySelectorAll("button")].find(button => /Show pipeline-specific \(1\)/.test(button.textContent));
   assert.ok(pipelineSpecificToggle);
   await act(async () => pipelineSpecificToggle.click());
-  assert.match(document.querySelector('[aria-label="Agents only in spec"]').textContent, /spec-writer.*Antigravity default.*spec/);
+  assert.match(document.querySelector('[aria-label="Agents only in spec"]').textContent, /spec-writer.*default model.*spec/);
 
   assert.equal(document.querySelector('[aria-label="Unused agents"]'), null, "unused agents are collapsed by default");
   const unusedToggle = [...document.querySelectorAll("button")].find(button => /Show unused \(1\)/.test(button.textContent));
   assert.ok(unusedToggle);
   await act(async () => unusedToggle.click());
-  assert.match(document.querySelector('[aria-label="Unused agents"]').textContent, /unused-codex.*Codex default.*No pipeline/);
+  assert.match(document.querySelector('[aria-label="Unused agents"]').textContent, /unused-codex.*default model.*No pipeline/);
   const linkedAutomations = document.querySelector('[aria-label="Linked automations"]').textContent;
   assert.match(linkedAutomations, /nightly.*File.*Pipeline default.*factory\/automations\/nightly\.md.*0 9 \* \* \* UTC.*owner\/web/);
   assert.match(linkedAutomations, /triage.*App.*Pipeline neon.*Managed in Automations.*Manual.*owner\/api/);

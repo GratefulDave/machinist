@@ -28,10 +28,10 @@ export function waitingForRunner(harnesses = [], labels = []) {
   return parts.length ? `Waiting for a runner with ${parts.join(" and ")}` : "Waiting for a runner";
 }
 
-// agentSummary says what runs an agent: its model, or the harness's default
-// model when the agent names none.
+// agentSummary says what runs an agent: its model, or "default model" when
+// neither the agent, the harness nor its settings name one.
 export function agentSummary(agent) {
-  return agent.model || `${harnessLabel(agent.harness)} default`;
+  return agent.model || "default model";
 }
 
 // runsOn names the program that runs an agent: the command its file sets, such
@@ -50,7 +50,7 @@ function modelNote(agent) {
 
 // agentTitle is the full description, for a tooltip or a screen reader.
 export function agentTitle(agent) {
-  return `Agent ${agent.name}, on ${runsOn(agent)}, model ${agent.model || "the harness default"}${modelNote(agent)}`;
+  return `Agent ${agent.name}, on ${runsOn(agent)}, ${agent.model ? `model ${agent.model}` : "default model"}${modelNote(agent)}`;
 }
 
 // pipelineAgents lists each agent a pipeline runs once, in the order its steps

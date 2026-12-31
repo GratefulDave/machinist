@@ -159,7 +159,7 @@ test("sign in, find a job, then read what its steps printed", { timeout: 30000 }
   assert.equal(document.querySelector("#new-job-repo").value, "owner/repo");
   assert.equal(document.querySelector("#new-job-pipeline-about p").textContent, "Implement the prompt and open a pull request.");
   assert.deepEqual([...document.querySelectorAll(".preset-steps li")].map(item => item.textContent), ["checkout", "implement", "publish"]);
-  assert.deepEqual([...document.querySelectorAll(".preset-agents .agent-badge")].map(badge => badge.title), ["Agent implement, on Claude Code, model the harness default", "Agent publish, on Claude Code, model the harness default"]);
+  assert.deepEqual([...document.querySelectorAll(".preset-agents .agent-badge")].map(badge => badge.title), ["Agent implement, on Claude Code, default model", "Agent publish, on Claude Code, default model"]);
   const start = () => [...document.querySelectorAll("form button")].find(button => /Start job/.test(button.textContent));
   assert.equal(start().disabled, true, "a job needs a prompt");
   await choose("#new-job-pipeline", "spec");
