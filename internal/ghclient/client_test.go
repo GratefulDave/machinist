@@ -242,8 +242,8 @@ func TestWatchingAPullRequest(t *testing.T) {
 	}
 	want := []string{
 		"pr view 7 --repo owner/repo --json number,url,state,mergeStateStatus,headRefOid,baseRefName,isDraft,updatedAt,reviewDecision,reviews",
-		"pr checks 7 --repo owner/repo --json name,bucket,link",
-		"pr checks 7 --repo owner/repo --json name,bucket,link",
+		"pr checks 7 --repo owner/repo --json name,bucket,link,workflow",
+		"pr checks 7 --repo owner/repo --json name,bucket,link,workflow",
 		"pr update-branch 7 --repo owner/repo",
 		"api --method GET repos/owner/repo",
 		"pr merge 7 --repo owner/repo --squash --delete-branch --match-head-commit sha1",

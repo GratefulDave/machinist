@@ -544,6 +544,8 @@ type Check struct {
 	Name   string `json:"name"`
 	Bucket string `json:"bucket"`
 	Link   string `json:"link"`
+	// Workflow is the workflow the check belongs to, if any.
+	Workflow string `json:"workflow"`
 	// NeedsApproval marks a pending workflow run that a person must approve.
 	NeedsApproval bool `json:"-"`
 }
@@ -568,7 +570,7 @@ func (c *Client) Checks(ctx context.Context, repository string, number int) ([]C
 	if err := validRepository(repository); err != nil {
 		return nil, err
 	}
-	output, err := c.run(ctx, repository, "read checks", nil, "pr", "checks", strconv.Itoa(number), "--repo", repository, "--json", "name,bucket,link")
+	output, err := c.run(ctx, repository, "read checks", nil, "pr", "checks", strconv.Itoa(number), "--repo", repository, "--json", "name,bucket,link,workflow")
 	// A failing API request can include incomplete JSON. Never interpret that
 	// as a complete list of CI checks, even if the visible checks passed.
 	if IsCheckAccessDenied(err) || IsTransient(err) {
@@ -704,9 +706,9 @@ func (c *Client) UnsuccessfulRuns(ctx context.Context, repository, head string) 
 // BrokenBase says which workflow failed on the base branch, or "" when none did.
 // Only the newest finished run of each workflow that also ran on checked counts,
 // so a failed deployment does not. A failure that checked contains does not
-// count either, because CI passed on checked with it. A run that deferred says
-// skipped its tests does not count as a success.
-func (c *Client) BrokenBase(ctx context.Context, repository, base, checked string, deferred func([]Check) bool) (string, error) {
+// count either, because CI passed on checked with it. A run that deferred its
+// tests does not count as a success.
+func (c *Client) BrokenBase(ctx context.Context, repository, base, checked string) (string, error) {
 	own, err := c.runs(ctx, repository, checked)
 	if err != nil || len(own) == 0 {
 		return "", err
@@ -729,7 +731,7 @@ func (c *Client) BrokenBase(ctx context.Context, repository, base, checked strin
 			if err != nil {
 				return "", err
 			}
-			open[run.WorkflowID] = deferred(jobs)
+			open[run.WorkflowID] = Deferred(jobs)
 		case "failure", "timed_out", "startup_failure":
 			open[run.WorkflowID] = false
 			since, err := c.compare(ctx, repository, run.HeadSHA, checked)

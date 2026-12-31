@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/ghclient"
 	"github.com/owainlewis/machinist/internal/protocol"
 )
 
@@ -57,6 +57,8 @@ type Check struct {
 	Name   string `json:"name"`
 	Bucket string `json:"bucket"`
 	Link   string `json:"link"`
+	// Workflow is the workflow the check belongs to, if any.
+	Workflow string `json:"workflow"`
 	// NeedsApproval marks a pending workflow run that a person must approve.
 	NeedsApproval bool `json:"-"`
 }
@@ -400,7 +402,7 @@ func lookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 			passed++
 		}
 	}
-	if (pr.IsDraft || !covered && Deferred(checks)) && watch.Hold == "" && pr.ReviewDecision != changesRequested {
+	if (pr.IsDraft || !covered && deferred(checks)) && watch.Hold == "" && pr.ReviewDecision != changesRequested {
 		// GitHub refuses to merge a draft, and the merge queue may defer the
 		// checks of any head until its turn.
 		if now.Sub(watch.HoldChecked) < holdInterval {
@@ -413,7 +415,7 @@ func lookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 	missing := absent(watch.Seen, names)
 	blocked := pr.MergeStateStatus == "BLOCKED"
 	switch {
-	case covered && blocked && (pending > 0 || Deferred(checks) || now.Sub(watch.Since) < StartGrace):
+	case covered && blocked && (pending > 0 || deferred(checks) || now.Sub(watch.Since) < StartGrace):
 		// The repository requires a check that has not passed on this head yet.
 		return waitingForChecks(watch, approval), nil
 	case covered:
@@ -581,7 +583,7 @@ func finishRun(ctx context.Context, github GitHub, pr PullRequest, watch *Watch,
 		}
 		return false, nil
 	}
-	if Deferred(checks) {
+	if deferred(checks) {
 		return false, nil
 	}
 	names := make([]string, len(checks))
@@ -606,26 +608,13 @@ func finishRun(ctx context.Context, github GitHub, pr PullRequest, watch *Watch,
 	return false, nil
 }
 
-// deferredCheck finds the real name of a check that a merge queue defers. GitHub
-// names a skipped job by its unevaluated expression, such as
-// mode == 'deferred' && 'Deferred / tests' || 'tests'.
-var deferredCheck = regexp.MustCompile(`(?:^|')Deferred / ([^']+)`)
-
-// Deferred says whether the checks have only run in a form that skips the tests:
-// some are named as deferred, and none of those passed under its real name.
-func Deferred(checks []Check) bool {
-	found := false
-	for _, check := range checks {
-		match := deferredCheck.FindStringSubmatch(check.Name)
-		if match == nil {
-			continue
-		}
-		found = true
-		if slices.ContainsFunc(checks, func(real Check) bool { return real.Name == match[1] && real.Bucket == "pass" }) {
-			return false
-		}
+// deferred says whether CI left its tests for later.
+func deferred(checks []Check) bool {
+	found := make([]ghclient.Check, len(checks))
+	for i, check := range checks {
+		found[i] = ghclient.Check(check)
 	}
-	return found
+	return ghclient.Deferred(found)
 }
 
 // headMoved follows a new head that only merged the base branch into the one

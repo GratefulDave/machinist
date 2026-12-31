@@ -633,7 +633,8 @@ open for a person:
   failed check fails the job, even when the pull request would have stayed open anyway.
   Once any check or workflow run was seen, at least one check must pass on the final commit.
   A merge queue can defer tests by naming their skipped jobs `Deferred / <name>`. The pull
-  request then waits, however long, until at least one of those jobs passed under its real name.
+  request then waits, however long, until a job of that workflow passed other than `classify`,
+  `route` and `Deferred / <name>`.
 - The pull request's head is the workspace's commit when the merge step ran, or that commit
   with only its base branch merged in, whoever made the merges. The pull request's own
   change must read the same before and after, context lines included. Every pull request adds

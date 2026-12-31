@@ -553,13 +553,7 @@ func (p pullRequest) NotConflictFix(ctx context.Context, pr ship.PullRequest, ch
 }
 
 func (p pullRequest) BrokenBase(ctx context.Context, pr ship.PullRequest, checked string) (string, error) {
-	reason, err := p.client.BrokenBase(ctx, p.repository, pr.BaseRefName, checked, func(jobs []ghclient.Check) bool {
-		checks := make([]ship.Check, len(jobs))
-		for i, job := range jobs {
-			checks[i] = ship.Check(job)
-		}
-		return ship.Deferred(checks)
-	})
+	reason, err := p.client.BrokenBase(ctx, p.repository, pr.BaseRefName, checked)
 	return reason, githubAnswer(err)
 }
 

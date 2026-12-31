@@ -285,6 +285,7 @@ func TestDeferredChecksAreNotPassedCI(t *testing.T) {
 		{"real test skipped too", append(slices.Clone(evaluated), check("tests (unit)", "skipping")), ship.Waiting},
 		{"evaluated name, real pass", append(slices.Clone(evaluated), check("tests (unit)", "pass")), ship.Merged},
 		{"real run as on #1214", real, ship.Merged},
+		{"every test skipped by path, as on #1205", append([]map[string]string{check("changed paths", "pass"), check("pipeline CI", "pass"), check(unevaluated("ruff (cmo top-level)"), "skipping")}, deferred[:2]...), ship.Merged},
 		{"real run with a failure", append(slices.Clone(real), check("ruff (cmo top-level)", "fail")), ship.CheckFailed},
 		{"real run not over", append(slices.Clone(real), check("ruff (cmo top-level)", "pending")), ship.Waiting},
 	} {
