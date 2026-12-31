@@ -40,11 +40,18 @@ func (g *guardedPull) Checks(ctx context.Context, head string) ([]ship.Check, er
 	return g.inner.Checks(ctx, head)
 }
 
-func (g *guardedPull) IsBaseUpdate(ctx context.Context, pr ship.PullRequest, reviewed string) (bool, error) {
+func (g *guardedPull) HadRuns(ctx context.Context, head string) (bool, error) {
 	if g.stopped {
 		return false, errShippingStopped
 	}
-	return g.inner.IsBaseUpdate(ctx, pr, reviewed)
+	return g.inner.HadRuns(ctx, head)
+}
+
+func (g *guardedPull) NotBaseUpdate(ctx context.Context, pr ship.PullRequest, reviewed string) (string, error) {
+	if g.stopped {
+		return "", errShippingStopped
+	}
+	return g.inner.NotBaseUpdate(ctx, pr, reviewed)
 }
 
 func (g *guardedPull) checkStillShipping(ctx context.Context) error {
@@ -59,7 +66,7 @@ func (g *guardedPull) checkStillShipping(ctx context.Context) error {
 	return nil
 }
 
-func (g *guardedPull) Merge(ctx context.Context, head string) (string, error) {
+func (g *guardedPull) Merge(ctx context.Context, pr ship.PullRequest) (string, error) {
 	if err := g.checkStillShipping(ctx); err != nil {
 		return "", err
 	}
@@ -68,7 +75,7 @@ func (g *guardedPull) Merge(ctx context.Context, head string) (string, error) {
 		return "", &ship.TransientError{Err: maintenance.ErrFenced}
 	}
 	defer finish()
-	return g.inner.Merge(ctx, head)
+	return g.inner.Merge(ctx, pr)
 }
 
 func (g *guardedPull) UpdateBranch(ctx context.Context) error {

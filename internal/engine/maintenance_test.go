@@ -95,7 +95,7 @@ func TestFleetMaintenancePreservesReviewedHeadAfterBranchUpdate(t *testing.T) {
 				t.Fatal(err)
 			}
 			ctx := maintenance.WithFence(t.Context(), fence)
-			pull.pr.HeadRefOid = "sha2"
+			pull.pr.HeadRefOid, pull.baseUpdate = "sha2", true
 			pull.pr.MergeStateStatus = tt.mergeState
 			pull.checks[0].Bucket = tt.bucket
 			pull.onChecks = func() {
@@ -113,7 +113,7 @@ func TestFleetMaintenancePreservesReviewedHeadAfterBranchUpdate(t *testing.T) {
 
 			// This push is not Machinist's branch update and has not been
 			// reviewed. It must not merge, update again, or trigger repair.
-			pull.pr.HeadRefOid = "sha3"
+			pull.pr.HeadRefOid, pull.baseUpdate = "sha3", false
 			if err := e.CheckPRs(ctx); err != nil {
 				t.Fatal(err)
 			}

@@ -631,18 +631,23 @@ open for a person:
 - Every check on the pull request passed. The control plane waits for them, and for checks
   to start, up to two and a half minutes, before it treats the repository as having none. A
   failed check fails the job, even when the pull request would have stayed open anyway.
-
-- The pull request's head is still the commit the merge step saw, or one that only
-  merged the base branch into it, whoever made that merge. Any other commit pushed after
-  the run leaves the pull request open for a person.
+  Once any check or workflow run was seen, at least one check must pass on the final commit.
+- The pull request's head is the workspace's commit when the merge step ran, or that commit
+  with only its base branch merged in, whoever made the merges. The pull request's own
+  change must read the same before and after, context lines included. In a `CHANGELOG.md`
+  only the added and removed lines must match, because every pull request adds to the same
+  place there. Any other commit leaves the pull request open and says why.
+- The pull request still targets the branch it targeted when the merge step ran, and no
+  reviewer's request for changes stands.
 - The pull request is not a draft. A draft that may merge stays watched until something,
   such as a merge queue, marks it ready. Its cancelled checks do not count until then.
-- No workflow run on the head is unfinished, and the pull request has not changed for two
-  and a half minutes, so checks that a push, a label or a ready mark starts can register.
+- The newest run of every workflow on the head ended as success, skipped or neutral. A run
+  that waits for a person's approval says so on the job. The pull request also
+  has not changed for two and a half minutes, so checks that a push, a label or a ready mark starts can register.
 
 The merge names the head commit whose checks passed, so GitHub refuses any other. A branch
 that fell behind its base is updated, up to three times, and every check must pass again on
-the new head. It merges with the first of a merge commit, a squash and a rebase that the
+the new head. It merges with the first of a squash, a merge commit and a rebase that the
 repository allows, so squash-only and rebase-only repositories work without a setting. With a
 GitHub App the control plane merges with the app's token, and otherwise with its own
 `GH_TOKEN`, so that token needs to be able to merge.

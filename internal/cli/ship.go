@@ -41,6 +41,7 @@ func newMergeCommand(options *commandOptions) *cobra.Command {
 				WithoutReview: withoutReview,
 				RequireGate:   requireGate,
 				GH:            runGH,
+				Git:           runGit,
 				Log:           options.stdout,
 			})
 		},

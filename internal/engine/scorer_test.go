@@ -864,15 +864,16 @@ func (f *fakeShipGH) Checks(context.Context, string) ([]ship.Check, error) {
 	return []ship.Check{{Name: "test", Bucket: "pass"}}, nil
 }
 
-func (f *fakeShipGH) Merge(context.Context, string) (string, error) {
+func (f *fakeShipGH) Merge(context.Context, ship.PullRequest) (string, error) {
 	if f.onMerge != nil {
 		f.onMerge()
 	}
 	return f.mergeSHA, nil
 }
 
-func (f *fakeShipGH) IsBaseUpdate(context.Context, ship.PullRequest, string) (bool, error) {
-	return false, nil
+func (f *fakeShipGH) HadRuns(context.Context, string) (bool, error) { return false, nil }
+func (f *fakeShipGH) NotBaseUpdate(context.Context, ship.PullRequest, string) (string, error) {
+	return "", nil
 }
 
 func (f *fakeShipGH) UpdateBranch(context.Context) error { return nil }

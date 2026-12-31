@@ -353,7 +353,7 @@ func TestGateLabelAndAutoCreateFallback(t *testing.T) {
 		}
 		return nil, "", nil
 	}
-	if err := Merge(t.Context(), MergeOptions{Control: dir, Branch: "machinist/t_1", AutoMerge: true, RequireGate: true, GH: gh}); err != nil {
+	if err := Merge(t.Context(), MergeOptions{Control: dir, Branch: "machinist/t_1", AutoMerge: true, RequireGate: true, GH: gh, Git: (&stepGH{}).git}); err != nil {
 		t.Fatal(err)
 	}
 	if len(calls) != 5 {
@@ -381,7 +381,7 @@ func TestMergeRemovesStaleOutcomeLabelsOnRerun(t *testing.T) {
 		}
 		return nil, "", nil
 	}
-	if err := Merge(t.Context(), MergeOptions{Control: dir, Branch: "machinist/t_1", AutoMerge: true, RequireGate: true, GH: gh}); err != nil {
+	if err := Merge(t.Context(), MergeOptions{Control: dir, Branch: "machinist/t_1", AutoMerge: true, RequireGate: true, GH: gh, Git: (&stepGH{}).git}); err != nil {
 		t.Fatal(err)
 	}
 	if len(calls) != 4 {

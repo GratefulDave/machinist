@@ -40,13 +40,25 @@ case "$1 $2" in
   esac
   if [ -z "$number" ]; then echo "no pull requests found for branch \"$3\"" >&2; exit 1; fi
   case "$*" in
+  *mergeStateStatus*)
+    # A test can say what the control plane sees now, and what it sees next.
+    if [ -f "$dir/view-$number" ]; then
+      cat "$dir/view-$number"
+      if [ -f "$dir/view-$number-next" ]; then mv "$dir/view-$number-next" "$dir/view-$number"; fi
+      exit 0
+    fi;;
+  esac
+  case "$*" in
   *--json*)
+    # The head is the branch in the remote the test set, if any.
+    pr_branch=$(basename "$file" | sed 's/^prlist-//; s/_/\//')
+    pr_head=$(git -C "$(cat "$dir/remote" 2>/dev/null)" rev-parse --verify -q "refs/heads/$pr_branch" 2>/dev/null) || pr_head=fakehead
     state=$(sed -n 's/.*"number":'"$number"',"state":"\([A-Z]*\)".*/\1/p' "$file")
     merge_sha=$(sed -n 's/.*"mergeCommit":{"oid":"\([^"]*\)"}.*/\1/p' "$file")
     if [ "$state" = MERGED ] && [ -n "$merge_sha" ]; then
-      printf '{"number":%%s,"url":"https://github.com/owner/repo/pull/%%s","state":"%%s","mergeStateStatus":"CLEAN","headRefOid":"fakehead","mergeCommit":{"oid":"%%s"}}\n' "$number" "$number" "$state" "$merge_sha"
+      printf '{"number":%%s,"url":"https://github.com/owner/repo/pull/%%s","state":"%%s","mergeStateStatus":"CLEAN","headRefOid":"%%s","baseRefName":"main","mergeCommit":{"oid":"%%s"}}\n' "$number" "$number" "$state" "$pr_head" "$merge_sha"
     else
-      printf '{"number":%%s,"url":"https://github.com/owner/repo/pull/%%s","state":"%%s","mergeStateStatus":"CLEAN","headRefOid":"fakehead","mergeCommit":null}\n' "$number" "$number" "$state"
+      printf '{"number":%%s,"url":"https://github.com/owner/repo/pull/%%s","state":"%%s","mergeStateStatus":"CLEAN","headRefOid":"%%s","baseRefName":"main","mergeCommit":null}\n' "$number" "$number" "$state" "$pr_head"
     fi;;
   *) echo "https://github.com/owner/repo/pull/$number";;
   esac
@@ -346,6 +358,16 @@ func (g *GitHub) SetRuns(runs ...map[string]any) {
 func (g *GitHub) SetCompare(base, head string, body map[string]any) {
 	g.t.Helper()
 	g.write("compare-"+base+"..."+head, body)
+}
+
+// SetView sets what the control plane reads about a pull request, first now
+// and then, when next is given, from its second read on.
+func (g *GitHub) SetView(number int, now map[string]any, next ...map[string]any) {
+	g.t.Helper()
+	if len(next) > 0 {
+		g.write(fmt.Sprintf("view-%d-next", number), next[0])
+	}
+	g.write(fmt.Sprintf("view-%d", number), now)
 }
 
 // SetNoChecks makes gh pr checks say no checks were reported.

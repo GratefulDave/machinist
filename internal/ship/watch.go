@@ -39,7 +39,12 @@ type PullRequest struct {
 	// UpdatedAt moves when the pull request is pushed to, labelled or marked
 	// ready, each of which can start checks.
 	UpdatedAt time.Time `json:"updatedAt"`
+	// ReviewDecision is CHANGES_REQUESTED while a reviewer's request for
+	// changes stands.
+	ReviewDecision string `json:"reviewDecision"`
 }
+
+const changesRequested = "CHANGES_REQUESTED"
 
 // Check is one check on a pull request's head commit. Bucket is gh's: pass,
 // fail, pending, skipping or cancel.
@@ -47,6 +52,8 @@ type Check struct {
 	Name   string `json:"name"`
 	Bucket string `json:"bucket"`
 	Link   string `json:"link"`
+	// NeedsApproval marks a pending workflow run that a person must approve.
+	NeedsApproval bool `json:"-"`
 }
 
 // GitHub is what watching one pull request needs. A non-transient error from
@@ -55,15 +62,18 @@ type Check struct {
 // keeps waiting and retries on a later look.
 type GitHub interface {
 	PullRequest(ctx context.Context) (PullRequest, error)
-	// Checks lists the checks on head, with a workflow run that has not
-	// reported all its checks as one pending check.
+	// Checks lists the checks on head, with a workflow run that is not over
+	// or did not succeed as one more check.
 	Checks(ctx context.Context, head string) ([]Check, error)
-	// IsBaseUpdate says whether pr's head is the reviewed commit with only
-	// its base branch merged in.
-	IsBaseUpdate(ctx context.Context, pr PullRequest, reviewed string) (bool, error)
-	// Merge merges the pull request only if its head is still head and returns
-	// the merge commit SHA landed on the base branch when GitHub reports it.
-	Merge(ctx context.Context, head string) (string, error)
+	// HadRuns says whether any workflow ever ran on head.
+	HadRuns(ctx context.Context, head string) (bool, error)
+	// NotBaseUpdate says why pr's head is more than the reviewed commit with
+	// its base branch merged in, or "" when it is not.
+	NotBaseUpdate(ctx context.Context, pr PullRequest, reviewed string) (string, error)
+	// Merge merges the pull request only if its head and base are still pr's
+	// and no reviewer asked for changes. It returns the merge commit SHA landed
+	// on the base branch when GitHub reports it.
+	Merge(ctx context.Context, pr PullRequest) (string, error)
 	UpdateBranch(ctx context.Context) error
 }
 
@@ -116,12 +126,19 @@ type Watch struct {
 	// Mergeable is set once GitHub reported the pull request free of conflicts,
 	// so a later conflict comes from a change on the base branch.
 	Mergeable bool `json:"mergeable,omitempty"`
+	// Base is the branch the pull request targeted when it was handed over.
+	Base string `json:"base,omitempty"`
+	// Checked is set once any check was seen, so the pull request cannot merge
+	// as one from a repository without CI.
+	Checked bool `json:"checked,omitempty"`
+	// Approval is the workflow run the person was last told to approve.
+	Approval string `json:"approval,omitempty"`
 }
 
 // NewWatch starts watching a pull request a run handed over. autoMerge is
 // the control plane's github.auto_merge.
 func NewWatch(autoMerge bool, request protocol.Ship, now time.Time) Watch {
-	return Watch{Hold: Blocker(autoMerge, request), Since: now, Head: request.Head}
+	return Watch{Hold: Blocker(autoMerge, request), Since: now, Head: request.Head, Base: request.Base}
 }
 
 // The outcomes of one look.
@@ -205,6 +222,12 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 	if pr.State != "OPEN" {
 		return Look{Outcome: Settled}, nil
 	}
+	if watch.Base == "" {
+		watch.Base = pr.BaseRefName
+	}
+	if pr.BaseRefName != watch.Base {
+		return leaveOpen(pr, baseChangedMessage(pr, watch)), nil
+	}
 	if watch.OldHead != "" {
 		if pr.HeadRefOid == "" || pr.HeadRefOid == watch.OldHead {
 			if now.Sub(watch.Since) >= StartGrace {
@@ -212,10 +235,20 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 			}
 			return waiting(watch), nil
 		}
-		watch.OldHead, watch.Since, watch.Head, watch.UnknownSince = "", now, pr.HeadRefOid, time.Time{}
+		if watch.Head == "" {
+			watch.Head = watch.OldHead
+		}
+		watch.OldHead = ""
 	}
-	if watch.Head != "" && pr.HeadRefOid != watch.Head {
-		return headMoved(ctx, github, pr, watch, now)
+	if watch.Head == "" {
+		watch.Head = pr.HeadRefOid
+	}
+	if pr.HeadRefOid != watch.Head {
+		moved, err := headMoved(ctx, github, pr, watch, now)
+		if err != nil || moved.Outcome != Waiting {
+			return moved, err
+		}
+		watch = moved.Watch
 	}
 	if pr.MergeStateStatus == "DIRTY" {
 		return mergeConflict(pr, watch, baseConflictMessage(watch.BaseBranch)), nil
@@ -234,7 +267,9 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 		return waiting(watch), err
 	}
 	names := make([]string, len(checks))
-	pending := 0
+	pending, passed := 0, 0
+	var approval Check
+	watch.Checked = watch.Checked || len(checks) > 0
 	for i, check := range checks {
 		names[i] = check.Name
 		if check.Bucket == "cancel" && settling {
@@ -263,12 +298,17 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 			}, nil
 		case "pending":
 			pending++
+			if check.NeedsApproval {
+				approval = check
+			}
+		case "pass":
+			passed++
 		}
 	}
-	if pr.IsDraft && watch.Hold == "" {
+	if pr.IsDraft && watch.Hold == "" && pr.ReviewDecision != changesRequested {
 		// GitHub refuses to merge a draft, and its checks may be deferred until
 		// it is marked ready.
-		return waiting(watch), nil
+		return waitingForChecks(watch, approval), nil
 	}
 	missing := absent(watch.Seen, names)
 	switch {
@@ -280,7 +320,7 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 		if len(missing) > 0 {
 			watch.Since = now
 		}
-		return waiting(watch), nil
+		return waitingForChecks(watch, approval), nil
 	case len(checks) == 0 || len(missing) > 0:
 		if now.Sub(watch.Since) < StartGrace {
 			return waiting(watch), nil
@@ -294,17 +334,23 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 		// The run's result already said why it stays open.
 		return Look{Outcome: LeftOpen, Log: "checks passed; left open: " + watch.Hold}, nil
 	}
+	if pr.ReviewDecision == changesRequested {
+		return leaveOpen(pr, changesRequestedMessage), nil
+	}
 	if settling {
 		return waiting(watch), nil
 	}
-	if watch.Head == "" {
-		watch.Head = pr.HeadRefOid
+	if watch.Checked && passed == 0 {
+		if now.Sub(watch.Since) < StartGrace {
+			return waiting(watch), nil
+		}
+		return leaveOpen(pr, "no check passed on its final commit"), nil
 	}
 	if pr.MergeStateStatus == "UNKNOWN" {
 		return waitForMergeState(pr, watch, now), nil
 	}
 	if pr.MergeStateStatus != "BEHIND" {
-		mergeSHA, err := github.Merge(ctx, watch.Head)
+		mergeSHA, err := github.Merge(ctx, pr)
 		if err == nil {
 			return Look{Outcome: Merged, MergeSHA: mergeSHA, Message: "Merged: " + pr.URL, Log: "merged"}, nil
 		}
@@ -320,6 +366,15 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 		}
 		if pr.State != "OPEN" {
 			return Look{Outcome: Settled}, nil
+		}
+		if pr.BaseRefName != watch.Base {
+			return leaveOpen(pr, baseChangedMessage(pr, watch)), nil
+		}
+		if pr.ReviewDecision == changesRequested {
+			return leaveOpen(pr, changesRequestedMessage), nil
+		}
+		if pr.IsDraft {
+			return waiting(watch), nil
 		}
 		if pr.HeadRefOid != watch.Head {
 			return headMoved(ctx, github, pr, watch, now)
@@ -350,7 +405,10 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 			if latest.State != "OPEN" {
 				return Look{Outcome: Settled}, nil
 			}
-			if watch.Head != "" && latest.HeadRefOid != watch.Head {
+			if latest.BaseRefName != watch.Base {
+				return leaveOpen(latest, baseChangedMessage(latest, watch)), nil
+			}
+			if latest.HeadRefOid != watch.Head {
 				return headMoved(ctx, github, latest, watch, now)
 			}
 			result := mergeConflict(latest, watch, updateDetail)
@@ -359,23 +417,28 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 		}
 		return leaveOpen(pr, updateDetail), nil
 	}
-	next := Watch{Hold: watch.Hold, Since: now, Seen: names, OldHead: pr.HeadRefOid, Updates: watch.Updates + 1, Head: watch.Head, BaseBranch: watch.BaseBranch}
-	return Look{Outcome: Waiting, Watch: next, Log: "updated the branch"}, nil
+	watch.Since, watch.Seen, watch.OldHead, watch.UnknownSince = now, names, pr.HeadRefOid, time.Time{}
+	watch.Updates++
+	return Look{Outcome: Waiting, Watch: watch, Log: "updated the branch"}, nil
 }
 
 // headMoved follows a new head that only merged the base branch into the one
 // that may merge, as a merge queue does. Any other leaves the pull request for
 // a person.
 func headMoved(ctx context.Context, github GitHub, pr PullRequest, watch Watch, now time.Time) (Look, error) {
-	updated, err := github.IsBaseUpdate(ctx, pr, watch.Head)
+	reason, err := github.NotBaseUpdate(ctx, pr, watch.Head)
+	if err == nil && reason == "" && !watch.Checked {
+		// The new head may start no checks, which must not read as no CI.
+		watch.Checked, err = github.HadRuns(ctx, watch.Head)
+	}
 	if err != nil && isTransient(ctx, err) {
 		return waiting(watch), err
 	}
 	if err != nil {
 		return leaveOpen(pr, "GitHub could not show what was pushed after the review: "+err.Error()), nil
 	}
-	if !updated {
-		return leaveOpen(pr, "the branch has commits pushed after the review"), nil
+	if reason != "" {
+		return leaveOpen(pr, reason), nil
 	}
 	watch.Head, watch.Since, watch.UnknownSince = pr.HeadRefOid, now, time.Time{}
 	return Look{Outcome: Waiting, Watch: watch, Log: "followed a base branch update"}, nil
@@ -393,6 +456,28 @@ func baseBehindMessage(baseBranch string) string {
 		return fmt.Sprintf("the branch fell behind base branch %q three times", baseBranch)
 	}
 	return "the branch fell behind the base branch three times"
+}
+
+const changesRequestedMessage = "a reviewer asked for changes"
+
+func baseChangedMessage(pr PullRequest, watch Watch) string {
+	return fmt.Sprintf("its base branch changed from %q to %q after the review", watch.Base, pr.BaseRefName)
+}
+
+// waitingForChecks tells the person once about a workflow run that waits for
+// their approval.
+func waitingForChecks(watch Watch, approval Check) Look {
+	run := approval.Link
+	if run == "" {
+		run = approval.Name
+	}
+	told := watch.Approval == run
+	watch.Approval = run
+	look := waiting(watch)
+	if run != "" && !told {
+		look.Message = fmt.Sprintf("Waiting for you to approve the workflow run %q: %s", approval.Name, run)
+	}
+	return look
 }
 
 func waiting(watch Watch) Look { return Look{Outcome: Waiting, Watch: watch} }

@@ -241,12 +241,12 @@ func TestWatchingAPullRequest(t *testing.T) {
 		t.Fatalf("merged = %v", merged)
 	}
 	want := []string{
-		"pr view 7 --repo owner/repo --json number,url,state,mergeStateStatus,headRefOid,baseRefName,isDraft,updatedAt",
+		"pr view 7 --repo owner/repo --json number,url,state,mergeStateStatus,headRefOid,baseRefName,isDraft,updatedAt,reviewDecision,reviews",
 		"pr checks 7 --repo owner/repo --json name,bucket,link",
 		"pr checks 7 --repo owner/repo --json name,bucket,link",
 		"pr update-branch 7 --repo owner/repo",
 		"api --method GET repos/owner/repo",
-		"pr merge 7 --repo owner/repo --merge --delete-branch --match-head-commit sha1",
+		"pr merge 7 --repo owner/repo --squash --delete-branch --match-head-commit sha1",
 		"pr view 7 --repo owner/repo --json mergeCommit",
 	}
 	if calls := github.Calls(); strings.Join(calls, "\n") != strings.Join(want, "\n") {
@@ -262,7 +262,7 @@ func TestMergePRUsesAMethodTheRepositoryAllows(t *testing.T) {
 	github := fakegh.Install(t, "bot")
 	github.SetBranchPR("machinist/t_1", 7, "OPEN", false)
 	github.SetMergeSHA(7, "squashsha999")
-	github.SetRepository(map[string]any{"allow_merge_commit": false, "allow_squash_merge": true, "allow_rebase_merge": true})
+	github.SetRepository(map[string]any{"allow_merge_commit": true, "allow_squash_merge": true, "allow_rebase_merge": true})
 	mergeSHA, err := New().MergePR(t.Context(), "owner/repo", 7, "sha1")
 	if err != nil {
 		t.Fatal(err)
@@ -440,44 +440,7 @@ func TestCommitReadsParentsAndFilePatches(t *testing.T) {
 	}
 }
 
-func TestIsBaseUpdateAcceptsOnlyAMergeOfTheBase(t *testing.T) {
-	reviewed, merged, head := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
-	files := func(patch string) map[string]any {
-		return map[string]any{"status": "ahead", "files": []map[string]any{{"filename": "CHANGELOG.md", "status": "modified", "patch": patch}}}
-	}
-	for _, tc := range []struct {
-		name    string
-		parents []string
-		onBase  string
-		after   string
-		want    bool
-	}{
-		{"base merged in", []string{reviewed, merged}, "behind", "@@ -9 +9,2 @@\n moved\n+mine", true},
-		{"base tip merged in", []string{reviewed, merged}, "identical", "@@ -9 +9,2 @@\n moved\n+mine", true},
-		{"merge that also changes code", []string{reviewed, merged}, "behind", "@@ -9 +9,3 @@\n moved\n+mine\n+extra", false},
-		{"merge of another branch", []string{reviewed, merged}, "diverged", "@@ -9 +9,2 @@\n moved\n+mine", false},
-		{"merge onto an unreviewed commit", []string{merged, reviewed}, "behind", "@@ -9 +9,2 @@\n moved\n+mine", false},
-		{"plain commit", []string{reviewed}, "behind", "@@ -9 +9,2 @@\n moved\n+mine", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			gh := fakegh.Install(t, "bot")
-			parents := []map[string]string{}
-			for _, parent := range tc.parents {
-				parents = append(parents, map[string]string{"sha": parent})
-			}
-			gh.SetCommit(head, map[string]any{"sha": head, "parents": parents})
-			gh.SetCompare("main", merged, map[string]any{"status": tc.onBase})
-			gh.SetCompare(merged, reviewed, files("@@ -1 +1,2 @@\n top\n+mine"))
-			gh.SetCompare(merged, head, files(tc.after))
-			got, err := New().IsBaseUpdate(t.Context(), "owner/repo", "main", reviewed, head)
-			if err != nil || got != tc.want {
-				t.Fatalf("got %v, %v, want %v", got, err, tc.want)
-			}
-		})
-	}
-}
-
-func TestUnfinishedRuns(t *testing.T) {
+func TestUnsuccessfulRuns(t *testing.T) {
 	gh := fakegh.Install(t, "bot")
 	run := func(workflow int, status, conclusion string) map[string]any {
 		return map[string]any{"name": "CI", "workflow_id": workflow, "event": "pull_request", "status": status, "conclusion": conclusion}
@@ -490,10 +453,11 @@ func TestUnfinishedRuns(t *testing.T) {
 		{"none", nil, nil},
 		{"held by a concurrency group", []map[string]any{run(1, "pending", ""), run(1, "completed", "success")}, []string{"pending"}},
 		{"newest cancelled", []map[string]any{run(1, "completed", "cancelled"), run(1, "completed", "success")}, []string{"cancel"}},
+		{"older run still going", []map[string]any{run(1, "completed", "success"), run(1, "in_progress", "")}, []string{"pending"}},
 		{"cancelled then run again", []map[string]any{run(1, "completed", "success"), run(1, "completed", "cancelled")}, nil},
 	} {
 		gh.SetRuns(tc.runs...)
-		checks, err := New().UnfinishedRuns(t.Context(), "owner/repo", "sha1")
+		checks, err := New().UnsuccessfulRuns(t.Context(), "owner/repo", "sha1")
 		var got []string
 		for _, check := range checks {
 			got = append(got, check.Bucket)

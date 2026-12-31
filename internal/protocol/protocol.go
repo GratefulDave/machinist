@@ -125,10 +125,11 @@ type Ship struct {
 	// Hold says why the pull request must stay open, such as an invalid
 	// review.json. Its checks are still watched, so a failed one fails the job.
 	Hold string `json:"hold,omitempty"`
-	// Head is the pull request's head commit when the step ran, after the
-	// review. Only that commit, or one the control plane's own branch update
-	// made from it, may merge.
+	// Head is the workspace's commit when the step ran, which the review saw.
+	// Only that commit, or one that merges the base branch into it, may merge.
 	Head string `json:"head,omitempty"`
+	// Base is the branch the pull request targeted then.
+	Base string `json:"base,omitempty"`
 	// MergeGateDecision, MergeGateRisk and MergeGateReason carry the judgment
 	// from merge-gate.json when the merge-gate step produced a valid verdict.
 	MergeGateDecision string `json:"merge_gate_decision,omitempty"`

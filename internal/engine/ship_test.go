@@ -41,15 +41,19 @@ func (f *fakePull) Checks(context.Context, string) ([]ship.Check, error) {
 	}
 	return f.checks, f.checkErr
 }
-func (f *fakePull) Merge(_ context.Context, head string) (string, error) {
-	f.merged = append(f.merged, head)
+func (f *fakePull) Merge(_ context.Context, pr ship.PullRequest) (string, error) {
+	f.merged = append(f.merged, pr.HeadRefOid)
 	if f.mergeErr != nil {
 		return "", f.mergeErr
 	}
 	return f.mergeSHA, nil
 }
-func (f *fakePull) IsBaseUpdate(context.Context, ship.PullRequest, string) (bool, error) {
-	return f.baseUpdate, nil
+func (f *fakePull) HadRuns(context.Context, string) (bool, error) { return false, nil }
+func (f *fakePull) NotBaseUpdate(context.Context, ship.PullRequest, string) (string, error) {
+	if f.baseUpdate {
+		return "", nil
+	}
+	return "the branch has commits pushed after the review", nil
 }
 func (f *fakePull) UpdateBranch(context.Context) error {
 	f.updated++
@@ -392,7 +396,7 @@ func TestATransientMergeFailureAfterBranchUpdateLocksTheNewHead(t *testing.T) {
 	}
 
 	// Branch update lands as sha2 with passing checks, but Merge times out.
-	pull.pr.HeadRefOid = "sha2"
+	pull.pr.HeadRefOid, pull.baseUpdate = "sha2", true
 	pull.pr.MergeStateStatus = "CLEAN"
 	pull.mergeErr = &ship.TransientError{Err: errors.New("gh merge pull request failed (timeout): signal: killed")}
 	if err := e.CheckPRs(t.Context()); err == nil {
@@ -404,7 +408,7 @@ func TestATransientMergeFailureAfterBranchUpdateLocksTheNewHead(t *testing.T) {
 	}
 
 	// An unreviewed commit sha3 is pushed before the retry.
-	pull.pr.HeadRefOid = "sha3"
+	pull.pr.HeadRefOid, pull.baseUpdate = "sha3", false
 	pull.mergeErr = nil
 	checkPRs(t, e)
 	got = ticketOf(t, e, ticket.ID)

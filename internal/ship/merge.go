@@ -34,7 +34,9 @@ type MergeOptions struct {
 	// while a present merge-gate.json is always validated and enforced.
 	RequireGate bool
 	GH          GH
-	Log         io.Writer
+	// Git runs in the workspace, whose HEAD is the commit that may merge.
+	Git Git
+	Log io.Writer
 }
 
 // Merge hands the job's pull request to the control plane, which waits for its
@@ -67,7 +69,13 @@ func Merge(ctx context.Context, options MergeOptions) error {
 		return writeResult(options.Control, "Closed without merging: "+pr.URL)
 	}
 	request, gate, hasGate := shipRequest(options)
-	request.Head = pr.HeadRefOid
+	// The pull request's own head may hold a commit pushed since, so the
+	// control plane compares it with what the job made.
+	request.Head, err = gitOutput(ctx, options.Git, "rev-parse", "HEAD")
+	if err != nil {
+		return fmt.Errorf("read the workspace's commit: %w", err)
+	}
+	request.Base = pr.BaseRefName
 	body, err := json.Marshal(request)
 	if err != nil {
 		return err
@@ -77,8 +85,8 @@ func Merge(ctx context.Context, options MergeOptions) error {
 	}
 	reason := Blocker(options.AutoMerge, request)
 	if hasGate {
-		comment := FormatGateComment(gate, pr.HeadRefOid, reason == "", reason)
-		if shouldCommentGate(pr.Comments, comment, pr.HeadRefOid) {
+		comment := FormatGateComment(gate, request.Head, reason == "", reason)
+		if shouldCommentGate(pr.Comments, comment, request.Head) {
 			if _, stderr, err := options.GH(ctx, "pr", "comment", strconv.Itoa(pr.Number), "--body", comment); err != nil {
 				fmt.Fprintf(options.Log, "Could not post merge gate comment on pull request #%d: %s\n", pr.Number, firstLine(stderr, err))
 			}
@@ -172,18 +180,18 @@ type pullRequestLabel struct {
 }
 
 type pullRequest struct {
-	Number     int                `json:"number"`
-	URL        string             `json:"url"`
-	State      string             `json:"state"`
-	HeadRefOid string             `json:"headRefOid"`
-	Comments   []prComment        `json:"comments"`
-	Labels     []pullRequestLabel `json:"labels"`
+	Number      int                `json:"number"`
+	URL         string             `json:"url"`
+	State       string             `json:"state"`
+	BaseRefName string             `json:"baseRefName"`
+	Comments    []prComment        `json:"comments"`
+	Labels      []pullRequestLabel `json:"labels"`
 }
 
 // findPR finds the pull request on the job's branch, in whatever state.
 func findPR(ctx context.Context, options MergeOptions) (pullRequest, bool, error) {
 	var pr pullRequest
-	stdout, stderr, err := options.GH(ctx, "pr", "view", options.Branch, "--json", "number,url,state,headRefOid,comments,labels")
+	stdout, stderr, err := options.GH(ctx, "pr", "view", options.Branch, "--json", "number,url,state,baseRefName,comments,labels")
 	if err != nil {
 		if strings.Contains(stderr, "no pull requests found") {
 			return pr, false, nil

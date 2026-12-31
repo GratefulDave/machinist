@@ -52,9 +52,9 @@ func (f *fakeGitHub) Checks(context.Context, string) ([]Check, error) {
 	return checks, nil
 }
 
-func (f *fakeGitHub) Merge(_ context.Context, head string) (string, error) {
+func (f *fakeGitHub) Merge(_ context.Context, pr PullRequest) (string, error) {
 	attempt := len(f.merged)
-	f.merged = append(f.merged, head)
+	f.merged = append(f.merged, pr.HeadRefOid)
 	if f.mergeErr != nil {
 		return "", f.mergeErr
 	}
@@ -71,8 +71,12 @@ func (f *fakeGitHub) UpdateBranch(context.Context) error {
 	return f.updateErr
 }
 
-func (f *fakeGitHub) IsBaseUpdate(context.Context, PullRequest, string) (bool, error) {
-	return f.baseUpdate, f.baseUpdateErr
+func (f *fakeGitHub) HadRuns(context.Context, string) (bool, error) { return false, nil }
+func (f *fakeGitHub) NotBaseUpdate(context.Context, PullRequest, string) (string, error) {
+	if f.baseUpdate {
+		return "", nil
+	}
+	return "the branch has commits pushed after the review", f.baseUpdateErr
 }
 
 func open(head, mergeState string) PullRequest {
@@ -142,8 +146,9 @@ func TestLookWaitsForChecksToStartThenGoesOnWithoutAny(t *testing.T) {
 
 func TestLookUpdatesABranchThatFellBehindAndMergesItsNewHead(t *testing.T) {
 	github := &fakeGitHub{
-		views:  []PullRequest{open("sha1", "BEHIND"), open("sha1", "CLEAN"), open("sha2", "CLEAN")},
-		checks: [][]Check{passed, {{Name: "lint", Bucket: "pass"}}, running, passed},
+		views:      []PullRequest{open("sha1", "BEHIND"), open("sha1", "CLEAN"), open("sha2", "CLEAN")},
+		checks:     [][]Check{passed, {{Name: "lint", Bucket: "pass"}}, running, passed},
+		baseUpdate: true,
 	}
 	now := start
 	got := look(t, github, Watch{Since: start, Head: "sha1"}, now)
@@ -393,7 +398,7 @@ func TestLookOnADraftStillReportsFailuresConflictsAndHolds(t *testing.T) {
 func TestLookFollowsABaseBranchUpdate(t *testing.T) {
 	github := &fakeGitHub{views: []PullRequest{open("sha2", "CLEAN")}, checks: [][]Check{running, passed}, baseUpdate: true}
 	watch := Watch{Since: start, Head: "sha1"}
-	for i, want := range []string{Waiting, Waiting, Merged} {
+	for i, want := range []string{Waiting, Merged} {
 		got := look(t, github, watch, start.Add(time.Duration(i)*time.Minute))
 		if got.Outcome != want || (i == 0 && got.Watch.Head != "sha2") {
 			t.Fatalf("look %d = %+v, want %s", i, got, want)
@@ -463,7 +468,7 @@ func TestLookReturnsTransientUpdateBranchErrorsForRetry(t *testing.T) {
 
 func TestLookPreservesNormalizedWatchAcrossTransientMergeError(t *testing.T) {
 	want := &TransientError{Err: errors.New("gh merge pull request failed (timeout): signal: killed")}
-	github := &fakeGitHub{views: []PullRequest{open("sha2", "CLEAN")}, checks: [][]Check{passed}, mergeErr: want}
+	github := &fakeGitHub{views: []PullRequest{open("sha2", "CLEAN")}, checks: [][]Check{passed}, mergeErr: want, baseUpdate: true}
 	got, err := LookOnce(t.Context(), github, Watch{Since: start, OldHead: "sha1", Head: "sha1", Updates: 1}, start.Add(time.Minute))
 	if !errors.Is(err, want) {
 		t.Fatalf("err = %v, want %v", err, want)

@@ -510,7 +510,7 @@ func (p pullRequest) Checks(ctx context.Context, head string) ([]ship.Check, err
 	found, err := p.client.Checks(ctx, p.repository, p.number)
 	if err == nil {
 		var runs []ghclient.Check
-		runs, err = p.client.UnfinishedRuns(ctx, p.repository, head)
+		runs, err = p.client.UnsuccessfulRuns(ctx, p.repository, head)
 		found = append(found, runs...)
 	}
 	if ghclient.IsCheckAccessDenied(err) {
@@ -523,13 +523,26 @@ func (p pullRequest) Checks(ctx context.Context, head string) ([]ship.Check, err
 	return checks, err
 }
 
-func (p pullRequest) IsBaseUpdate(ctx context.Context, pr ship.PullRequest, reviewed string) (bool, error) {
-	updated, err := p.client.IsBaseUpdate(ctx, p.repository, pr.BaseRefName, reviewed, pr.HeadRefOid)
-	return updated, githubAnswer(err)
+func (p pullRequest) HadRuns(ctx context.Context, head string) (bool, error) {
+	found, err := p.client.HadRuns(ctx, p.repository, head)
+	return found, githubAnswer(err)
 }
 
-func (p pullRequest) Merge(ctx context.Context, head string) (string, error) {
-	sha, err := p.client.MergePR(ctx, p.repository, p.number, head)
+func (p pullRequest) NotBaseUpdate(ctx context.Context, pr ship.PullRequest, reviewed string) (string, error) {
+	reason, err := p.client.NotBaseUpdate(ctx, p.repository, pr.BaseRefName, reviewed, pr.HeadRefOid)
+	return reason, githubAnswer(err)
+}
+
+func (p pullRequest) Merge(ctx context.Context, pr ship.PullRequest) (string, error) {
+	// GitHub matches only the head commit, so look again at the rest.
+	latest, err := p.PullRequest(ctx)
+	if err != nil {
+		return "", githubAnswer(err)
+	}
+	if latest.BaseRefName != pr.BaseRefName || latest.ReviewDecision == ghclient.ReviewChangesRequested || latest.IsDraft {
+		return "", errors.New("the pull request changed just before the merge")
+	}
+	sha, err := p.client.MergePR(ctx, p.repository, p.number, pr.HeadRefOid)
 	return sha, githubAnswer(err)
 }
 

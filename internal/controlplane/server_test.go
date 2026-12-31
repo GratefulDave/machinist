@@ -620,6 +620,7 @@ func TestAHeldWorkflowRunKeepsThePullRequestWaiting(t *testing.T) {
 	if err != nil || got.Outcome != ship.Waiting || len(github.Merged()) != 0 {
 		t.Fatalf("held look=%+v err=%v merges=%v", got, err, github.Merged())
 	}
+	github.SetChecks([]map[string]string{{"name": "test", "bucket": "pass"}})
 	github.SetRuns(map[string]any{"name": "CI", "workflow_id": 1, "event": "pull_request", "status": "completed", "conclusion": "success"})
 	got, err = ship.LookOnce(t.Context(), pull, got.Watch, now)
 	if err != nil || got.Outcome != ship.Merged || len(github.Merged()) != 1 {

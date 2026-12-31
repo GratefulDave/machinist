@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,18 +31,24 @@ func (f *stepGH) run(_ context.Context, args ...string) ([]byte, string, error) 
 		f.comments = append(f.comments, prComment{Body: args[4]})
 		return nil, "", nil
 	}
+	body, err := json.Marshal(pullRequest{
+		BaseRefName: "main",
+		Number:      7,
+		URL:         "https://github.com/o/r/pull/7",
+		State:       f.state,
+		Comments:    f.comments,
+	})
+	return body, "", err
+}
+
+// git is the workspace, at the commit the review saw.
+func (f *stepGH) git(_ context.Context, stdout io.Writer, _ ...string) (string, error) {
 	head := f.head
 	if head == "" {
 		head = "sha1"
 	}
-	body, err := json.Marshal(pullRequest{
-		Number:     7,
-		URL:        "https://github.com/o/r/pull/7",
-		State:      f.state,
-		HeadRefOid: head,
-		Comments:   f.comments,
-	})
-	return body, "", err
+	fmt.Fprintln(stdout, head)
+	return "", nil
 }
 
 func control(t *testing.T, review string) string {
@@ -81,10 +89,10 @@ const accepted = `{"verdict":"accepted","summary":"Fine.","findings":[]}`
 func TestMergeHandsAnAcceptedChangeToTheControlPlaneAndEnds(t *testing.T) {
 	directory := control(t, accepted)
 	gh := &stepGH{state: "OPEN"}
-	if err := Merge(t.Context(), MergeOptions{Control: directory, Branch: "machinist/t_1", AutoMerge: true, GH: gh.run}); err != nil {
+	if err := Merge(t.Context(), MergeOptions{Control: directory, Branch: "machinist/t_1", AutoMerge: true, GH: gh.run, Git: gh.git}); err != nil {
 		t.Fatal(err)
 	}
-	if request := handedOver(t, directory); request == nil || *request != (protocol.Ship{Verdict: Accepted, Head: "sha1"}) {
+	if request := handedOver(t, directory); request == nil || *request != (protocol.Ship{Verdict: Accepted, Head: "sha1", Base: "main"}) {
 		t.Fatalf("ship.json = %+v", request)
 	}
 	if result := readFile(t, directory, "result.md"); result != "Merges once its checks pass: https://github.com/o/r/pull/7" {
@@ -112,11 +120,11 @@ func TestMergeSaysWhyAPullRequestStaysOpenAndStillHandsItOver(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			directory := control(t, test.review)
 			gh := &stepGH{state: "OPEN"}
-			if err := Merge(t.Context(), MergeOptions{Control: directory, Branch: "machinist/t_1", AutoMerge: test.autoMerge, GH: gh.run}); err != nil {
+			if err := Merge(t.Context(), MergeOptions{Control: directory, Branch: "machinist/t_1", AutoMerge: test.autoMerge, GH: gh.run, Git: gh.git}); err != nil {
 				t.Fatal(err)
 			}
 			// The control plane still watches its checks, so a failed one fails the job.
-			test.want.Head = "sha1"
+			test.want.Head, test.want.Base = "sha1", "main"
 			if request := handedOver(t, directory); request == nil || *request != test.want {
 				t.Fatalf("ship.json = %+v, want %+v", request, test.want)
 			}
@@ -130,11 +138,11 @@ func TestMergeSaysWhyAPullRequestStaysOpenAndStillHandsItOver(t *testing.T) {
 func TestMergeWithoutReviewNeedsTheFlag(t *testing.T) {
 	directory := control(t, "")
 	gh := &stepGH{state: "OPEN"}
-	if err := Merge(t.Context(), MergeOptions{Control: directory, Branch: "machinist/t_1", AutoMerge: true, WithoutReview: true, GH: gh.run}); err != nil {
+	if err := Merge(t.Context(), MergeOptions{Control: directory, Branch: "machinist/t_1", AutoMerge: true, WithoutReview: true, GH: gh.run, Git: gh.git}); err != nil {
 		t.Fatal(err)
 	}
 	request := handedOver(t, directory)
-	if request == nil || *request != (protocol.Ship{WithoutReview: true, Head: "sha1"}) || Blocker(true, *request) != "" {
+	if request == nil || *request != (protocol.Ship{WithoutReview: true, Head: "sha1", Base: "main"}) || Blocker(true, *request) != "" {
 		t.Fatalf("ship.json = %+v", request)
 	}
 }
@@ -142,7 +150,7 @@ func TestMergeWithoutReviewNeedsTheFlag(t *testing.T) {
 func TestMergeDoesNothingWithoutAPullRequest(t *testing.T) {
 	directory := control(t, accepted)
 	gh := &stepGH{}
-	if err := Merge(t.Context(), MergeOptions{Control: directory, Branch: "machinist/t_1", AutoMerge: true, GH: gh.run}); err != nil {
+	if err := Merge(t.Context(), MergeOptions{Control: directory, Branch: "machinist/t_1", AutoMerge: true, GH: gh.run, Git: gh.git}); err != nil {
 		t.Fatal(err)
 	}
 	if request := handedOver(t, directory); request != nil {
@@ -158,7 +166,7 @@ func TestMergeRecordsAPullRequestAPersonAlreadySettled(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			directory := control(t, accepted)
 			gh := &stepGH{state: state}
-			if err := Merge(t.Context(), MergeOptions{Control: directory, Branch: "machinist/t_1", AutoMerge: true, GH: gh.run}); err != nil {
+			if err := Merge(t.Context(), MergeOptions{Control: directory, Branch: "machinist/t_1", AutoMerge: true, GH: gh.run, Git: gh.git}); err != nil {
 				t.Fatal(err)
 			}
 			if request := handedOver(t, directory); request != nil {
@@ -176,7 +184,7 @@ func TestMergeFailsWhenGitHubCannotBeRead(t *testing.T) {
 	gh := func(context.Context, ...string) ([]byte, string, error) {
 		return nil, "HTTP 502: Bad Gateway", errors.New("exit status 1")
 	}
-	err := Merge(t.Context(), MergeOptions{Control: directory, Branch: "machinist/t_1", AutoMerge: true, GH: gh})
+	err := Merge(t.Context(), MergeOptions{Control: directory, Branch: "machinist/t_1", AutoMerge: true, GH: gh, Git: (&stepGH{}).git})
 	if err == nil || !strings.Contains(err.Error(), "Bad Gateway") {
 		t.Fatalf("err = %v", err)
 	}
