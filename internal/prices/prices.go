@@ -3,6 +3,7 @@
 package prices
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -128,6 +129,9 @@ var families = map[string]string{"gpt": "openai", "gemini": "google", "claude": 
 // which does not change its price.
 var thinkingLevel = regexp.MustCompile(`-(low|medium|high|xhigh)$`)
 
+// unversioned names the models that an agent's label leaves the version out of.
+var unversioned = map[string]string{"gemini-neon": "gemini-4-neon"}
+
 // Find is model's price. model may name its provider
 // ("openai-codex/gpt-6.2-sol") or be a label, such as "Gemini 4 Neon (High)".
 func (l List) Find(model string) (Price, bool) {
@@ -143,7 +147,8 @@ func (l List) Find(model string) (Price, bool) {
 	}
 	price, ok := l[provider+"/"+rest]
 	if !ok {
-		price, ok = l[provider+"/"+thinkingLevel.ReplaceAllString(rest, "")]
+		rest = thinkingLevel.ReplaceAllString(rest, "")
+		price, ok = l[provider+"/"+cmp.Or(unversioned[rest], rest)]
 	}
 	// A model listed at nothing has no list price.
 	return price, ok && (price.Input > 0 || price.Output > 0)

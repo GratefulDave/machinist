@@ -23,7 +23,7 @@ func TestEstimateUsesEachTokenKind(t *testing.T) {
 			t.Errorf("%s: %v %v, want %v", model, got, ok, want)
 		}
 	}
-	for _, model := range []string{"", "Gemini Neon (High)", "gemini-pro-orchestrator-neon", "gpt-6.3-astra-mini"} {
+	for _, model := range []string{"", "Gemini Pro (High)", "gemini-pro-orchestrator-neon", "gpt-6.3-astra-mini"} {
 		if _, ok := estimate(split.use(model)); ok {
 			t.Errorf("%q has no list price", model)
 		}

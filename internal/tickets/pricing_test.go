@@ -1,7 +1,10 @@
 package tickets
 
 import (
+	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/owainlewis/machinist/internal/prices"
@@ -52,6 +55,49 @@ func TestStepsWithOnlyATokenTotalAreNotGuessed(t *testing.T) {
 	}
 	if at, err := store.PricesFetchedAt(t.Context()); err != nil || at.IsZero() {
 		t.Fatalf("fetched at %v %v", at, err)
+	}
+}
+
+func TestStepUsageOfAnEarlierReleaseIsPricedOnce(t *testing.T) {
+	store := openStore(t)
+	old := createTicket(t, store, "api:usage")
+	runTo(t, store, old, Transition{State: StateDone}, protocol.StageResult{Name: "implement", State: RunSucceeded,
+		Tokens: int64Ptr(1_000_000), CostUnknown: true, Agents: []protocol.Agent{{Name: "implement", Harness: "agy"}}})
+	runs, err := store.Runs(t.Context(), old.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "step-usage.json")
+	if err := store.ImportStepUsage(t.Context(), path); err != nil {
+		t.Fatal("no file:", err)
+	}
+	price := func(tokens, input int64) protocol.StageResult {
+		t.Helper()
+		body := fmt.Sprintf(`[{"run_id":%q,"position":%%d,"step_tokens":%d,"split":[{"model":"gemini-4-neon","input":%d}],"model":"gemini-4-neon"}]`, runs[0].ID, tokens, input)
+		var position int
+		if err := store.q().QueryRowContext(t.Context(), `SELECT position FROM run_stages WHERE run=?`, runs[0].ID).Scan(&position); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, fmt.Appendf(nil, body, position), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.ImportStepUsage(t.Context(), path); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.PriceStages(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return onlyStage(t, store, old)
+	}
+	if got := price(999, 1_000_000); got.EstimatedCost != nil {
+		t.Fatalf("another step's figures were taken: %+v", got)
+	}
+	got := price(1_000_000, 1_000_000)
+	if got.EstimatedCost == nil || *got.EstimatedCost != 3 || got.Agents[0].Model != "gemini-4-neon" {
+		t.Fatalf("stage = %+v", got)
+	}
+	if again := price(1_000_000, 2_000_000); *again.EstimatedCost != 3 {
+		t.Fatalf("read twice: %+v", again)
 	}
 }
 

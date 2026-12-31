@@ -103,7 +103,8 @@ graph after `extends` expansion.
 
 An agent that reports tokens and no dollars (Codex, agy) gets an estimate at its model's list
 price. The runner sends those tokens by kind (input, cache read, cache write, output) and the
-control plane prices them. A step stored with only its token total is not guessed at: the page says its price is not known.
+control plane prices them. A step stored with only its token total is not guessed at: the page says its price is not known,
+unless `step-usage.json` beside a SQLite database gives its tokens by kind, read at start.
 Estimates are stored and totalled apart from
 reported cost and shown as `est.`; a model with no price is named.
 

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
 	"slices"
 	"time"
 
@@ -117,6 +119,74 @@ func (s *Store) PriceStages(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// stepUsage is what a step of an earlier release spent, as read from the
+// agents' own session files.
+type stepUsage struct {
+	Run      string `json:"run_id"`
+	Position int    `json:"position"`
+	// Tokens is the step's stored total, which says the row is the one meant.
+	Tokens int64 `json:"step_tokens"`
+	// Split is the tokens whose cost is not already stored as reported.
+	Split []protocol.TokenUse `json:"split"`
+	// Model, when set, names the model of an agent that recorded none.
+	Model string `json:"model"`
+}
+
+// ImportStepUsage gives steps stored without tokens by kind the ones in the
+// file at path, for PriceStages to price. A step that has them is left alone,
+// so reading the file again changes nothing. No file is not an error.
+func (s *Store) ImportStepUsage(ctx context.Context, path string) error {
+	body, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var steps []stepUsage
+	if err := json.Unmarshal(body, &steps); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	return s.inTx(ctx, func(tx querier) error {
+		for _, step := range steps {
+			if len(step.Split) == 0 || slices.ContainsFunc(step.Split, negative) {
+				continue
+			}
+			var stored string
+			err := tx.QueryRowContext(ctx, `SELECT agents FROM run_stages
+  WHERE run=? AND position=? AND tokens=? AND token_split='' AND cost_unknown<>0`, step.Run, step.Position, step.Tokens).Scan(&stored)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			var agents []protocol.Agent
+			if step.Model != "" && json.Unmarshal([]byte(stored), &agents) == nil {
+				for i := range agents {
+					if agents[i].Model == "" {
+						agents[i].Model, agents[i].ModelSource = step.Model, protocol.ModelReported
+						named, err := json.Marshal(agents)
+						if err != nil {
+							return err
+						}
+						stored = string(named)
+					}
+				}
+			}
+			split, err := json.Marshal(step.Split)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE run_stages SET token_split=?,agents=?,estimated_cost=NULL,no_list_price=0 WHERE run=? AND position=?`,
+				string(split), stored, step.Run, step.Position); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func negative(use protocol.TokenUse) bool {

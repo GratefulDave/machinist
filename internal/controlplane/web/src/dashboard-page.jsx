@@ -168,13 +168,7 @@ function MergedJobs({ jobs = [], days }) {
       <StatTile label="Total cost" value={spendOf(totals.spend)} detail={unknown} />
       <StatTile label="Average cost" value={spendOf(totals.meanSpend)} detail={unknown} />
     </div>
-    <details className="panel dashboard-details">
-      <summary className="dashboard-details-summary">
-        <ChevronRight className="dashboard-details-chevron size-4" aria-hidden="true" />
-        <span className="chart-title">Merged jobs</span>
-        <span className="chart-note">Time and cost of each</span>
-      </summary>
-      <div className="dashboard-details-body">
+    <div className="panel">
         <div className="table-scroll"><table>
           <thead><tr><th scope="col">Job</th><th scope="col">Repository</th><th scope="col">PR</th><th scope="col">Merged</th><th scope="col">Start to merge</th><th scope="col">Cost</th></tr></thead>
           <tbody>{jobs.map(job => <tr key={job.id}>
@@ -186,8 +180,7 @@ function MergedJobs({ jobs = [], days }) {
             <td>{job.priced ? formatSpend({ cost: job.cost, has_cost: job.cost > 0 || !job.estimated_cost, estimated_cost: job.estimated_cost }) : "Price not known"}</td>
           </tr>)}</tbody>
         </table></div>
-      </div>
-    </details>
+    </div>
   </section>;
 }
 

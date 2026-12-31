@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -167,6 +168,14 @@ func (s *Server) runGitHubIssues(ctx context.Context) {
 	s.runPoller(ctx, func() *sources.Poller { return s.state().githubIssues }, s.githubIssuesChanged)
 }
 
+// usageFile is step-usage.json beside a SQLite database.
+func usageFile(database string) string {
+	if config.IsPostgresURL(database) {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(database), "step-usage.json")
+}
+
 func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Factory, version string, log io.Writer) (*Server, error) {
 	if machinistConfig.GitHub.Handle == "" {
 		return nil, errors.New("github.handle is required")
@@ -212,6 +221,7 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		StewardRetries: machinistConfig.GitHub.StewardRetryLimit(),
 		FindPR:         findPR(client),
 		Updated:        client.Updated,
+		UsageFile:      usageFile(machinistConfig.Server.Database),
 		MergedIn: func(ctx context.Context, repository string, number int) (*engine.PR, error) {
 			found, err := client.MergedIn(ctx, repository, number)
 			if err != nil || found.Number == 0 {

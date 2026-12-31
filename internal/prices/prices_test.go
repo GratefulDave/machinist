@@ -46,7 +46,10 @@ func TestParseKeepsOnlySensiblePrices(t *testing.T) {
 	if price, _ := list.Find("gemini-4-neon"); price.CacheWrite != 3.75 || price.CacheRead != 0.15 {
 		t.Errorf("neon = %+v", price)
 	}
-	for _, model := range []string{"Gemini Neon (High)", "openrouter/gpt-6.2-sol", ""} {
+	if price, _ := list.Find("Gemini Neon (High)"); price.Input != 3 {
+		t.Errorf("Gemini Neon = %+v", price)
+	}
+	for _, model := range []string{"Gemini Pro (High)", "openrouter/gpt-6.2-sol", ""} {
 		if _, ok := list.Find(model); ok {
 			t.Errorf("%q has a price", model)
 		}

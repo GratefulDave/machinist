@@ -103,7 +103,10 @@ type Options struct {
 	StewardRetries int
 	// PriceURL, when set, is where list prices are downloaded from once a day.
 	PriceURL string
-	FindPR   PRFinder
+	// UsageFile, when set and present, holds what steps of earlier releases
+	// spent, read at start.
+	UsageFile string
+	FindPR    PRFinder
 	// MergedIn, when set, finds the merged pull request that carried a closed
 	// one's changes in, or nil.
 	MergedIn func(ctx context.Context, repository string, number int) (*PR, error)

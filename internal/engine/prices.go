@@ -18,6 +18,11 @@ const (
 // runPrices keeps the price list a day fresh until ctx ends. It starts by
 // pricing the steps that have no estimate yet.
 func (e *Engine) runPrices(ctx context.Context) {
+	if e.UsageFile != "" {
+		if err := e.Store.ImportStepUsage(ctx, e.UsageFile); err != nil && ctx.Err() == nil {
+			e.logf("machinist: step usage: %v\n", err)
+		}
+	}
 	if err := e.Store.PriceStages(ctx); err != nil && ctx.Err() == nil {
 		e.logf("machinist: prices: %v\n", err)
 	}
