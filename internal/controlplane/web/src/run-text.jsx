@@ -1,8 +1,8 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { actionPrefix } from "./step-log.js";
 import { MarkdownText } from "./markdown.jsx";
-import { JsonTree } from "./json-tree.jsx";
+import { JsonAll, JsonTree } from "./json-tree.jsx";
 import { sentences, splitJSON } from "./json-blocks.js";
 import "./run-text.css";
 
@@ -10,17 +10,16 @@ import "./run-text.css";
 // closing all its JSON. The controls sit outside the text itself.
 function Frame({ text, className = "", children }) {
   const [raw, setRaw] = useState(false);
-  const body = useRef(null);
-  const all = open => body.current.querySelectorAll("details.json-node").forEach(node => { node.open = open; });
+  const [all, setAll] = useState(null);
   return <div className={`run-text ${className}`.trim()}>
     <div className="run-tools">
       {!raw && <span className="run-json-all">
-        <Button variant="ghost" size="sm" onClick={() => all(true)}>Open all</Button>
-        <Button variant="ghost" size="sm" onClick={() => all(false)}>Close all</Button>
+        <Button variant="ghost" size="sm" onClick={() => setAll({ open: true })}>Open all</Button>
+        <Button variant="ghost" size="sm" onClick={() => setAll({ open: false })}>Close all</Button>
       </span>}
       <Button variant="ghost" size="sm" aria-pressed={raw} onClick={() => setRaw(value => !value)}>Raw</Button>
     </div>
-    <div ref={body} className="run-body">{raw ? <pre className="run-raw">{text}</pre> : children}</div>
+    <div className="run-body">{raw ? <pre className="run-raw">{text}</pre> : <JsonAll.Provider value={all}>{children}</JsonAll.Provider>}</div>
   </div>;
 }
 

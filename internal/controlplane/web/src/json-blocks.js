@@ -67,13 +67,15 @@ export function splitJSON(text) {
 // sentences splits one long paragraph, keeping inline code whole.
 export function sentences(text) {
   const parts = [];
-  let open = "";
+  let open = [];
+  let ticks = 0;
   for (const piece of text.split(/(?<=[.!?])\s+(?=[A-Z`("])/)) {
-    open = open ? `${open} ${piece}` : piece;
-    if ((open.split("`").length - 1) % 2 === 0) {
-      parts.push(open);
-      open = "";
+    open.push(piece);
+    ticks += piece.split("`").length - 1;
+    if (ticks % 2 === 0) {
+      parts.push(open.join(" "));
+      open = [];
     }
   }
-  return open ? [...parts, open] : parts;
+  return open.length ? [...parts, open.join(" ")] : parts;
 }

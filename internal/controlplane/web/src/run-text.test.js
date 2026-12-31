@@ -18,7 +18,8 @@ test("JSON is found on its own lines and after an action, never in fences or at 
   const started = performance.now();
   splitJSON("{\n".repeat(50000));
   splitJSON("```".repeat(50000));
-  assert.ok(performance.now() - started < 1000, "unclosed braces do not go quadratic");
+  sentences("`" + "A b. ".repeat(100000));
+  assert.ok(performance.now() - started < 1000, "unclosed braces and backticks do not go quadratic");
   assert.deepEqual(sentences("Two defects remain. Use `a. B` here. Tests passed."), ["Two defects remain.", "Use `a. B` here.", "Tests passed."]);
 });
 
@@ -44,7 +45,8 @@ test("a run's text renders as safe Markdown, folding JSON, and keeps its raw for
   const root = document.querySelector("details.json-node");
   assert.equal(root.open, false, "a long one starts closed");
   assert.match(root.querySelector("summary").textContent, /1 key: findings/);
-  assert.equal(document.querySelector('details.json-node details.json-node details.json-node').open, true, "a short one starts open");
+  assert.equal(document.querySelectorAll("details.json-node").length, 1, "a closed one draws nothing inside");
+  assert.equal(render(RunText, { text: '{"a":{"b":1}}' }).querySelector("details.json-node details.json-node").open, true, "a short one starts open");
   assert.deepEqual([...document.querySelectorAll(".run-tools button")].map(button => button.textContent), ["Open all", "Close all", "Raw"]);
 
   const result = render(Result, { text: "Three defects remain. Billing tests passed. Lint did not finish." });
@@ -52,4 +54,38 @@ test("a run's text renders as safe Markdown, folding JSON, and keeps its raw for
   assert.equal(result.querySelectorAll(".run-findings li").length, 2);
   assert.ok(render(LogText, { text: "ok   package\nFAIL other" }).querySelector("pre.run-plain"), "a command's output keeps its columns");
   assert.equal(render(LogText, { text: "▸ Run tests\n**Done**" }).querySelector("strong").textContent, "Done");
+});
+
+test("Open all and Close all reach nodes a closed one had not drawn", { timeout: 30000 }, async context => {
+  const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/" });
+  const previous = new Map();
+  for (const name of ["window", "document", "navigator", "HTMLElement", "MouseEvent", "IS_REACT_ACT_ENVIRONMENT"]) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    if (name in dom.window) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: dom.window[name] });
+  }
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  const { createRoot } = await import("react-dom/client");
+  const { RunText } = await server.ssrLoadModule("/src/run-text.jsx");
+  const root = createRoot(document.getElementById("root"));
+  context.after(async () => {
+    await React.act(async () => root.unmount());
+    await server.close();
+    dom.window.close();
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  });
+  const long = { findings: Array.from({ length: 30 }, (_, index) => ({ index })) };
+  const show = () => React.act(async () => root.render(React.createElement(RunText, { text: JSON.stringify(long) })));
+  const click = label => React.act(async () => [...document.querySelectorAll("button")].find(button => button.textContent === label).click());
+  const count = () => document.querySelectorAll("details.json-node").length;
+  await show();
+  await click("Open all");
+  assert.equal(count(), 32);
+  await show();
+  assert.equal(count(), 32, "a poll keeps what was opened");
+  await click("Close all");
+  assert.equal(count(), 1);
 });
