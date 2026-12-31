@@ -450,7 +450,9 @@ func (c *Client) FindPR(ctx context.Context, repository, branch string) (*PRRef,
 	// The checks come with the list, so that they cost no request of their own.
 	// A token that may not read them still finds the pull request.
 	output, err := list("read checks", fields+",isDraft,statusCheckRollup")
+	checks := true
 	if IsCheckAccessDenied(err) {
+		checks = false
 		output, err = list("find PR", fields)
 	}
 	if err != nil {
@@ -465,8 +467,8 @@ func (c *Client) FindPR(ctx context.Context, repository, branch string) (*PRRef,
 		CreatedAt         *time.Time `json:"createdAt"`
 		Head              string     `json:"headRefOid"`
 		IsDraft           bool       `json:"isDraft"`
-		// Rollup is null, not empty, when the checks were not asked for.
-		Rollup      *[]rollupCheck `json:"statusCheckRollup"`
+		// Rollup is null when the head commit has no checks.
+		Rollup      []rollupCheck `json:"statusCheckRollup"`
 		MergeCommit *struct {
 			OID string `json:"oid"`
 		} `json:"mergeCommit"`
@@ -493,8 +495,8 @@ func (c *Client) FindPR(ctx context.Context, repository, branch string) (*PRRef,
 			reference.MergeSHA = strings.TrimSpace(candidate.MergeCommit.OID)
 		}
 		if reference.State == StateOpen {
-			if candidate.Rollup != nil {
-				reference.CI = summarizeCI(*candidate.Rollup, candidate.IsDraft)
+			if checks {
+				reference.CI = summarizeCI(candidate.Rollup, candidate.IsDraft)
 			}
 			return reference, nil
 		}
