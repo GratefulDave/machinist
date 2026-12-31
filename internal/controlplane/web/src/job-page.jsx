@@ -16,6 +16,8 @@ import { Source } from "./source-mark.jsx";
 import { executionDuration, gateDecisionNote, groupExecutions, latestAction, noStepsNote, pipeline, pollEvents, runSpend, spend, spendTitle, stepTime, steps, stitchExecution } from "./step-log.js";
 import { Button } from "@/components/ui/button";
 import { CILine } from "./ci-line.jsx";
+import { PRDecision } from "./decision.jsx";
+import { asksOwner } from "./decision.js";
 import { MergeAction } from "./merge-action.jsx";
 import { ErrorBanner } from "@/components/ui/error-banner";
 
@@ -871,6 +873,10 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
   return <div className="page job-page">
     <a className="back-link" href="#/jobs"><ArrowLeft className="size-3.5" aria-hidden="true" />Jobs</a>
     {error && <ErrorBanner message={error} onRetry={onRetry} retrying={retrying} />}
+    {/* What the owner has to answer stands above everything else. */}
+    {asksOwner(ticket) && (ticket.state === "waiting"
+      ? <GatePanel key={`${ticket.id}:${ticket.gate?.step || ""}`} ticket={ticket} canRun={canRun} onDone={onChange} onSignedOut={onSignedOut} />
+      : <PRDecision key={ticket.id} ticket={ticket} canRun={canRun} unassessed={unassessed} reviewHref={pr} onDone={onChange} onSignedOut={onSignedOut} />)}
     <header className="job-head">
       <div className="job-head-title">
         <h1>{ticket.title || ticket.id}</h1>
@@ -900,10 +906,9 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
     </dl>
     {/* The panel comes first: on top when narrow, a column on the right when wide. */}
     <div className="job-body">
-      <MergePanel confidence={confidence} earlier={earlier} expected={expected} mergeState={ticket.merge_state} ci={ticket.ci && ticket.pr_state === "open" ? <CILine ticket={ticket} list /> : null}>{mergeAction}</MergePanel>
+      {!(asksOwner(ticket) && !confidence && !earlier && !expected && !ticket.ci) && <MergePanel confidence={confidence} earlier={earlier} expected={expected} mergeState={ticket.merge_state} ci={ticket.ci && ticket.pr_state === "open" ? <CILine ticket={ticket} list /> : null}>{asksOwner(ticket) ? null : mergeAction}</MergePanel>}
       <div className="job-main">
       {waitingWarning && <p className="page-warning" role="status">{waitingWarning}</p>}
-      {state === "waiting" && <GatePanel key={`${ticket.id}:${ticket.gate?.step || ""}`} ticket={ticket} canRun={canRun} onDone={onChange} onSignedOut={onSignedOut} />}
       {state === "failed" && detail.review && <ReviewFeedback review={detail.review} />}
       {failure && <section className="panel job-failure" aria-labelledby="job-failure">
         <h2 id="job-failure" className="label"><CircleAlert className="size-3.5" aria-hidden="true" />Why it failed</h2>

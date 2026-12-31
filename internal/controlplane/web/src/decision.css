@@ -1,0 +1,26 @@
+.decision { display: flex; flex-direction: column; gap: 10px; margin-bottom: 20px; padding: 18px 20px; border: 1px solid color-mix(in srgb, var(--warning) 55%, var(--border)); border-left: 4px solid var(--warning); border-radius: 10px; background: color-mix(in srgb, var(--warning) 6%, var(--panel, transparent)); min-width: 0; overflow-wrap: anywhere; }
+.decision-kicker { margin: 0; color: var(--warning); font-size: 11.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.decision h2 { margin: 0; max-width: 70ch; font-size: 19px; line-height: 1.35; }
+.decision h3 { margin: 6px 0 0; color: var(--muted-foreground); font-size: 11.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
+.decision ul { margin: 0; padding-left: 18px; list-style: disc; }
+.decision .markdown, .decision-why, .decision-options { max-width: 78ch; }
+.decision-why h3 { margin-bottom: 4px; }
+.decision ul.decision-options { list-style: none; padding: 0; }
+.decision-options li { display: flex; gap: 8px; padding: 3px 0; }
+.decision-options b { color: var(--warning); }
+.decision summary { cursor: pointer; color: var(--muted-foreground); font-size: 12.5px; }
+.decision-quiet, .decision-effect { margin: 0; color: var(--muted-foreground); font-size: 12.5px; }
+.decision-shots { display: flex; flex-wrap: wrap; gap: 8px; }
+.decision-shots img { max-width: min(360px, 100%); max-height: 240px; border: 1px solid var(--border); border-radius: 6px; }
+.decision-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 18px; margin-top: 8px; padding-top: 14px; border-top: 1px solid var(--border); }
+.decision-merge, .decision-send { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; }
+.decision-send label { font-size: 12.5px; font-weight: 600; }
+.decision-send textarea { width: 100%; min-height: 74px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--background); color: inherit; font: inherit; resize: vertical; }
+.card-question { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--warning); font-size: 12.5px; font-weight: 600; line-height: 1.4; }
+.card-waits { color: var(--muted-foreground); font-size: 12px; }
+@media (max-width: 640px) {
+  .decision { padding: 14px; }
+  .decision h2 { font-size: 17px; }
+  .decision-actions { grid-template-columns: minmax(0, 1fr); }
+  .decision-actions button, .decision-actions a { min-height: 40px; }
+}

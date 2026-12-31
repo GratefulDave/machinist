@@ -12,6 +12,8 @@ import {
   repoFilterLabel, reposOf, runningJobs, sourceLabel, sourcesOf, ticketsPath,
 } from "./jobs.js";
 import { CILine } from "./ci-line.jsx";
+import { CardQuestion } from "./decision.jsx";
+import { asksOwner } from "./decision.js";
 import { MergeAction } from "./merge-action.jsx";
 import { PRChip } from "./pr-chip.jsx";
 import { RetryAction } from "./retry-job.jsx";
@@ -119,7 +121,10 @@ function JobCard({ ticket, state, showState, progress, now, canRetry = false, on
       <CILine ticket={ticket} />
       <RiskBadge ticket={ticket} />
     </div>}
-    {ticket.pr_state !== "merged" && ticket.pr_state !== "closed" && <MergeAction compact ticket={ticket} canRun={canRetry} onSignedOut={onSignedOut} />}
+    {state === "queued" && <span className="card-waits">Waiting for a runner</span>}
+    {asksOwner(ticket)
+      ? <CardQuestion ticket={ticket} />
+      : ticket.pr_state !== "merged" && ticket.pr_state !== "closed" && <MergeAction compact ticket={ticket} canRun={canRetry} onSignedOut={onSignedOut} />}
     {canRetry && state === "failed" && <div className="board-card-actions"><RetryAction ticket={ticket} /></div>}
   </li>;
 }

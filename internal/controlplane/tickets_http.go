@@ -586,6 +586,8 @@ func presetStepIndex(preset factory.Preset, name string) int {
 func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id, tokenName string) (tickets.Ticket, bool) {
 	var request struct {
 		FromStep string `json:"from_step"`
+		// Comment is what the person tells the next run.
+		Comment string `json:"comment"`
 	}
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
@@ -596,6 +598,18 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 		}
 	}
 	fromStep := strings.TrimSpace(request.FromStep)
+	if comment := strings.TrimSpace(request.Comment); comment != "" {
+		if fromStep != "" {
+			writeError(w, http.StatusBadRequest, errors.New("send a comment or from_step, not both"))
+			return tickets.Ticket{}, false
+		}
+		ticket, err := s.store.Reply(r.Context(), id, tokenName, []tickets.Comment{{Body: comment}})
+		if err != nil {
+			writeTicketError(w, err)
+			return tickets.Ticket{}, false
+		}
+		return ticket, true
+	}
 	if fromStep == "" {
 		ticket, err := s.store.Rerun(r.Context(), id, tokenName)
 		if err != nil {
@@ -644,6 +658,26 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 		return tickets.Ticket{}, false
 	}
 	return ticket, true
+}
+
+// ticketPRText answers with the text of the job's pull request, which holds
+// what the owner is asked.
+func (s *Server) ticketPRText(w http.ResponseWriter, r *http.Request, _ string) {
+	ticket, err := s.store.Ticket(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	if ticket.PRNumber == 0 || s.engine == nil || s.engine.PullRequests == nil {
+		writeError(w, http.StatusNotFound, errors.New("the job has no pull request to read"))
+		return
+	}
+	body, err := s.engine.PullRequests(ticket, ticket.PRNumber).Body(r.Context())
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"body": body})
 }
 
 func (s *Server) rerunTicket(w http.ResponseWriter, r *http.Request, tokenName string) {

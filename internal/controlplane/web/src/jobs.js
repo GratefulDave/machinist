@@ -1,3 +1,5 @@
+import { asksOwner } from "./decision.js";
+
 // The UI speaks in job states, distinguishing waiting gates and pr_ready ("Needs you" or "Waiting for CI") from green Done.
 export const stateLabels = {
   queued: "Queued",
@@ -14,6 +16,7 @@ export const stateLabels = {
 // auto-merge rather than held for human review. A JSON-encoded ship.Watch with
 // an empty or absent hold means Machinist will merge once checks pass.
 export function isWaitingForCI(ticket) {
+  if (ticket?.state === "pr_ready" && ticket.merge_state === "waiting for CI") return true;
   if (ticket?.state !== "pr_ready" || typeof ticket.shipping !== "string" || !ticket.shipping) return false;
   try {
     const parsed = JSON.parse(ticket.shipping);
@@ -100,9 +103,9 @@ export const boardDoneLimit = 20;
 export const listPageSize = 50;
 
 export const boardColumns = [
+  { key: "needs_you", label: "Needs you" },
   { key: "queued", label: "Queued" },
   { key: "running", label: "Running" },
-  { key: "needs_you", label: "Review" },
   { key: "done", label: "Closed" },
 ];
 
@@ -112,7 +115,7 @@ export function boardOf(tickets = [], running = new Set(), { doneLimit = boardDo
     const state = jobState(ticket, running.has(ticket.id));
     const bucket = state === "waiting_for_ci"
       ? "running"
-      : state === "waiting" || state === "needs_you"
+      : (state === "waiting" || state === "needs_you") && asksOwner(ticket)
         ? "needs_you"
         : state === "queued" || state === "running"
           ? state
@@ -279,7 +282,7 @@ export function paginationOf({ total = 0, offset = 0, count = 0, pageSize = list
 
 export function matchesQuick(ticket, running, quick) {
   if (!quick) return true;
-  if (quick === "needs_person") return ticket.state === "pr_ready" || ticket.state === "waiting";
+  if (quick === "needs_person") return asksOwner(ticket);
   if (quick === "done") return ticket.state === "done" || ticket.state === "pr_ready";
   return jobState(ticket, running) === quick;
 }
