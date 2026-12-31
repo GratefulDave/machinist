@@ -497,6 +497,7 @@ func (c *Client) FindPR(ctx context.Context, repository, branch string) (*PRRef,
 		if reference.State == StateOpen {
 			if checks {
 				reference.CI = summarizeCI(candidate.Rollup, candidate.IsDraft)
+				c.confirmPassed(ctx, repository, reference)
 			}
 			return reference, nil
 		}
@@ -505,6 +506,27 @@ func (c *Client) FindPR(ctx context.Context, repository, branch string) (*PRRef,
 		}
 	}
 	return found, nil
+}
+
+// confirmPassed checks a pass against the workflow runs, since the check list
+// leaves out a run that has not listed its jobs. It costs a request, so only a
+// pass pays it. Without an answer it says nothing rather than "passed".
+func (c *Client) confirmPassed(ctx context.Context, repository string, reference *PRRef) {
+	if reference.CI.State != "passed" {
+		return
+	}
+	runs, err := c.UnsuccessfulRuns(ctx, repository, reference.Head)
+	if err != nil {
+		reference.CI = nil
+		return
+	}
+	for _, run := range runs {
+		if run.Bucket != "pending" {
+			reference.CI.State, reference.CI.Failed, reference.CI.URL = "failed", run.Name, run.Link
+			return
+		}
+		reference.CI.State = "waiting in line"
+	}
 }
 
 // PullRequest is one pull request as gh pr view reports it.

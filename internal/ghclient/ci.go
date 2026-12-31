@@ -54,15 +54,22 @@ func (c rollupCheck) order() string {
 	return c.StartedAt
 }
 
-// deferred reports whether a skipped check stands for a job this run left for
-// later: its name offers "Deferred / <job>" and no check ran under <job>.
-func deferred(name, workflow string, latest map[[2]string]rollupCheck) bool {
-	_, job, found := strings.Cut(name, "Deferred / ")
-	if !found {
-		return false
+// deferred reports whether the run left its tests for later: it skipped a job
+// that offers the name "Deferred / <job>", and nothing passed but the checks
+// that only decide what to run. A normal run that skips some jobs keeps the
+// same names, but another of its checks passes.
+func deferred(checks []protocol.CICheck) bool {
+	offered := false
+	for _, check := range checks {
+		switch {
+		case check.State == "skipped" && strings.Contains(check.Name, "Deferred / "):
+			offered = true
+		case check.State == "passed" && check.Name != "classify" && check.Name != "route" &&
+			!strings.HasPrefix(check.Name, "route / ") && !strings.HasPrefix(check.Name, "Deferred / "):
+			return false
+		}
 	}
-	real, ran := latest[[2]string{workflow, strings.TrimSuffix(job, "'")}]
-	return !ran || real.state() == "skipped"
+	return offered
 }
 
 // summarizeCI says where a pull request's checks stand. A check that ran again
@@ -81,11 +88,9 @@ func summarizeCI(rollup []rollupCheck, draft bool) *protocol.CI {
 			link = ""
 		}
 		ci.Checks = append(ci.Checks, protocol.CICheck{Name: key[1], State: check.state(), URL: link})
-		if check.state() == "skipped" && deferred(key[1], key[0], latest) {
-			ci.Deferred = true
-		}
 	}
 	slices.SortFunc(ci.Checks, func(a, b protocol.CICheck) int { return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.URL, b.URL)) })
+	ci.Deferred = deferred(ci.Checks)
 	skipped, running, waiting := 0, 0, 0
 	for _, check := range ci.Checks {
 		switch check.State {

@@ -14,6 +14,11 @@ import (
 	"github.com/owainlewis/machinist/internal/fakegh"
 )
 
+// deferredName is a job's name as GitHub lists it when the job is skipped.
+func deferredName(job string) string {
+	return "needs.classify.outputs.mode == 'deferred' && 'Deferred / " + job + "' || '" + job + "'"
+}
+
 func TestFindPRReadsWhereCIStands(t *testing.T) {
 	github := fakegh.Install(t, "bot")
 	run := func(name, status, conclusion, started string) map[string]any {
@@ -24,6 +29,7 @@ func TestFindPRReadsWhereCIStands(t *testing.T) {
 		checks        []map[string]any
 		state, failed string
 		passed, total int
+		runs          []map[string]any
 	}{
 		{state: "not started"},
 		{checks: []map[string]any{run("test", "QUEUED", "", "")}, state: "waiting in line", total: 1},
@@ -34,10 +40,18 @@ func TestFindPRReadsWhereCIStands(t *testing.T) {
 		// A deferred run skips each job under the unexpanded name.
 		{checks: []map[string]any{run("classify", "COMPLETED", "SUCCESS", ""), run("mode && 'lint' || 'Deferred / lint'", "COMPLETED", "SKIPPED", "")}, state: "not started", passed: 1, total: 1},
 		{checks: []map[string]any{run("mode && 'lint' || 'Deferred / lint'", "COMPLETED", "SKIPPED", ""), run("lint", "COMPLETED", "SUCCESS", "")}, state: "passed", passed: 1, total: 1},
+		// The check list leaves out a run that has not listed its jobs.
+		{checks: []map[string]any{run("eval", "COMPLETED", "SUCCESS", "")}, runs: []map[string]any{{"workflow_id": 1, "status": "pending"}}, state: "waiting in line", passed: 1, total: 1},
+		{checks: []map[string]any{run("eval", "COMPLETED", "SUCCESS", "")}, runs: []map[string]any{{"workflow_id": 1, "name": "CI", "status": "completed", "conclusion": "startup_failure"}}, state: "failed", failed: "CI", passed: 1, total: 1},
+		// Real names. A normal run skips some jobs under the same names that a
+		// deferred run does (lexgenius-pipeline #1207 and #1197).
+		{checks: []map[string]any{run("route / pick", "COMPLETED", "SUCCESS", ""), run("classify", "COMPLETED", "SUCCESS", ""), run("changed paths", "COMPLETED", "SUCCESS", ""), run(deferredName("ruff (cmo top-level)"), "COMPLETED", "SKIPPED", ""), run("pipeline CI", "COMPLETED", "SUCCESS", "")}, state: "passed", passed: 4, total: 4},
+		{checks: []map[string]any{run("route / pick", "COMPLETED", "SUCCESS", ""), run("classify", "COMPLETED", "SUCCESS", ""), run(deferredName("changed paths"), "COMPLETED", "SKIPPED", ""), run(deferredName("pipeline CI"), "COMPLETED", "SKIPPED", "")}, state: "not started", passed: 2, total: 2},
 		// GitHub gives a queued rerun no start time.
 		{checks: []map[string]any{run("test", "QUEUED", "", "0001-01-01T00:00:00Z"), run("test", "COMPLETED", "SUCCESS", "2026-12-31T02:00:00Z")}, state: "waiting in line", total: 1},
 	} {
-		github.SetBranchPRs("machinist/t_1", []map[string]any{{"number": 4, "state": "OPEN", "isDraft": test.draft, "statusCheckRollup": test.checks}})
+		github.SetRuns(test.runs...)
+		github.SetBranchPRs("machinist/t_1", []map[string]any{{"number": 4, "state": "OPEN", "headRefOid": "abc", "isDraft": test.draft, "statusCheckRollup": test.checks}})
 		found, err := New().FindPR(t.Context(), "owner/repo", "machinist/t_1")
 		if err != nil || found.CI == nil {
 			t.Fatalf("found = %+v, err = %v", found, err)
