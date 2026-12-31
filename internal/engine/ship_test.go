@@ -584,7 +584,7 @@ func TestPRStewardRequeuesMergeConflicts(t *testing.T) {
 		{
 			name:       "DIRTY merge state",
 			mergeState: "DIRTY",
-			checks:     []ship.Check{{Name: "test", Bucket: "pending"}},
+			checks:     []ship.Check{{Name: "test", Bucket: "pass"}},
 		},
 		{
 			name:       "UpdateBranch conflict error",
@@ -710,6 +710,7 @@ func TestPRStewardExhaustionFallsBackToFailedOrLeftOpen(t *testing.T) {
 		e.Notify = notifier
 		e.StewardRetries = 1
 		pull.pr.MergeStateStatus = "DIRTY"
+		pull.checks = []ship.Check{{Name: "test", Bucket: "pass"}}
 
 		checkPRs(t, e)
 		run := assignRun(t, e)
@@ -754,6 +755,7 @@ func TestPRStewardDisabledWhenZero(t *testing.T) {
 		e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1", Base: "main"})
 		e.StewardRetries = 0
 		pull.pr.MergeStateStatus = "DIRTY"
+		pull.checks = []ship.Check{{Name: "test", Bucket: "pass"}}
 		checkPRs(t, e)
 		got := ticketOf(t, e, ticket.ID)
 		if got.State != tickets.StatePRReady || got.Shipping != "" || got.StewardRetries != 0 {

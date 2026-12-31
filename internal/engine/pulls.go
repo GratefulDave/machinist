@@ -56,6 +56,13 @@ func (g *guardedPull) ChangelogConflict(ctx context.Context, pr ship.PullRequest
 	return g.inner.ChangelogConflict(ctx, pr)
 }
 
+func (g *guardedPull) DefaultBranch(ctx context.Context) (string, error) {
+	if g.stopped {
+		return "", errShippingStopped
+	}
+	return g.inner.DefaultBranch(ctx)
+}
+
 func (g *guardedPull) HadRuns(ctx context.Context, head string) (bool, error) {
 	if g.stopped {
 		return false, errShippingStopped
@@ -68,6 +75,24 @@ func (g *guardedPull) NotBaseUpdate(ctx context.Context, pr ship.PullRequest, re
 		return "", errShippingStopped
 	}
 	return g.inner.NotBaseUpdate(ctx, pr, reviewed)
+}
+
+func (g *guardedPull) NotConflictFix(ctx context.Context, pr ship.PullRequest, checked string) (string, error) {
+	if g.stopped {
+		return "", errShippingStopped
+	}
+	return g.inner.NotConflictFix(ctx, pr, checked)
+}
+
+func (g *guardedPull) BrokenBase(ctx context.Context, pr ship.PullRequest, checked string) (string, error) {
+	if g.stopped {
+		return "", errShippingStopped
+	}
+	if g.approved != "" {
+		// Only automatic merges stop. A person may merge the repair.
+		return "", nil
+	}
+	return g.inner.BrokenBase(ctx, pr, checked)
 }
 
 func (g *guardedPull) checkStillShipping(ctx context.Context) error {
@@ -320,6 +345,7 @@ func (e *Engine) startWatch(request protocol.Ship, hold tickets.MergeHold) strin
 	if hold.Reason != "" {
 		watch.Hold = hold.Reason
 	}
+	watch.Green = hold.Green
 	return encodeWatch(watch)
 }
 
@@ -403,6 +429,15 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int, 
 			attempt := ticket.StewardRetries + 1
 			if look.Steward.NewConflict {
 				attempt = 1
+			}
+			if green := look.Steward.Green; green != "" {
+				// The run that resolves the conflict ends this watch.
+				if ticket, err = e.Store.UpdateMergeHold(ctx, ticket.ID, number, func(hold tickets.MergeHold) (tickets.MergeHold, string) {
+					hold.Green = green
+					return hold, ""
+				}); err != nil {
+					return err
+				}
 			}
 			prompt := stewardPrompt(ticket.Repo, number, attempt, maxRetries, ticket.BaseBranch, look.Steward)
 			_, requeued, err := e.Store.StewardRequeue(ctx, ticket, tickets.StewardRequeueRequest{
@@ -593,8 +628,14 @@ func stewardPrompt(repo string, number, attempt, maxRetries int, baseBranch stri
 		b.WriteString("Follow these steps on this pull request branch to resolve the conflicts and bring it back to green:\n")
 		b.WriteString(mergeStep)
 		b.WriteString("2. Resolve all merge conflicts cleanly, preserving both the base branch changes and this pull request's intent.\n")
-		b.WriteString("3. Run the repository's tests, linter, and type checker locally to catch any semantic conflicts or regressions.\n")
-		b.WriteString("4. Commit the resolution on this branch. Do not push, open a new pull request, or merge — the pipeline will push the updated branch and re-run review and merge-gate.")
+		step := "4. Commit the resolution on this branch."
+		if s.Green != "" {
+			fmt.Fprintf(&b, "3. CI already passed on %s and does not run in full again. Run the type checker, the linter and the tests of the files that had conflicts, and fix what fails.\n", ship.ShortSHA(s.Green))
+			step = "4. Put the resolution and those fixes in the one merge commit (use `git commit --amend`), and change only files that had conflicts. Any other commit or file needs a full CI run again. If the checks still fail, say why and fail the run."
+		} else {
+			b.WriteString("3. Run the repository's tests, linter, and type checker locally to catch any semantic conflicts or regressions.\n")
+		}
+		b.WriteString(step + " Do not push, open a new pull request, or merge — the pipeline will push the updated branch and re-run review and merge-gate.")
 	default:
 		fmt.Fprintf(&b, "Pull request #%d (%s) needs attention: %s.\n\n", number, prURL, s.Detail)
 		fmt.Fprintf(&b, "Fetch `origin`, merge `%s`, fix the issue, run the repository's checks locally, and commit your fixes on this branch.", baseRef)

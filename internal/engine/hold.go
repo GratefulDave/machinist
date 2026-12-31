@@ -222,7 +222,7 @@ func (e *Engine) ApproveMerge(ctx context.Context, ticketID, by, head, seen stri
 		}
 	}
 	now := e.now()
-	watch := encodeWatch(ship.Watch{Since: now, Head: head, Base: pr.BaseRefName, BaseBranch: ticket.BaseBranch})
+	watch := encodeWatch(ship.Watch{Since: now, Head: head, Base: pr.BaseRefName, BaseBranch: ticket.BaseBranch, Green: ticket.MergeHold.Green})
 	approval := tickets.MergeApproval{By: by, At: now.UTC(), Head: head}
 	message := fmt.Sprintf("%s approved merging %s. It merges once its checks pass.", by, ship.ShortSHA(head))
 	if ticket, err = e.Store.ApproveMerge(ctx, ticketID, number, approval, seen, watch, message); err != nil {

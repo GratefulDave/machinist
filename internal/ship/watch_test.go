@@ -80,6 +80,7 @@ func (f *fakeGitHub) UpdateBranch(context.Context) error {
 func (f *fakeGitHub) ChangelogConflict(context.Context, PullRequest) (bool, error) {
 	return false, nil
 }
+func (f *fakeGitHub) DefaultBranch(context.Context) (string, error) { return "main", nil }
 func (f *fakeGitHub) HadRuns(context.Context, string) (bool, error) { return false, nil }
 func (f *fakeGitHub) NotBaseUpdate(context.Context, PullRequest, string) (string, error) {
 	if f.baseUpdate {
@@ -87,6 +88,11 @@ func (f *fakeGitHub) NotBaseUpdate(context.Context, PullRequest, string) (string
 	}
 	return "the branch has commits pushed after the review", f.baseUpdateErr
 }
+
+func (f *fakeGitHub) NotConflictFix(ctx context.Context, pr PullRequest, checked string) (string, error) {
+	return f.NotBaseUpdate(ctx, pr, checked)
+}
+func (f *fakeGitHub) BrokenBase(context.Context, PullRequest, string) (string, error) { return "", nil }
 
 func open(head, mergeState string) PullRequest {
 	return PullRequest{Number: 7, URL: "https://github.com/o/r/pull/7", State: "OPEN", MergeStateStatus: mergeState, HeadRefOid: head}
@@ -155,8 +161,8 @@ func TestLookWaitsForChecksToStartThenGoesOnWithoutAny(t *testing.T) {
 
 func TestLookUpdatesABranchThatFellBehindAndMergesItsNewHead(t *testing.T) {
 	github := &fakeGitHub{
-		views:      []PullRequest{open("sha1", "BEHIND"), open("sha1", "CLEAN"), open("sha2", "CLEAN")},
-		checks:     [][]Check{passed, {{Name: "lint", Bucket: "pass"}}, running, passed},
+		views:      []PullRequest{open("sha1", "BEHIND"), open("sha1", "CLEAN"), open("sha2", "BLOCKED"), open("sha2", "BLOCKED"), open("sha2", "UNSTABLE")},
+		checks:     [][]Check{passed, {{Name: "lint", Bucket: "pass"}}, running},
 		baseUpdate: true,
 	}
 	now := start
@@ -169,7 +175,7 @@ func TestLookUpdatesABranchThatFellBehindAndMergesItsNewHead(t *testing.T) {
 	if got = look(t, github, got.Watch, now); got.Outcome != Waiting || github.checkCount != 1 {
 		t.Fatalf("look at the old head = %+v", got)
 	}
-	// The new head has only one of the checks so far, then one is running.
+	// GitHub still requires a check on the new head.
 	for range 2 {
 		now = now.Add(time.Minute)
 		if got = look(t, github, got.Watch, now); got.Outcome != Waiting || len(github.merged) != 0 {
@@ -179,6 +185,7 @@ func TestLookUpdatesABranchThatFellBehindAndMergesItsNewHead(t *testing.T) {
 	if got.Watch.Head != "sha2" {
 		t.Fatalf("the updated head was not kept: %+v", got.Watch)
 	}
+	// Once it allows the merge, the rest of a second CI run does not matter.
 	now = now.Add(time.Minute)
 	if got = look(t, github, got.Watch, now); got.Outcome != Merged || !slices.Equal(github.merged, []string{"sha2"}) {
 		t.Fatalf("last look = %+v, merged %v", got, github.merged)
@@ -502,17 +509,21 @@ func TestLookReportsStewardReasonForFailedCheckAndConflicts(t *testing.T) {
 		}
 	})
 
-	t.Run("DIRTY merge state sets StewardMergeConflict immediately", func(t *testing.T) {
+	t.Run("DIRTY merge state sets StewardMergeConflict once CI ended", func(t *testing.T) {
 		github := &fakeGitHub{
 			views:  []PullRequest{open("sha1", "DIRTY")},
-			checks: [][]Check{running},
+			checks: [][]Check{running, passed},
 		}
 		got := look(t, github, Watch{Since: start, Head: "sha1", Base: "main"}, start)
+		if got.Outcome != Waiting || got.Steward != nil {
+			t.Fatalf("look during CI = %+v", got)
+		}
+		got = look(t, github, got.Watch, start)
 		if got.Outcome != LeftOpen || got.Steward == nil {
 			t.Fatalf("got = %+v", got)
 		}
-		if got.Steward.Reason != StewardMergeConflict || got.Steward.PRURL != "https://github.com/o/r/pull/7" || github.checkCount != 0 {
-			t.Fatalf("steward = %+v, checkCount = %d", got.Steward, github.checkCount)
+		if got.Steward.Reason != StewardMergeConflict || got.Steward.PRURL != "https://github.com/o/r/pull/7" || got.Steward.Green != "sha1" {
+			t.Fatalf("steward = %+v", got.Steward)
 		}
 	})
 

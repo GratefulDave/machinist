@@ -539,6 +539,11 @@ func (p pullRequest) ChangelogConflict(ctx context.Context, pr ship.PullRequest)
 	return found, githubAnswer(err)
 }
 
+func (p pullRequest) DefaultBranch(ctx context.Context) (string, error) {
+	found, err := p.client.DefaultBranch(ctx, p.repository)
+	return found, githubAnswer(err)
+}
+
 func (p pullRequest) HadRuns(ctx context.Context, head string) (bool, error) {
 	found, err := p.client.HadRuns(ctx, p.repository, head)
 	return found, githubAnswer(err)
@@ -546,6 +551,16 @@ func (p pullRequest) HadRuns(ctx context.Context, head string) (bool, error) {
 
 func (p pullRequest) NotBaseUpdate(ctx context.Context, pr ship.PullRequest, reviewed string) (string, error) {
 	reason, err := p.client.NotBaseUpdate(ctx, p.repository, pr.BaseRefName, reviewed, pr.HeadRefOid)
+	return reason, githubAnswer(err)
+}
+
+func (p pullRequest) NotConflictFix(ctx context.Context, pr ship.PullRequest, checked string) (string, error) {
+	reason, err := p.client.NotConflictFix(ctx, p.repository, pr.BaseRefName, checked, pr.HeadRefOid)
+	return reason, githubAnswer(err)
+}
+
+func (p pullRequest) BrokenBase(ctx context.Context, pr ship.PullRequest, checked string) (string, error) {
+	reason, err := p.client.BrokenBase(ctx, p.repository, pr.BaseRefName, checked)
 	return reason, githubAnswer(err)
 }
 
