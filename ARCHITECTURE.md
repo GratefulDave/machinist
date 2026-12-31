@@ -111,9 +111,11 @@ Each look at an open pull request also reads where its checks stand, in the same
 job shows it as a CI line. A token that may not read checks still finds the pull request and shows
 no line. The list leaves out a
 run that has not listed its jobs, so a pass is confirmed against the head's workflow runs, one more
-request; without that answer there is no line. A pull request closed in the last week is read again every hour, so that reopening
-returns the job to review. A closed one counts as merged in another when a "Merged in #n" comment
-on it names a pull request that names it back and merged into the same base branch.
+request; without that answer there is no line. For pull requests closed in the last week, one
+request per repository each hour says which changed, and only those are read again, so that
+reopening returns the job to review. A closed one counts as merged in another when a "Merged in #n"
+comment on it names a pull request that merged into the same base branch and lists it in its title
+or on a line that combines, includes, carries or supersedes it.
 The dashboard lists each merged job with its time from start to merge and what its runs cost; a job
 with an unknown price stays out of the cost total and average.
 

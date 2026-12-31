@@ -157,6 +157,7 @@ case "$method $endpoint" in
   run=${endpoint%%/jobs*}
   show "$dir/jobs-${run##*/}" '{"jobs":[]}';;
 "GET repos/"*"/actions/runs?"*"&branch="*) show "$dir/base-runs" '{"workflow_runs":[]}';;
+"GET repos/"*"/pulls?"*) show "$dir/pulls" '[]';;
 "GET repos/"*"/actions/runs?"*) show "$dir/runs" '{"workflow_runs":[]}';;
 "GET repos/"*"/compare/"*) show "$dir/compare-${endpoint##*/compare/}" '{}';;
 "GET repos/"*"/contents/"*"?ref="*)

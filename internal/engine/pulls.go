@@ -184,6 +184,40 @@ const (
 	closedPRWindow   = 7 * 24 * time.Hour
 )
 
+// changedSince keeps the jobs whose closed pull request changed since it was
+// last read, with one request per repository. It also returns the change each
+// kept job is read at. After a restart every job is kept once.
+func (e *Engine) changedSince(ctx context.Context, closed []tickets.Ticket) ([]tickets.Ticket, map[string]time.Time, error) {
+	if e.closedSeen == nil {
+		e.closedSeen = map[string]time.Time{}
+	}
+	repos := map[string]map[string]time.Time{}
+	changed := map[string]time.Time{}
+	var kept []tickets.Ticket
+	var failures []error
+	for _, ticket := range closed {
+		updated, listed := repos[ticket.Repo]
+		if !listed && e.Updated != nil {
+			var err error
+			if updated, err = e.Updated(ctx, ticket.Repo); err != nil {
+				failures = append(failures, fmt.Errorf("%s: %w", ticket.Repo, err))
+			}
+			repos[ticket.Repo] = updated
+		}
+		// Without the list, as when it failed, the job waits for the next one.
+		if e.Updated != nil && updated == nil {
+			continue
+		}
+		at := updated[ticket.Branch()]
+		if seen, read := e.closedSeen[ticket.ID]; e.Updated != nil && read && seen.Equal(at) {
+			continue
+		}
+		changed[ticket.ID] = at
+		kept = append(kept, ticket)
+	}
+	return kept, changed, errors.Join(failures...)
+}
+
 // CheckPRs asks GitHub about the pull request on each job's branch while it is
 // open, one call per job, and records when it merges or closes. When one
 // merges, it also reads who reviewed it. Machinist finds the pull request by
@@ -202,15 +236,18 @@ func (e *Engine) CheckPRs(ctx context.Context) error {
 	}
 	// A closed pull request can be reopened, or merged after all, so the
 	// recent ones are looked at too, less often.
+	var failures []error
+	changed := map[string]time.Time{}
 	if now := e.now(); now.Sub(e.closedChecked) >= closedPRInterval {
 		closed, err := e.Store.TicketsWithClosedPRs(ctx, now.Add(-closedPRWindow))
 		if err != nil {
 			return err
 		}
 		e.closedChecked = now
+		closed, changed, err = e.changedSince(ctx, closed)
+		failures = append(failures, err)
 		open = append(open, closed...)
 	}
-	var failures []error
 	for _, listed := range open {
 		finish, admitted := maintenance.Begin(ctx)
 		if !admitted {
@@ -218,6 +255,9 @@ func (e *Engine) CheckPRs(ctx context.Context) error {
 		}
 		err := e.checkPR(ctx, listed)
 		finish()
+		if at, closed := changed[listed.ID]; closed && err == nil {
+			e.closedSeen[listed.ID] = at
+		}
 		if err != nil {
 			failures = append(failures, err)
 			if ghclient.IsRateLimit(err) || ctx.Err() != nil {

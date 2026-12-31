@@ -47,6 +47,9 @@ func TestFindPRReadsWhereCIStands(t *testing.T) {
 		// deferred run does (lexgenius-pipeline #1207 and #1197).
 		{checks: []map[string]any{run("route / pick", "COMPLETED", "SUCCESS", ""), run("classify", "COMPLETED", "SUCCESS", ""), run("changed paths", "COMPLETED", "SUCCESS", ""), run(deferredName("ruff (cmo top-level)"), "COMPLETED", "SKIPPED", ""), run("pipeline CI", "COMPLETED", "SUCCESS", "")}, state: "passed", passed: 4, total: 4},
 		{checks: []map[string]any{run("route / pick", "COMPLETED", "SUCCESS", ""), run("classify", "COMPLETED", "SUCCESS", ""), run(deferredName("changed paths"), "COMPLETED", "SKIPPED", ""), run(deferredName("pipeline CI"), "COMPLETED", "SKIPPED", "")}, state: "not started", passed: 2, total: 2},
+		// A deferred run, then the merge queue's run of the same commit.
+		{checks: []map[string]any{run("classify", "COMPLETED", "SUCCESS", ""), run(deferredName("ruff (cmo top-level)"), "COMPLETED", "SKIPPED", ""), run("ruff (cmo top-level)", "COMPLETED", "SUCCESS", "")}, state: "passed", passed: 2, total: 2},
+		{checks: []map[string]any{run("test", "COMPLETED", "CANCELLED", "")}, state: "cancelled", failed: "test", total: 1},
 		// GitHub gives a queued rerun no start time.
 		{checks: []map[string]any{run("test", "QUEUED", "", "0001-01-01T00:00:00Z"), run("test", "COMPLETED", "SUCCESS", "2026-12-31T02:00:00Z")}, state: "waiting in line", total: 1},
 	} {
@@ -72,18 +75,21 @@ func TestFindPRReadsWhereCIStands(t *testing.T) {
 func TestMergedInNeedsBothPullRequestsToSaySo(t *testing.T) {
 	github := fakegh.Install(t, "bot")
 	github.SetBranchPRs("one", []map[string]any{{"number": 7, "state": "CLOSED"}})
+	titles := map[int]string{23: "Public pages (#7, #8)"}
 	view := func(number int, state, base, body string, comments ...string) {
 		said := []map[string]any{}
 		for _, comment := range comments {
 			said = append(said, map[string]any{"body": comment})
 		}
 		github.SetBranchPRs(fmt.Sprint("b", number), []map[string]any{{"number": number, "state": state}})
-		github.SetView(number, map[string]any{"state": state, "baseRefName": base, "body": body, "comments": said, "mergedAt": "2026-12-31T11:00:00Z", "mergeCommit": map[string]any{"oid": "abc"}})
+		github.SetView(number, map[string]any{"state": state, "baseRefName": base, "title": titles[number], "body": body, "comments": said, "mergedAt": "2026-12-31T11:00:00Z", "mergeCommit": map[string]any{"oid": "abc"}})
 	}
 	view(20, "MERGED", "main", "Unrelated, see #70 and other/repo#7")
 	view(21, "OPEN", "main", "carries #7")
 	view(22, "MERGED", "staging", "carries #7")
 	view(23, "MERGED", "main", "- **#7, public pages**")
+	view(24, "MERGED", "main", "Not included: #7")
+	view(25, "MERGED", "main", "Supersedes #7.")
 	for _, test := range []struct {
 		comment string
 		want    int
@@ -94,6 +100,8 @@ func TestMergedInNeedsBothPullRequestsToSaySo(t *testing.T) {
 		// A mention is not a merge: #23 may say it left this one out.
 		{comment: "See #23"},
 		{comment: "Not merged in #23."},
+		{comment: "Merged in #24."},
+		{comment: "Merged in #25.", want: 25},
 		{comment: "Merged to main as part of https://github.com/owner/repo/pull/23 (abc).", want: 23},
 	} {
 		github.SetView(7, map[string]any{"state": "CLOSED", "baseRefName": "main", "body": "Fixes #1", "comments": []map[string]any{{"body": test.comment}}})

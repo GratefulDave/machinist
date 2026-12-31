@@ -523,10 +523,41 @@ func (c *Client) confirmPassed(ctx context.Context, repository string, reference
 	for _, run := range runs {
 		if run.Bucket != "pending" {
 			reference.CI.State, reference.CI.Failed, reference.CI.URL = "failed", run.Name, run.Link
+			if run.Bucket == "cancel" {
+				reference.CI.State = "cancelled"
+			}
 			return
 		}
 		reference.CI.State = "waiting in line"
 	}
+}
+
+// Updated says when each branch's pull requests were last changed, for the 100
+// changed last, in one request.
+func (c *Client) Updated(ctx context.Context, repository string) (map[string]time.Time, error) {
+	if err := validRepository(repository); err != nil {
+		return nil, err
+	}
+	output, err := c.run(ctx, repository, "list pull requests", nil, "api", "--method", "GET", "repos/"+repository+"/pulls?state=all&sort=updated&direction=desc&per_page=100")
+	if err != nil {
+		return nil, err
+	}
+	var list []struct {
+		UpdatedAt time.Time `json:"updated_at"`
+		Head      struct {
+			Ref string `json:"ref"`
+		} `json:"head"`
+	}
+	if err := decode("list pull requests", output, &list); err != nil {
+		return nil, err
+	}
+	updated := map[string]time.Time{}
+	for _, pr := range list {
+		if pr.UpdatedAt.After(updated[pr.Head.Ref]) {
+			updated[pr.Head.Ref] = pr.UpdatedAt
+		}
+	}
+	return updated, nil
 }
 
 // PullRequest is one pull request as gh pr view reports it.

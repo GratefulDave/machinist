@@ -107,6 +107,9 @@ type Options struct {
 	// MergedIn, when set, finds the merged pull request that carried a closed
 	// one's changes in, or nil.
 	MergedIn func(ctx context.Context, repository string, number int) (*PR, error)
+	// Updated, when set, says when each branch's pull requests last changed, so
+	// that a closed one is read again only after a change.
+	Updated func(ctx context.Context, repository string) (map[string]time.Time, error)
 	// PullRequests reaches one pull request on GitHub, to wait for its checks
 	// and merge it. Without it, a pull request a run hands over stays open.
 	PullRequests PullRequests
@@ -165,8 +168,10 @@ type Engine struct {
 	now         func() time.Time
 	sleep       func(context.Context, time.Duration) bool
 	deliverNext time.Time
-	// closedChecked is when the closed pull requests were last looked at.
+	// closedChecked is when the closed pull requests were last looked at, and
+	// closedSeen the change each job's was last read at.
 	closedChecked time.Time
+	closedSeen    map[string]time.Time
 
 	// lastTick and leasesHeldUntil belong to the Run loop. See noteTick.
 	lastTick        time.Time

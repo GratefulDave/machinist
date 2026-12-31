@@ -130,6 +130,39 @@ func TestAClosedPRThatWentInWithAnotherShowsMergedInIt(t *testing.T) {
 
 // Jobs that an older Machinist recorded as closed are all corrected by the
 // first round, and the figures count each with its own time.
+func TestAClosedPRIsReadAgainOnlyAfterItChanged(t *testing.T) {
+	e, github, ticket := jobWithOpenPR(t)
+	now := time.Now()
+	e.now = func() time.Time { return now }
+	changed := now
+	lists := 0
+	e.Updated = func(context.Context, string) (map[string]time.Time, error) {
+		lists++
+		return map[string]time.Time{ticket.Branch(): changed}, nil
+	}
+	github.pr = PR{Number: 42, Closed: true, ChangedAt: now}
+	round := func() int {
+		t.Helper()
+		github.calls = 0
+		if err := e.CheckPRs(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(closedPRInterval)
+		return github.calls
+	}
+	round() // closes it
+	if got := round(); got != 1 {
+		t.Fatalf("first look after closing made %d reads", got)
+	}
+	if got := round(); got != 0 || lists != 2 {
+		t.Fatalf("unchanged: %d reads, %d lists", got, lists)
+	}
+	changed = changed.Add(time.Minute)
+	if got := round(); got != 1 {
+		t.Fatalf("changed: %d reads", got)
+	}
+}
+
 func TestTheFirstRoundCountsJobsThatWentInWithAnother(t *testing.T) {
 	e, github, _ := jobWithOpenPR(t)
 	prReady(t, e, newTicket(t, e, "web"))

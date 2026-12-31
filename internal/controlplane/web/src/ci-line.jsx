@@ -8,13 +8,13 @@ export function CILine({ ticket, list }) {
   if (!ci || ticket.pr_state !== "open") return null;
   // A failed check ends the wait, so a running total counts only passed ones.
   const words = ci.state === "running" ? `running (${ci.passed} of ${ci.total} done)`
-    : ci.state === "failed" ? `failed: ${ci.failed}`
+    : ci.state === "failed" || ci.state === "cancelled" ? `${ci.state}: ${ci.failed}`
     : ci.state === "waiting in line" ? "waiting for a runner or in the queue"
     : ci.state === "not started" && ci.deferred ? "tests not started, waiting for the merge queue"
     : ci.state === "not started" && ci.draft ? "not started: the pull request is a draft"
     : ci.state;
   // What happens next. A hold or a conflict is in the merge note beside this.
-  const next = ci.state === "failed" || ci.deferred ? ""
+  const next = ci.state === "failed" || ci.state === "cancelled" || ci.deferred ? ""
     : ticket.merge_state === "waiting for CI" ? "merges by itself when CI passes"
     : ticket.merge_state === "ready" && ci.state === "passed" ? "waiting for your approval"
     : "";

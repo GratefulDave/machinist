@@ -211,6 +211,7 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		AutoMerge:      machinistConfig.GitHub.AutoMerges(),
 		StewardRetries: machinistConfig.GitHub.StewardRetryLimit(),
 		FindPR:         findPR(client),
+		Updated:        client.Updated,
 		MergedIn: func(ctx context.Context, repository string, number int) (*engine.PR, error) {
 			found, err := client.MergedIn(ctx, repository, number)
 			if err != nil || found.Number == 0 {
