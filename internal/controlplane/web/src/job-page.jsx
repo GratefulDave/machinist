@@ -689,17 +689,16 @@ function ReviewFeedback({ review }) {
 }
 
 const confidenceAxes = [
-  ["blast_radius", "Blast radius", "lower"],
-  ["drift", "Drift from spec", "lower"],
-  ["reversibility", "Reversibility", "higher"],
-  ["security", "Security", "higher"],
-  ["performance", "Performance", "higher"],
+  ["blast_radius", "Blast radius"],
+  ["performance", "Performance"],
+  ["security", "Security"],
+  ["drift", "Drift from Specification"],
+  ["reversibility", "Reversibility"],
 ];
-const confidenceBands = { low: "Low", medium: "Medium", high: "High" };
-const confidenceStatuses = { ok: "OK", caution: "Caution", critical: "Critical" };
+const confidenceStatuses = { ok: ["✅", "OK"], caution: ["⚠️", "Caution"], critical: ["❌", "Critical"] };
 
 // MergeConfidencePanel shows what the confidence step assessed: the overall
-// percent, whether it holds the pull request and why, and each axis.
+// percent, why it holds the pull request, the Merge button and each check.
 function holdReason(confidence) {
   const critical = confidenceAxes.filter(([key]) => confidence.axes[key].status === "critical").map(([, label]) => label);
   return critical.length ? `${critical.join(" and ")} ${critical.length > 1 ? "are" : "is"} critical` : "the confidence step asked for it";
@@ -715,28 +714,27 @@ function carriedHold(runs, presetSteps) {
   return carried && runs[at].confidence.hold ? runs[at].confidence : null;
 }
 
-function MergeConfidencePanel({ confidence, held }) {
-  if (!confidence && held) return <section className="panel merge-confidence" data-band="low" aria-labelledby="job-merge-confidence">
-    <h2 id="job-merge-confidence" className="label">Merge Confidence</h2>
-    <p className="prose">Held for human review by the confidence step of an earlier attempt: {holdReason(held)}.</p>
-  </section>;
-  if (!confidence) return null;
-  const why = holdReason(confidence);
-  return <section className="panel merge-confidence" data-band={confidence.band} aria-labelledby="job-merge-confidence">
-    <div className="merge-gate-head">
-      <h2 id="job-merge-confidence" className="label">Merge Confidence</h2>
-      <span className="merge-confidence-overall">{confidence.confidence_pct}% · {confidenceBands[confidence.band]}</span>
-    </div>
-    <p className="prose">{confidence.hold ? `Held for human review: ${why}.` : "The confidence step did not hold it."}</p>
-    <ul role="list">{confidenceAxes.map(([key, label, better]) => {
-      const axis = confidence.axes[key];
-      return <li key={key} data-status={axis.status}>
-        <strong>{label}</strong>
-        <span className="merge-confidence-score">{axis.score}/5, {better} is better</span>
-        <span className="merge-confidence-status">{confidenceStatuses[axis.status]}</span>
-        <span className="merge-confidence-reason">{axis.reason}</span>
-      </li>;
-    })}</ul>
+function MergeConfidencePanel({ confidence, held, merge }) {
+  if (!confidence && !held) return null;
+  const summary = !confidence
+    ? `Held for human review by the confidence step of an earlier attempt: ${holdReason(held)}.`
+    : `${confidence.confidence_pct}% · ${confidence.hold ? `Held for human review: ${holdReason(confidence)}` : "Not held for human review"}.`;
+  return <section className="panel merge-confidence" data-band={confidence ? confidence.band : "low"} aria-labelledby="job-merge-confidence">
+    <h2 id="job-merge-confidence" className="label">Merge confidence</h2>
+    <p className="merge-confidence-overall">{summary}</p>
+    {merge}
+    {confidence && <table>
+      <thead><tr><th scope="col">Check</th><th scope="col">Status</th><th scope="col">Summary</th></tr></thead>
+      <tbody>{confidenceAxes.map(([key, label]) => {
+        const axis = confidence.axes[key];
+        const [icon, word] = confidenceStatuses[axis.status];
+        return <tr key={key}>
+          <th scope="row">{label}</th>
+          <td><span role="img" aria-label={word} title={word}>{icon}</span></td>
+          <td>{axis.reason}</td>
+        </tr>;
+      })}</tbody>
+    </table>}
   </section>;
 }
 
@@ -900,6 +898,10 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       : waitingForLabels.length > 0
         ? `No online runner has ${labelList(waitingForLabels)}, which this job targets, so it cannot start. Add ${waitingForLabels.length === 1 ? "it" : "them"} to a runner in runner.yaml and restart the runner.`
         : "";
+  // The Merge button sits with the assessment when there is one.
+  const held = carriedHold(runs, presetSteps);
+  const assessed = confidence || held;
+  const mergeAction = <MergeAction ticket={ticket} canRun={canRun} onDone={onChange} onSignedOut={onSignedOut} />;
   return <div className="page job-page">
     <a className="back-link" href="#/jobs"><ArrowLeft className="size-3.5" aria-hidden="true" />Jobs</a>
     {error && <ErrorBanner message={error} onRetry={onRetry} retrying={retrying} />}
@@ -924,12 +926,13 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       <div><dt>Pipeline</dt><dd>{ticket.pipeline || ticket.preset || ticket.agent}</dd></div>
       {runsOn.length > 0 && <div><dt>Runs on</dt><dd><span className="runner-labels">{runsOn.map(label => <span key={label} className="runner-label">{label}</span>)}</span></dd></div>}
       {jobInputs.length > 0 && <div><dt>Inputs</dt><dd><span className="job-inputs">{jobInputs.map(([name, value]) => <span key={name} className="job-input"><code>{name}</code><span>{value}</span></span>)}</span></dd></div>}
-      <div><dt>Pull request</dt><dd>{pr ? <PullRequest ticket={ticket} link={pr} /> : noPullRequest(state)}<MergeAction ticket={ticket} canRun={canRun} onDone={onChange} onSignedOut={onSignedOut} /></dd></div>
+      <div><dt>Pull request</dt><dd>{pr ? <PullRequest ticket={ticket} link={pr} /> : noPullRequest(state)}{!assessed && mergeAction}</dd></div>
       {totalElapsed && <div><dt>Run time</dt><dd title="Combined run time across attempts, excluding wait time">{totalElapsed}</dd></div>}
       {totalSpend && <div><dt>Spend</dt><dd title={spendTitle(totalCostUnknown)}>{totalSpend}</dd></div>}
       <div><dt>Started by</dt><dd>{ticket.created_by}</dd></div>
       <div><dt>Created</dt><dd><time dateTime={ticket.created_at}>{relativeTime(ticket.created_at)}</time></dd></div>
     </dl>
+    <MergeConfidencePanel confidence={confidence} held={held} merge={mergeAction} />
     {waitingWarning && <p className="page-warning" role="status">{waitingWarning}</p>}
     {state === "waiting" && <GatePanel key={`${ticket.id}:${ticket.gate?.step || ""}`} ticket={ticket} canRun={canRun} onDone={onChange} onSignedOut={onSignedOut} />}
     {state === "failed" && detail.review && <ReviewFeedback review={detail.review} />}
@@ -937,7 +940,6 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       <h2 id="job-failure" className="label"><CircleAlert className="size-3.5" aria-hidden="true" />Why it failed</h2>
       <p className="prose"><Linked text={failure} /></p>
     </section>}
-    <MergeConfidencePanel confidence={confidence} held={carriedHold(runs, presetSteps)} />
     <MergeGatePanel ticket={ticket} />
     {state === "waiting_for_ci" && <p className="page-note" role="status">Merge handoff complete. Awaiting CI and GitHub merge confirmation.</p>}
     {result && !failure && isFinished(state) && <section className="panel" aria-labelledby="job-result"><h2 id="job-result" className="label">Result</h2><MarkdownText text={result} className="prose" /></section>}

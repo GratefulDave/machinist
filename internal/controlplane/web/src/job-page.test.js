@@ -1436,12 +1436,16 @@ test("a job shows its latest Merge Confidence, and why it is held", async contex
   const panel = page([run("run_1", { confidence })]).querySelector(".merge-confidence");
   assert.equal(page([run("run_1", { confidence }), run("run_2")]).querySelector(".merge-confidence"), null, "an earlier attempt's score is not this one's");
   assert.ok(page([run("run_1", { status: "waiting", confidence }), run("run_2", { resume_from_step: "publish" })]).querySelector(".merge-confidence"), "a run that continues after a gate is the same attempt");
-  assert.match(panel.textContent, /Merge Confidence62% · Low/);
-  assert.match(panel.textContent, /Held for human review: Security is critical/);
-  assert.deepEqual([...panel.querySelectorAll("li strong")].map(name => name.textContent), ["Blast radius", "Drift from spec", "Reversibility", "Security", "Performance"]);
-  assert.match(panel.querySelectorAll("li")[0].textContent, /2\/5, lower is better.*OK.*One package\./);
-  assert.match(panel.querySelectorAll("li")[3].textContent, /2\/5, higher is better.*Critical.*Logs a <b>token<\/b>\./);
-  assert.match(page([run("run_1", { confidence: { ...confidence, hold: false } })]).querySelector(".merge-confidence").textContent, /The confidence step did not hold it\./);
+  assert.equal(panel.querySelector("h2").textContent, "Merge confidence");
+  assert.equal(panel.querySelector(".merge-confidence-overall").textContent, "62% · Held for human review: Security is critical.");
+  assert.deepEqual([...panel.querySelectorAll("thead th")].map(cell => cell.textContent), ["Check", "Status", "Summary"]);
+  const rows = [...panel.querySelectorAll("tbody tr")];
+  assert.deepEqual(rows.map(row => row.querySelector("th").textContent), ["Blast radius", "Performance", "Security", "Drift from Specification", "Reversibility"]);
+  assert.deepEqual([...rows[2].querySelectorAll("td")].map(cell => cell.textContent), ["❌", "Logs a <b>token</b>."]);
+  assert.equal(rows[2].querySelector('[role="img"]').getAttribute("aria-label"), "Critical");
+  assert.equal(rows[0].querySelector("td").textContent, "✅");
+  assert.doesNotMatch(panel.textContent, /\/5|is better/);
+  assert.equal(page([run("run_1", { confidence: { ...confidence, hold: false } })]).querySelector(".merge-confidence-overall").textContent, "62% · Not held for human review.");
   assert.equal(page([run("run_1")]).querySelector(".merge-confidence"), null);
 
   // A retry from a step after the confidence step keeps its hold, not its score.
@@ -1462,6 +1466,11 @@ test("the job page offers Merge beside the pull request", async context => {
   const open = { ...ticket, state: "done", pr_number: 7, pr_state: "open", merge_state: "ready", can_merge: true, head_sha: "abc" };
   const { document } = new JSDOM(renderToStaticMarkup(React.createElement(JobView, { detail: { ticket: open, runs: [], entries: [] }, role: "admin" }))).window;
   assert.equal(document.querySelector(".job-facts .merge-action button")?.textContent, "Merge");
+  const axis = { score: 5, status: "ok", reason: "Fine." };
+  const confidence = { confidence_pct: 90, band: "high", hold: false, axes: { blast_radius: axis, drift: axis, reversibility: axis, security: axis, performance: axis } };
+  const assessed = new JSDOM(renderToStaticMarkup(React.createElement(JobView, { detail: { ticket: open, entries: [], runs: [{ id: "run_1", kind: "agent", status: "succeeded", stages: [], confidence }] }, role: "admin" }))).window.document;
+  assert.equal(assessed.querySelectorAll(".merge-action").length, 1, "one Merge button");
+  assert.equal(assessed.querySelector(".merge-confidence-overall + .merge-action button")?.textContent, "Merge", "directly below the overall line");
 });
 
 test("the prompt shows as Markdown that cannot run anything, or raw", { timeout: 30000 }, async context => {
