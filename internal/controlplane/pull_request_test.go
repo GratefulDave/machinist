@@ -516,6 +516,52 @@ func TestTheHoldLabelKeepsAPullRequestOpenUntilItIsRemoved(t *testing.T) {
 	}
 }
 
+func TestNoAgentRepairsAPullRequestOnHold(t *testing.T) {
+	failing := []map[string]string{{"name": "test", "bucket": "fail"}}
+	for name, tc := range map[string]struct {
+		state  string
+		checks []map[string]string
+		reason string
+	}{
+		"failed check": {"CLEAN", failing, ship.StewardCheckFailed},
+		"conflict":     {"DIRTY", nil, ship.StewardMergeConflict},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := watchPull(t)
+			w.pull.source = "https://github.com/owner/repo/issues/12"
+			w.github.SetView(7, view(reviewedSHA, "mergeStateStatus", tc.state))
+			if tc.checks != nil {
+				w.github.SetChecks(tc.checks)
+			}
+			w.github.SetLabels(sourceIssue, "hold")
+			w.want(ship.Waiting, "On hold: issue owner/repo#12")
+			if got := w.look(); got.Outcome != ship.Waiting || got.Message != "" || got.Steward != nil {
+				t.Fatalf("second look = %+v", got)
+			}
+			w.github.SetLabels(sourceIssue)
+			if got := w.look(); got.Steward == nil || got.Steward.Reason != tc.reason {
+				t.Fatalf("look without the label = %+v", got)
+			}
+		})
+	}
+}
+
+func TestAWaitingDraftSaysThatItIsOnHold(t *testing.T) {
+	w := watchPull(t)
+	w.github.SetView(7, view(reviewedSHA, "isDraft", true))
+	w.github.SetLabels(7, "hold")
+	w.want(ship.Waiting, "On hold: the pull request")
+	if w.watch.OnHold == "" {
+		t.Fatal("the watch does not record the hold")
+	}
+	w.github.SetLabels(7)
+	w.now = w.now.Add(10 * time.Minute)
+	w.want(ship.Waiting, "")
+	if w.watch.OnHold != "" {
+		t.Fatalf("still on hold: %q", w.watch.OnHold)
+	}
+}
+
 func TestAJobsSourceIssueIsReadBeforeItsPullRequestMerges(t *testing.T) {
 	f := newFixture(t)
 	f.github.SetBranchPR("machinist/t_1", 7, "OPEN", false)

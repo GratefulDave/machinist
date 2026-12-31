@@ -14,6 +14,8 @@ import (
 // fakeGitHub is one pull request. Each look reads views and checks from the
 // front of their lists, and the last entry repeats.
 type fakeGitHub struct {
+	// hold is what CheckHold answers.
+	hold   error
 	views  []PullRequest
 	checks [][]Check
 	// refuse is what GitHub answers to each merge; "" merges.
@@ -47,6 +49,8 @@ func (f *fakeGitHub) PullRequest(context.Context) (PullRequest, error) {
 	f.viewCount++
 	return pr, nil
 }
+
+func (f *fakeGitHub) CheckHold(context.Context) error { return f.hold }
 
 func (f *fakeGitHub) Checks(context.Context, string) ([]Check, error) {
 	checks := f.checks[min(f.checkCount, len(f.checks)-1)]

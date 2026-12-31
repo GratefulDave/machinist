@@ -24,6 +24,15 @@ type guardedPull struct {
 	store   *tickets.Store
 	ticket  tickets.Ticket
 	stopped bool
+	// approved is the head a person's approval covers, or empty without one.
+	approved string
+}
+
+func (g *guardedPull) CheckHold(ctx context.Context) error {
+	if g.stopped {
+		return errShippingStopped
+	}
+	return g.inner.CheckHold(ctx)
 }
 
 func (g *guardedPull) PullRequest(ctx context.Context) (ship.PullRequest, error) {
@@ -74,6 +83,9 @@ func (g *guardedPull) checkStillShipping(ctx context.Context) error {
 }
 
 func (g *guardedPull) Merge(ctx context.Context, pr ship.PullRequest) (string, error) {
+	if g.approved != "" && pr.HeadRefOid != g.approved {
+		return "", &ship.TransientError{Err: errors.New("the pull request changed after its approval was checked")}
+	}
 	if err := g.checkStillShipping(ctx); err != nil {
 		return "", err
 	}
@@ -172,6 +184,37 @@ func (e *Engine) CheckPRs(ctx context.Context) error {
 			}
 		}
 	}
+	return errors.Join(append(failures, e.keepHoldsDuringRuns(ctx))...)
+}
+
+// keepHoldsDuringRuns keeps the hold of a pull request that a run is working
+// on, because the run may write to it and then fail.
+func (e *Engine) keepHoldsDuringRuns(ctx context.Context) error {
+	if e.PullRequests == nil {
+		return nil
+	}
+	working, err := e.Store.WorkingTicketsWithPRs(ctx)
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, ticket := range working {
+		if hold := ticket.MergeHold; hold.PR == ticket.PRNumber && hold.Reason == "" && hold.Approval == nil {
+			continue
+		}
+		finish, admitted := maintenance.Begin(ctx)
+		if !admitted {
+			break
+		}
+		_, _, err := e.settleHold(ctx, ticket, ticket.PRNumber, "", e.PullRequests(ticket, ticket.PRNumber))
+		finish()
+		if err != nil {
+			failures = append(failures, fmt.Errorf("job %s (%s): %w", ticket.ID, ticket.Repo, err))
+			if ghclient.IsRateLimit(err) || ctx.Err() != nil {
+				break
+			}
+		}
+	}
 	return errors.Join(failures...)
 }
 
@@ -228,8 +271,15 @@ func (e *Engine) checkPR(ctx context.Context, listed tickets.Ticket) error {
 	// is recorded against its newest pull request result. Terminal jobs
 	// (failed or cancelled) only reconcile PR state and never run shipping
 	// checks, auto-merge, or PR Steward.
+	if e.PullRequests == nil {
+		return nil
+	}
+	ticket, approved, err := e.settleHold(ctx, ticket, pr.Number, pr.Head, e.PullRequests(ticket, pr.Number))
+	if err != nil {
+		return fmt.Errorf("job %s (%s): pull request #%d: %w", ticket.ID, listed.Repo, pr.Number, err)
+	}
 	if ticket.State == tickets.StatePRReady && ticket.Shipping != "" {
-		if err := e.lookAt(ctx, ticket, pr.Number); err != nil {
+		if err := e.lookAt(ctx, ticket, pr.Number, approved); err != nil {
 			return fmt.Errorf("job %s (%s): pull request #%d: %w", ticket.ID, listed.Repo, pr.Number, err)
 		}
 	}
@@ -239,9 +289,17 @@ func (e *Engine) checkPR(ctx context.Context, listed tickets.Ticket) error {
 // startWatch is what a job keeps while the control plane waits for the
 // checks of the pull request its run handed over. The run is over, so no
 // runner waits on CI.
-func (e *Engine) startWatch(request protocol.Ship) string {
-	// A Watch is strings, a time and numbers, so it always encodes.
-	body, _ := json.Marshal(ship.NewWatch(e.autoMerge(), request, e.now()))
+func (e *Engine) startWatch(request protocol.Ship, hold tickets.MergeHold) string {
+	watch := ship.NewWatch(e.autoMerge(), request, e.now())
+	if hold.Reason != "" {
+		watch.Hold = hold.Reason
+	}
+	return encodeWatch(watch)
+}
+
+func encodeWatch(watch ship.Watch) string {
+	// A Watch is strings, times and numbers, so it always encodes.
+	body, _ := json.Marshal(watch)
 	return string(body)
 }
 
@@ -249,7 +307,9 @@ func (e *Engine) startWatch(request protocol.Ship) string {
 // the pull request once every check passed, when the watch allows it, and
 // fails the job when a check failed. A check still running waits for the
 // next look.
-func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) error {
+// approved is the head a person's approval covers, which lifts every hold
+// Machinist put on it.
+func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int, approved string) error {
 	if e.PullRequests == nil || ticket.State != tickets.StatePRReady {
 		return nil
 	}
@@ -264,25 +324,29 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 	if watchForLook.BaseBranch == "" && ticket.BaseBranch != "" {
 		watchForLook.BaseBranch = ticket.BaseBranch
 	}
-	autoMergeTurnedOff := !e.autoMerge() && watchForLook.Hold == ""
+	switch hold := ticket.MergeHold; {
+	case approved != "":
+		watchForLook.Hold = ""
+	case hold.PR == number && hold.Reason != "":
+		watchForLook.Hold = hold.Reason
+	}
+	autoMergeTurnedOff := approved == "" && !e.autoMerge() && watchForLook.Hold == ""
 	if autoMergeTurnedOff {
 		// Re-check github.auto_merge on every look so turning it off and
 		// restarting the control plane stops in-flight pull requests from
 		// merging, while still failing the job if a check fails.
-		watchForLook.Hold = "auto-merge is off"
+		watchForLook.Hold = protocol.AutoMergeOff
 	}
-	guarded := &guardedPull{inner: e.PullRequests(ticket, number), store: e.Store, ticket: ticket}
+	guarded := &guardedPull{inner: e.PullRequests(ticket, number), store: e.Store, ticket: ticket, approved: approved}
 	look, err := ship.LookOnce(ctx, guarded, watchForLook, e.now())
 	if guarded.stopped || errors.Is(err, errShippingStopped) {
 		return nil
 	}
 	watchBody := func(next ship.Watch) string {
-		if autoMergeTurnedOff {
+		if autoMergeTurnedOff || approved != "" {
 			next.Hold = watch.Hold
 		}
-		// A Watch contains only strings, numbers, and times from the look.
-		body, _ := json.Marshal(next)
-		return string(body)
+		return encodeWatch(next)
 	}
 	persistWatch := func() error {
 		return e.setShipping(ctx, ticket, tickets.Shipped{Shipping: watchBody(look.Watch), At: e.now()})
@@ -297,6 +361,10 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 			return errors.Join(err, persistWatch())
 		}
 		return err
+	}
+	leftOpen := ""
+	if look.Outcome == ship.CheckFailed || look.Outcome == ship.LeftOpen && watchForLook.Hold == "" {
+		leftOpen = strings.TrimPrefix(look.Log, "left open: ")
 	}
 	if look.Steward != nil {
 		finish, admitted := maintenance.Begin(ctx)
@@ -381,6 +449,14 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 	updated, changed, err := e.setShippingWithResult(ctx, ticket, shipped)
 	if err != nil {
 		return err
+	}
+	if changed && leftOpen != "" {
+		if _, err := e.Store.UpdateMergeHold(ctx, ticket.ID, number, func(hold tickets.MergeHold) (tickets.MergeHold, string) {
+			hold.LeftOpen = leftOpen
+			return hold, ""
+		}); err != nil {
+			return err
+		}
 	}
 	if changed && shipped.Merged && updated.State != tickets.StateCancelled && len(shipped.Triggers) > 0 {
 		e.deliverTriggersBestEffort(ctx, updated.ID)

@@ -19,6 +19,7 @@ import (
 )
 
 type onMergeFakePull struct {
+	engine.NoHold
 	pr       ship.PullRequest
 	checks   []ship.Check
 	mergeSHA string
@@ -152,7 +153,7 @@ func newOnMergeTestEnv(t *testing.T) *onMergeTestEnv {
 			copied := *env.pr
 			return &copied, nil
 		},
-		PullRequests: func(tickets.Ticket, int) ship.GitHub {
+		PullRequests: func(tickets.Ticket, int) engine.PullRequest {
 			return env.pull
 		},
 		Trigger: func(ctx context.Context, req engine.TriggerRequest) (tickets.Ticket, bool, error) {

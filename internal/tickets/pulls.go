@@ -11,21 +11,8 @@ import (
 // request has not yet merged or closed. Once it merges or closes, the job
 // leaves this list.
 func (s *Store) TicketsWithOpenPRs(ctx context.Context) ([]Ticket, error) {
-	rows, err := s.q().QueryContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE state IN (?,?,?) AND COALESCE(pr_number,0)>0 AND COALESCE(pr_state,'') IN ('',?) ORDER BY created_at`,
+	return s.ticketsWhere(ctx, `state IN (?,?,?) AND COALESCE(pr_number,0)>0 AND COALESCE(pr_state,'') IN ('',?) ORDER BY created_at`,
 		StatePRReady, StateFailed, StateCancelled, PROpen)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var found []Ticket
-	for rows.Next() {
-		ticket, err := scanTicket(rows)
-		if err != nil {
-			return nil, err
-		}
-		found = append(found, ticket)
-	}
-	return found, rows.Err()
 }
 
 func tracksOpenPR(state string) bool {
@@ -162,6 +149,10 @@ func (s *Store) SetShipping(ctx context.Context, listed Ticket, shipped Shipped)
 		if err != nil || ticket.State != StatePRReady || ticket.Shipping == "" || !sameTime(ticket.PRStateAt, listed.PRStateAt) {
 			return err
 		}
+		if ticket.Shipping != listed.Shipping && !shipped.Merged {
+			// A person approved the merge meanwhile, which started a new wait.
+			return nil
+		}
 		now := s.now()
 		switch {
 		case shipped.Merged:
@@ -234,7 +225,7 @@ func (s *Store) StewardRequeue(ctx context.Context, listed Ticket, request Stewa
 			return err
 		}
 		updated = ticket
-		if ticket.State != StatePRReady || ticket.Shipping == "" || !sameTime(ticket.PRStateAt, listed.PRStateAt) {
+		if ticket.State != StatePRReady || ticket.Shipping == "" || ticket.Shipping != listed.Shipping || !sameTime(ticket.PRStateAt, listed.PRStateAt) {
 			return nil
 		}
 		attempt := ticket.StewardRetries + 1

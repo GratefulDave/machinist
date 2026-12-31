@@ -108,7 +108,7 @@ func Merge(ctx context.Context, options MergeOptions) error {
 func shipRequest(options MergeOptions) (protocol.Ship, Gate, bool) {
 	request := protocol.Ship{WithoutReview: options.WithoutReview}
 	if !options.AutoMerge {
-		request.Hold = "auto-merge is off"
+		request.Hold = protocol.AutoMergeOff
 	}
 	review, err := ReadReview(options.Control)
 	switch {
@@ -149,7 +149,7 @@ func shipRequest(options MergeOptions) (protocol.Ship, Gate, bool) {
 // its own github.auto_merge, so no step can merge what the settings forbid.
 func Blocker(autoMerge bool, request protocol.Ship) string {
 	if !autoMerge {
-		return "auto-merge is off"
+		return protocol.AutoMergeOff
 	}
 	if request.Hold != "" {
 		return request.Hold
@@ -173,6 +173,15 @@ func Blocker(autoMerge bool, request protocol.Ship) string {
 	default:
 		return mergeBlocker(Review{Verdict: request.Verdict})
 	}
+}
+
+// FoundHold says why the review or the merge gate wants a person to decide, or
+// "" when they do not. It leaves the settings out, which can change.
+func FoundHold(request protocol.Ship) string {
+	if request.Hold == protocol.AutoMergeOff {
+		request.Hold = ""
+	}
+	return Blocker(true, request)
 }
 
 type pullRequestLabel struct {

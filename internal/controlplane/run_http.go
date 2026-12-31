@@ -1,11 +1,13 @@
 package controlplane
 
 import (
+	"errors"
 	"maps"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/engine"
 	"github.com/owainlewis/machinist/internal/sources"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
@@ -52,6 +54,7 @@ type job struct {
 	MergeGateDecision string `json:"merge_gate_decision,omitempty"`
 	MergeGateRisk     string `json:"merge_gate_risk,omitempty"`
 	MergeGateReason   string `json:"merge_gate_reason,omitempty"`
+	tickets.MergeView
 	// CurrentStep is the preset step a running job is on, or empty.
 	CurrentStep string `json:"current_step"`
 	// Tokens and CostUSD add up what the job's ended runs reported. CostUSD is
@@ -115,6 +118,7 @@ func (s *Server) buildJob(ticket tickets.Ticket, runs []tickets.Run, key, curren
 		MergeGateDecision: ticket.MergeGateDecision,
 		MergeGateRisk:     ticket.MergeGateRisk,
 		MergeGateReason:   ticket.MergeGateReason,
+		MergeView:         ticket.MergeView,
 		CreatedBy:         ticket.CreatedBy,
 		CreatedAt:         ticket.CreatedAt,
 		UpdatedAt:         ticket.UpdatedAt,
@@ -275,6 +279,35 @@ func (s *Server) cancelJob(w http.ResponseWriter, r *http.Request, tokenName str
 	}
 	actorID, actorName := s.actorInfo(r, tokenName)
 	s.audit(r, "job.cancelled", actorID, actorName, ticket.ID, "succeeded")
+	s.writeJob(w, r, http.StatusOK, ticket)
+}
+
+// mergeJob approves merging the job's pull request at the head the person saw.
+func (s *Server) mergeJob(w http.ResponseWriter, r *http.Request, name string) {
+	var request struct {
+		HeadSHA string `json:"head_sha"`
+	}
+	if !decodeJSON(w, r, maxRequestBytes, &request) {
+		return
+	}
+	if request.HeadSHA == "" {
+		writeError(w, http.StatusBadRequest, errors.New("head_sha is required"))
+		return
+	}
+	ticket, err := s.engine.ApproveMerge(r.Context(), r.PathValue("id"), name, request.HeadSHA)
+	switch {
+	case errors.Is(err, tickets.ErrCannotMerge):
+		writeError(w, http.StatusConflict, err)
+		return
+	case errors.Is(err, engine.ErrGitHub):
+		writeError(w, http.StatusBadGateway, err)
+		return
+	case err != nil:
+		writeTicketError(w, err)
+		return
+	}
+	actorID, actorName := s.actorInfo(r, name)
+	s.audit(r, "merge.approved", actorID, actorName, ticket.ID, "succeeded")
 	s.writeJob(w, r, http.StatusOK, ticket)
 }
 

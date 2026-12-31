@@ -211,7 +211,7 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		AutoMerge:      machinistConfig.GitHub.AutoMerges(),
 		StewardRetries: machinistConfig.GitHub.StewardRetryLimit(),
 		FindPR:         findPR(client),
-		PullRequests: func(ticket tickets.Ticket, number int) ship.GitHub {
+		PullRequests: func(ticket tickets.Ticket, number int) engine.PullRequest {
 			return pullRequest{client: client, repository: ticket.Repo, number: number, source: ticket.SourceURL}
 		},
 		Reviews: humanReviews(client),
@@ -485,7 +485,7 @@ func findPR(client *ghclient.Client) engine.PRFinder {
 		if err != nil || found == nil {
 			return nil, err
 		}
-		pr := &engine.PR{Number: found.Number, Closed: found.State == ghclient.StateClosed, Merged: found.State == ghclient.StateMerged, OpenedAt: found.CreatedAt}
+		pr := &engine.PR{Number: found.Number, Closed: found.State == ghclient.StateClosed, Merged: found.State == ghclient.StateMerged, OpenedAt: found.CreatedAt, Head: found.Head}
 		if pr.Merged {
 			pr.ChangedAt = found.MergedAt
 			pr.MergeSHA = found.MergeSHA
@@ -551,7 +551,7 @@ func (p pullRequest) Merge(ctx context.Context, pr ship.PullRequest) (string, er
 	if latest.BaseRefName != pr.BaseRefName || latest.ReviewDecision == ghclient.ReviewChangesRequested || latest.IsDraft {
 		return "", errors.New("the pull request changed just before the merge")
 	}
-	if err := p.checkHold(ctx); err != nil {
+	if err := p.CheckHold(ctx); err != nil {
 		return "", err
 	}
 	sha, err := p.client.MergePR(ctx, p.repository, p.number, pr.HeadRefOid)
@@ -559,7 +559,7 @@ func (p pullRequest) Merge(ctx context.Context, pr ship.PullRequest) (string, er
 }
 
 func (p pullRequest) UpdateBranch(ctx context.Context) error {
-	if err := p.checkHold(ctx); err != nil {
+	if err := p.CheckHold(ctx); err != nil {
 		return err
 	}
 	return githubAnswer(p.client.UpdateBranch(ctx, p.repository, p.number))
@@ -571,37 +571,76 @@ const holdLabel = "hold"
 
 var githubIssue = regexp.MustCompile(`^https?://github\.com/([^/]+/[^/]+)/issues/(\d+)`)
 
-// checkHold reads the labels again each time. Labels it cannot read count as a
-// hold.
-func (p pullRequest) checkHold(ctx context.Context) error {
-	if err := p.checkLabels(ctx, "the pull request", p.repository, p.number); err != nil {
-		return err
-	}
-	match := githubIssue.FindStringSubmatch(p.source)
-	if match == nil {
-		return nil
-	}
-	number, err := strconv.Atoi(match[2])
-	if err != nil {
-		return &ship.OnHoldError{Reason: "the labels of " + p.source + " could not be read"}
-	}
-	return p.checkLabels(ctx, "issue "+match[1]+"#"+match[2], match[1], number)
+// labelled is an issue or pull request where a person can set the hold label.
+type labelled struct {
+	name       string
+	repository string
+	number     int
 }
 
-func (p pullRequest) checkLabels(ctx context.Context, name, repository string, number int) error {
-	issue, err := p.client.Issue(ctx, repository, number)
+func (p pullRequest) labelled() []labelled {
+	places := []labelled{{"the pull request", p.repository, p.number}}
+	if match := githubIssue.FindStringSubmatch(p.source); match != nil {
+		// A number too large to read stays 0, whose labels cannot be read.
+		number, _ := strconv.Atoi(match[2])
+		places = append(places, labelled{"issue " + match[1] + "#" + match[2], match[1], number})
+	}
+	return places
+}
+
+// holdLabels lists the hold labels on place. Labels it cannot read count as a
+// hold.
+func (p pullRequest) holdLabels(ctx context.Context, place labelled) ([]string, error) {
+	issue, err := p.client.Issue(ctx, place.repository, place.number)
 	if ghclient.IsTransient(err) {
-		return &ship.TransientError{Err: err}
+		return nil, &ship.TransientError{Err: err}
 	}
 	if err != nil || issue.Labels == nil {
-		return &ship.OnHoldError{Reason: "the labels of " + name + " could not be read"}
+		return nil, &ship.OnHoldError{Reason: "the labels of " + place.name + " could not be read"}
 	}
+	var holds []string
 	for _, label := range issue.Labels {
 		if strings.EqualFold(label.Name, holdLabel) {
-			return &ship.OnHoldError{Reason: fmt.Sprintf("%s has the label %q", name, holdLabel)}
+			holds = append(holds, label.Name)
+		}
+	}
+	return holds, nil
+}
+
+// CheckHold reads the labels again each time.
+func (p pullRequest) CheckHold(ctx context.Context) error {
+	for _, place := range p.labelled() {
+		holds, err := p.holdLabels(ctx, place)
+		if err != nil {
+			return err
+		}
+		if len(holds) > 0 {
+			return &ship.OnHoldError{Reason: fmt.Sprintf("%s has the label %q", place.name, holdLabel)}
 		}
 	}
 	return nil
+}
+
+// RemoveHold takes the hold label off the pull request and its source issue.
+func (p pullRequest) RemoveHold(ctx context.Context) error {
+	var failures []error
+	for _, place := range p.labelled() {
+		holds, err := p.holdLabels(ctx, place)
+		for _, label := range holds {
+			err = errors.Join(err, githubAnswer(p.client.RemoveLabel(ctx, place.repository, place.number, label)))
+		}
+		failures = append(failures, err)
+	}
+	return errors.Join(failures...)
+}
+
+func (p pullRequest) Body(ctx context.Context) (string, error) {
+	body, err := p.client.PRBody(ctx, p.repository, p.number)
+	return body, githubAnswer(err)
+}
+
+func (p pullRequest) SetBody(ctx context.Context, body string) error {
+	return githubAnswer(p.client.SetPRBody(ctx, p.repository, p.number, body))
 }
 
 // githubAnswer turns a ghclient failure from Merge or UpdateBranch into either
@@ -697,6 +736,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /machinist/jobs/{id}/cancel", s.requireScope(tickets.ScopeRun, s.cancelJob))
 	mux.HandleFunc("POST /machinist/jobs/{id}/rerun", s.requireScope(tickets.ScopeRun, admitWork(s.rerunJob)))
 	mux.HandleFunc("POST /machinist/jobs/{id}/approve", s.requireScope(tickets.ScopeRun, admitWork(s.approveJob)))
+	mux.HandleFunc("POST /machinist/jobs/{id}/merge", s.requirePerson(tickets.ScopeRun, admitWork(s.mergeJob)))
 	mux.HandleFunc("POST /machinist/jobs/{id}/deny", s.requireScope(tickets.ScopeRun, s.denyJob))
 	mux.HandleFunc("POST /api/v1/runners/poll", s.requireRunner(s.poll))
 	mux.HandleFunc("GET /api/v1/runners", s.requireScope(tickets.ScopeRead, s.listRunners))

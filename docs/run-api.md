@@ -34,6 +34,7 @@ The reply is the job, with `201` when it was created and `200` when the key alre
 | `GET /machinist/jobs` | Lists the newest jobs. `?repo=owner/name` and `?source=linear` (or `?source=github`) filter them |
 | `GET /machinist/jobs/{id}` | Returns one job, including any direct triggered `children` |
 | `POST /machinist/jobs/{id}/approve` | Approves a job paused at a gate (`state: "waiting"`) so it resumes from the next step. Optional JSON body `{"reason": "..."}` (trimmed, max 1024 bytes). Requires `run` scope (`403` for `read` tokens or `viewer` users); returns `409` if the job is not `waiting` or the gate can no longer be resumed |
+| `POST /machinist/jobs/{id}/merge` | Approves merging the job's pull request. Body `{"head_sha": "..."}`, the `head_sha` the person was shown; another current head returns `409`. It lifts a stored hold and removes the `hold` label, also when `github.auto_merge` is off. The pull request then merges once its checks pass, never before. The approval ends when the pull request's own change is altered, but not when its base branch is merged in. Only a session of the web app may call it: every bearer token gets `403`. `502` means the approval is saved but a `hold` label is still there; send it again |
 | `POST /machinist/jobs/{id}/deny` | Denies a job paused at a gate (`state: "waiting"`), cancelling it. Optional JSON body `{"reason": "..."}` (trimmed, max 1024 bytes). Requires `run` scope (`403` for `read` tokens or `viewer` users); returns `409` if the job is not `waiting` |
 | `POST /machinist/jobs/{id}/cancel` | Stops a `queued`, `running`, or `waiting` job. Its pull request stays open |
 | `POST /machinist/jobs/{id}/rerun` | Runs an ended job again, on the same branch, and returns it. Returns `409` while the job is `queued`, `running`, or `waiting` |
@@ -92,6 +93,7 @@ A job looks like this:
 | `tokens` | Tokens the job's runs used, added up. It counts a run once the run ends |
 | `cost_usd` | What the job's runs cost in US dollars, added up as runs end. `null` until a run reports a cost. Some harnesses report tokens but no cost |
 | `pr_number`, `pr_state` | The job's pull request, once it has one |
+| `can_merge`, `merge_state`, `head_sha`, `approved_by` | Whether `merge` would do something now, and `ready`, `waiting for CI`, `merged`, `held: <reason>` or `cannot merge: <reason>` (empty without a pull request). `head_sha` is the newest head commit seen and `approved_by` who approved merging it. Both are left out when unknown |
 | `merge_gate_decision`, `merge_gate_risk`, `merge_gate_reason` | The merge gate's judgment (`approve` or `human_review`, risk `low`/`medium`/`high`, and reason), when a merge gate ran. Left out when no merge gate ran |
 | `created_by` | The token or source that started the job |
 | `created_at` | When the job was made |

@@ -18,7 +18,6 @@ import (
 	"github.com/owainlewis/machinist/internal/maintenance"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
-	"github.com/owainlewis/machinist/internal/ship"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
 
@@ -48,6 +47,8 @@ type PR struct {
 	ChangedAt time.Time
 	// OpenedAt is when it was opened, if GitHub said.
 	OpenedAt time.Time
+	// Head is its head commit, if GitHub said.
+	Head string
 }
 
 // BotEmail is the commit author email of every agent run.
@@ -57,7 +58,7 @@ func BotEmail(handle string) string { return handle + "@users.noreply.github.com
 type PRFinder func(ctx context.Context, repository, branch string) (*PR, error)
 
 // PullRequests returns what watching one pull request of a job needs.
-type PullRequests func(ticket tickets.Ticket, number int) ship.GitHub
+type PullRequests func(ticket tickets.Ticket, number int) PullRequest
 
 // ReviewReader returns the reviews people submitted on a pull request up to
 // until (when non-zero), leaving out bots' and post-merge reviews.
@@ -838,8 +839,12 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 		if pr != nil && ticket.PRNumber == 0 {
 			transition.FirstPR = e.firstPR(ticket, pr.Number)
 		}
-		if transition.State == tickets.StatePRReady && completion.Ship != nil {
-			transition.Shipping = e.startWatch(*completion.Ship)
+		if pr != nil && !pr.Merged && !pr.Closed {
+			hold := holdAfterRun(ticket, pr.Number, completion.Ship)
+			transition.MergeHold = &hold
+			if transition.State == tickets.StatePRReady && completion.Ship != nil {
+				transition.Shipping = e.startWatch(*completion.Ship, hold)
+			}
 		}
 		if completion.Ship != nil && (transition.State == tickets.StatePRReady || transition.State == tickets.StateDone) {
 			transition.MergeGate = mergeGateOf(*completion.Ship)

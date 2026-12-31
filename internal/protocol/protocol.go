@@ -109,6 +109,10 @@ func (c *Checkpoint) SizeBytes() int {
 	return total
 }
 
+// AutoMergeOff is the Ship.Hold of a run that may not merge because of the
+// settings, not because of what it found.
+const AutoMergeOff = "auto-merge is off"
+
 // ShipFile is where machinist merge leaves the Ship for the control plane, in
 // the control directory.
 const ShipFile = "ship.json"

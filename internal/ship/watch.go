@@ -84,6 +84,8 @@ type GitHub interface {
 	// an OnHoldError while a person holds the pull request.
 	Merge(ctx context.Context, pr PullRequest) (string, error)
 	UpdateBranch(ctx context.Context) error
+	// CheckHold returns an OnHoldError while a person holds the pull request.
+	CheckHold(ctx context.Context) error
 }
 
 // OnHoldError means a person holds the pull request, so LookOnce keeps waiting
@@ -153,6 +155,8 @@ type Watch struct {
 	Approval string `json:"approval,omitempty"`
 	// OnHold is the hold the person was last told about.
 	OnHold string `json:"on_hold,omitempty"`
+	// HoldChecked is when a waiting draft was last checked for a hold.
+	HoldChecked time.Time `json:"hold_checked,omitzero"`
 }
 
 // NewWatch starts watching a pull request a run handed over. autoMerge is
@@ -235,6 +239,32 @@ type Look struct {
 // adopting a branch update's new head), Look.Outcome is Waiting with the
 // updated Watch so the caller persists it before retrying.
 func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (Look, error) {
+	look, err := lookOnce(ctx, github, watch, now)
+	if err != nil || look.Steward == nil {
+		return look, err
+	}
+	// No agent repairs a pull request that a person holds.
+	return unlessOnHold(ctx, github, look, look.Watch, look.Steward.PRURL)
+}
+
+// holdInterval is how often a waiting draft is checked for a hold, which the
+// merge queue skips.
+const holdInterval = 10 * time.Minute
+
+// unlessOnHold is look, or a wait with watch while a person holds the pull
+// request.
+func unlessOnHold(ctx context.Context, github GitHub, look Look, watch Watch, url string) (Look, error) {
+	err := github.CheckHold(ctx)
+	if hold := (*OnHoldError)(nil); errors.As(err, &hold) {
+		return waitingOnHold(url, watch, hold.Reason), nil
+	}
+	if err != nil {
+		return waiting(watch), err
+	}
+	return look, nil
+}
+
+func lookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (Look, error) {
 	pr, err := github.PullRequest(ctx)
 	if err != nil {
 		return Look{}, err
@@ -324,7 +354,12 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 	if (pr.IsDraft || deferred(checks)) && watch.Hold == "" && pr.ReviewDecision != changesRequested {
 		// GitHub refuses to merge a draft, and the merge queue may defer the
 		// checks of any head until its turn.
-		return waitingForChecks(watch, approval), nil
+		if now.Sub(watch.HoldChecked) < holdInterval {
+			return waitingForChecks(watch, approval), nil
+		}
+		held := watch
+		held.HoldChecked, watch.HoldChecked, watch.OnHold = now, now, ""
+		return unlessOnHold(ctx, github, waitingForChecks(watch, approval), held, pr.URL)
 	}
 	missing := absent(watch.Seen, names)
 	switch {
@@ -374,7 +409,7 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 			return waiting(watch), err
 		}
 		if hold := (*OnHoldError)(nil); errors.As(err, &hold) {
-			return waitingOnHold(pr, watch, hold.Reason), nil
+			return waitingOnHold(pr.URL, watch, hold.Reason), nil
 		}
 		refused := "GitHub refused the merge: " + err.Error()
 		// Another pull request can land between the look and the merge,
@@ -416,7 +451,7 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 			return waiting(watch), err
 		}
 		if hold := (*OnHoldError)(nil); errors.As(err, &hold) {
-			return waitingOnHold(pr, watch, hold.Reason), nil
+			return waitingOnHold(pr.URL, watch, hold.Reason), nil
 		}
 		updateDetail := "GitHub could not update the branch: " + err.Error()
 		if isConflictError(err) {
@@ -528,13 +563,13 @@ func waitingForChecks(watch Watch, approval Check) Look {
 }
 
 // waitingOnHold tells the person once why the pull request does not merge yet.
-func waitingOnHold(pr PullRequest, watch Watch, reason string) Look {
+func waitingOnHold(url string, watch Watch, reason string) Look {
 	told := watch.OnHold == reason
 	// A hold can last for days, so an earlier wait on GitHub must not count.
 	watch.OnHold, watch.UnknownSince = reason, time.Time{}
 	look := waiting(watch)
 	if !told {
-		look.Message = fmt.Sprintf("On hold: %s. %s", reason, pr.URL)
+		look.Message = fmt.Sprintf("On hold: %s. %s", reason, url)
 	}
 	return look
 }

@@ -205,6 +205,18 @@ func (s *Server) requireScope(wantScope string, next authenticatedHandler) http.
 	}
 }
 
+// requirePerson lets a person signed in to the web app through, and no token
+// that an agent, a runner or a script sends.
+func (s *Server) requirePerson(wantScope string, next authenticatedHandler) http.HandlerFunc {
+	return s.requireScope(wantScope, func(w http.ResponseWriter, r *http.Request, name string) {
+		if p, ok := principalFromRequest(r); !ok || !p.ViaCookie {
+			writeError(w, http.StatusForbidden, errors.New("only a person signed in to the web app can do this"))
+			return
+		}
+		next(w, r, name)
+	})
+}
+
 // requireRunner lets a runner's bearer token through. Session cookies are
 // ignored on runner endpoints so human sessions can never act as runners.
 func (s *Server) requireRunner(next authenticatedHandler) http.HandlerFunc {

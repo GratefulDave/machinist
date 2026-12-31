@@ -651,7 +651,16 @@ open for a person:
 - Neither the pull request nor the GitHub issue its job came from has the label `hold`. The
   labels are read again right before each merge or branch update, and labels that cannot be
   read count as a hold. The job says once that it is on hold, and the pull request stays
-  watched and can merge after a person removes the label.
+  watched and can merge after a person removes the label. Until then a failed check or a
+  conflict starts no agent.
+
+A pull request that the review or the merge gate held stays held until a person decides. The
+first reason is kept on the job, so a later run on the same pull request cannot lift it, even
+when it finds nothing or fails. A new pull request of the job starts without it. The
+control plane also writes the hold into the pull request's text, as a line that starts
+`**Overall:** Held for human review.`, because a merge queue may read it there. A person lifts
+the hold by merging on GitHub, or with
+[`POST /machinist/jobs/{id}/merge`](run-api.md#follow-and-decide-a-job).
 
 The merge names the head commit whose checks passed, so GitHub refuses any other. A branch
 that fell behind its base is updated, up to three times, and every check must pass again on

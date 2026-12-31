@@ -35,9 +35,13 @@ type fixture struct {
 }
 
 func newFixture(t *testing.T) *fixture {
-	github := fakegh.Install(t, testConfig().GitHub.Handle)
 	t.Helper()
-	store := openTestStore(t)
+	return newFixtureOn(t, openTestStore(t))
+}
+
+func newFixtureOn(t *testing.T, store *tickets.Store) *fixture {
+	t.Helper()
+	github := fakegh.Install(t, testConfig().GitHub.Handle)
 	server, err := New(testConfig(), store, testFactory(), "v1.2.3", io.Discard)
 	if err != nil {
 		t.Fatal(err)

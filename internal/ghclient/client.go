@@ -366,6 +366,47 @@ func (c *Client) Issue(ctx context.Context, repository string, number int) (Issu
 	return issue, decode("read issue", output, &issue)
 }
 
+// RemoveLabel takes a label off an issue or PR. A label that is not there is
+// fine.
+func (c *Client) RemoveLabel(ctx context.Context, repository string, number int, label string) error {
+	if err := validRepository(repository); err != nil {
+		return err
+	}
+	_, err := c.run(ctx, repository, "remove label", nil, "api", "--method", "DELETE", fmt.Sprintf("repos/%s/issues/%d/labels/%s", repository, number, url.PathEscape(label)))
+	if IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+// PRBody reads the text of a PR.
+func (c *Client) PRBody(ctx context.Context, repository string, number int) (string, error) {
+	if err := validRepository(repository); err != nil {
+		return "", err
+	}
+	output, err := c.run(ctx, repository, "read pull request text", nil, "api", "--method", "GET", fmt.Sprintf("repos/%s/pulls/%d", repository, number))
+	if err != nil {
+		return "", err
+	}
+	var pr struct {
+		Body string `json:"body"`
+	}
+	return pr.Body, decode("read pull request text", output, &pr)
+}
+
+// SetPRBody replaces the text of a PR.
+func (c *Client) SetPRBody(ctx context.Context, repository string, number int, body string) error {
+	if err := validRepository(repository); err != nil {
+		return err
+	}
+	input, err := json.Marshal(map[string]string{"body": body})
+	if err != nil {
+		return err
+	}
+	_, err = c.run(ctx, repository, "write pull request text", input, "api", "--method", "PATCH", fmt.Sprintf("repos/%s/pulls/%d", repository, number), "--input", "-")
+	return err
+}
+
 // PostComment adds a comment to an issue or PR.
 func (c *Client) PostComment(ctx context.Context, repository string, number int, body string) error {
 	if err := validRepository(repository); err != nil {
@@ -389,6 +430,7 @@ type PRRef struct {
 	CreatedAt time.Time
 	// MergeSHA is the commit SHA landed on the base branch when State is StateMerged.
 	MergeSHA string
+	Head     string
 }
 
 // FindPR returns the open PR for a branch, or otherwise the newest. PRs from
@@ -397,7 +439,7 @@ func (c *Client) FindPR(ctx context.Context, repository, branch string) (*PRRef,
 	if err := validRepository(repository); err != nil {
 		return nil, err
 	}
-	output, err := c.run(ctx, repository, "find PR", nil, "pr", "list", "--repo", repository, "--head", branch, "--state", "all", "--limit", "100", "--json", "number,state,isCrossRepository,mergedAt,closedAt,createdAt,mergeCommit")
+	output, err := c.run(ctx, repository, "find PR", nil, "pr", "list", "--repo", repository, "--head", branch, "--state", "all", "--limit", "100", "--json", "number,state,isCrossRepository,mergedAt,closedAt,createdAt,mergeCommit,headRefOid")
 	if err != nil {
 		return nil, err
 	}
@@ -408,6 +450,7 @@ func (c *Client) FindPR(ctx context.Context, repository, branch string) (*PRRef,
 		MergedAt          *time.Time `json:"mergedAt"`
 		ClosedAt          *time.Time `json:"closedAt"`
 		CreatedAt         *time.Time `json:"createdAt"`
+		Head              string     `json:"headRefOid"`
 		MergeCommit       *struct {
 			OID string `json:"oid"`
 		} `json:"mergeCommit"`
@@ -420,7 +463,7 @@ func (c *Client) FindPR(ctx context.Context, repository, branch string) (*PRRef,
 		if candidate.IsCrossRepository {
 			continue
 		}
-		reference := &PRRef{Number: candidate.Number, State: candidate.State}
+		reference := &PRRef{Number: candidate.Number, State: candidate.State, Head: candidate.Head}
 		if candidate.MergedAt != nil {
 			reference.MergedAt = *candidate.MergedAt
 		}

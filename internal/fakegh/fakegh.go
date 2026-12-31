@@ -139,6 +139,15 @@ case "$method $endpoint" in
 "GET repos/"*"/pulls/"*"/reviews"*)
   number=$(printf %%s "$endpoint" | sed -n 's/.*pulls\/\([0-9]*\)\/reviews.*/\1/p')
   show "$dir/reviews-$number" '[[]]';;
+"GET repos/"*"/pulls/"*)
+  show "$dir/pr-text-${endpoint##*/}" '{"body":""}';;
+"PATCH repos/"*"/pulls/"*)
+  cat > "$dir/pr-text-${endpoint##*/}"
+  echo '{}';;
+"DELETE repos/"*"/issues/"*"/labels/"*)
+  number=$(printf %%s "$endpoint" | sed -n 's/.*issues\/\([0-9]*\)\/labels.*/\1/p')
+  echo '{"title":"An issue","body":"The issue text","labels":[]}' > "$dir/issue-$number"
+  echo '[]';;
 "GET repos/"*"/branches/"*) show "$dir/branch" '{"protected":true}';;
 "GET repos/"*"/commits/"*)
   sha=${endpoint##*/}
@@ -251,6 +260,26 @@ func (g *GitHub) SetLabels(number int, names ...string) {
 		labels = append(labels, map[string]string{"name": name})
 	}
 	g.write("issue-"+strconv.Itoa(number), map[string]any{"title": "An issue", "body": "The issue text", "labels": labels})
+}
+
+// SetPRText sets the text of a PR.
+func (g *GitHub) SetPRText(number int, body string) {
+	g.t.Helper()
+	g.write("pr-text-"+strconv.Itoa(number), map[string]string{"body": body})
+}
+
+// PRText is the text of a PR now.
+func (g *GitHub) PRText(number int) string {
+	g.t.Helper()
+	var pr struct {
+		Body string `json:"body"`
+	}
+	if raw := g.read("pr-text-" + strconv.Itoa(number)); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &pr); err != nil {
+			g.t.Fatal(err)
+		}
+	}
+	return pr.Body
 }
 
 // SetIssuePR makes an issue number belong to a PR.

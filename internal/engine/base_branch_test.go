@@ -45,7 +45,7 @@ func TestPRStewardTargetsCustomBaseBranch(t *testing.T) {
 				checks: tc.checks,
 			}
 			e.FindPR = func(_ context.Context, _, _ string) (*PR, error) { return &PR{Number: 42}, nil }
-			e.PullRequests = func(tickets.Ticket, int) ship.GitHub { return pull }
+			e.PullRequests = func(tickets.Ticket, int) PullRequest { return pull }
 			log := &bytes.Buffer{}
 			e.Log = log
 

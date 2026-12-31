@@ -527,7 +527,7 @@ func isWaitingForCI(ticket tickets.Ticket) bool {
 	if err := json.Unmarshal([]byte(raw), &watch); err != nil {
 		return false
 	}
-	return watch.Hold == ""
+	return watch.Hold == "" || ticket.MergeHold.Approval != nil
 }
 
 // mcpJobState maps a ticket to its MCP job state, distinguishing pr_ready jobs
