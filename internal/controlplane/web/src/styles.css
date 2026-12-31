@@ -321,7 +321,6 @@ span.retry-as-new { display: inline-flex; }
 .job-facts dd { display: flex; min-height: 20px; align-items: center; margin: 0; font-size: 13px; line-height: 20px; }
 .job-facts a { color: var(--info); }
 .job-facts a:hover { text-decoration: underline; }
-.job-facts dd:has(.merge-action) { flex-direction: column; align-items: flex-start; }
 .job-facts .job-source { display: inline-flex; align-items: center; gap: 8px; }
 .job-facts .job-source a { display: inline-flex; align-items: center; gap: 2px; }
 .job-inputs { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -360,23 +359,6 @@ span.retry-as-new { display: inline-flex; }
 .merge-gate-decision-approved svg { color: var(--success); }
 .merge-gate-decision-review svg { color: var(--warning); }
 .merge-gate-reason { margin: 0; }
-.merge-confidence { display: flex; flex-direction: column; gap: 8px; }
-.merge-confidence[data-band="low"] { border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
-.merge-confidence[data-band="medium"] { border-color: color-mix(in srgb, var(--warning) 45%, var(--border)); }
-.merge-confidence { max-width: 96ch; }
-.merge-confidence p { margin: 0; }
-.merge-confidence-overall { font-size: 15px; font-weight: 600; line-height: 1.5; }
-.merge-confidence .merge-action { margin-top: 0; }
-.merge-confidence table { width: 100%; border-collapse: collapse; font-size: 13px; line-height: 1.55; }
-.merge-confidence th, .merge-confidence td { padding: 8px 12px 8px 0; border-top: 1px solid var(--border); text-align: left; vertical-align: top; }
-.merge-confidence thead th { border-top: 0; color: var(--faint); font-size: 11.5px; font-weight: 500; }
-.merge-confidence tbody th { width: 11em; font-weight: 600; }
-.merge-confidence th:nth-child(2), .merge-confidence td:nth-child(2) { width: 1%; text-align: center; white-space: nowrap; }
-.merge-confidence td:last-child { padding-right: 0; overflow-wrap: anywhere; }
-@media (max-width: 560px) {
-  .merge-confidence th, .merge-confidence td { padding-right: 8px; }
-  .merge-confidence tbody th { width: 7em; }
-}
 .chained-pipelines { position: relative; display: flex; flex-direction: column; gap: 10px; margin-top: -8px; padding-left: 20px; }
 .chained-pipelines::before { position: absolute; top: 0; bottom: 18px; left: 8px; width: 1.5px; background: linear-gradient(180deg, var(--border), color-mix(in srgb, var(--info) 40%, var(--border))); content: ""; }
 .chained-connector { position: absolute; top: -12px; left: 8px; width: 1.5px; height: 14px; background: var(--border); }

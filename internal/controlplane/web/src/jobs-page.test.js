@@ -65,7 +65,8 @@ test("Board caps Done to 20 cards, keeps Queued and Running uncapped, and jumps 
     source: i % 2 === 0 ? "linear" : "api",
     minutesAgo: i,
   }));
-  Object.assign(finished[1], { pr_number: 7, pr_state: "open", merge_state: "ready", can_merge: true, head_sha: "abc" });
+  Object.assign(finished[1], { pr_number: 7, pr_state: "open", merge_state: "ready", can_merge: true, head_sha: "abc", assessed: true });
+  Object.assign(finished[2], { pr_number: 8, pr_state: "open", merge_state: "ready", can_merge: true, head_sha: "def" });
   const all = [...finished, ...running, ...queued];
   const runningSet = new Set(running.map(ticket => ticket.id));
   const runners = [{ name: "runner-1", jobs: running.map(ticket => ({ ticket_id: ticket.id, step: "work" })) }];
@@ -154,6 +155,8 @@ test("Board caps Done to 20 cards, keeps Queued and Running uncapped, and jumps 
   assert.match(document.querySelector(".board-column-summary").textContent, /Showing 20 of 215/);
 
   assert.equal(document.querySelector('#board-done').closest("section").querySelector(".board-card .merge-action button")?.textContent, "Merge", "a card with an open pull request offers Merge");
+  const unknown = [...document.querySelectorAll(".board-card .merge-action a")].filter(link => link.textContent === "Review");
+  assert.deepEqual(unknown.map(link => link.getAttribute("href")), [`#/jobs/${finished[2].id}`], "a card without an assessment opens the job instead");
   for (const label of ["Merge", "Confirm: merge"]) {
     await act(async () => [...document.querySelectorAll(".merge-action button")].find(button => button.textContent === label).click());
   }

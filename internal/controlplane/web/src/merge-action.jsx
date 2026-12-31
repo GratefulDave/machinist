@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { GitMerge, LoaderCircle } from "lucide-react";
+import { ArrowUpRight, GitMerge, LoaderCircle, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { api, SignedOutError } from "./api.js";
 import { jobHref } from "./routes.js";
@@ -44,7 +44,9 @@ function mergeNote({ can_merge: canMerge, merge_state: state, approved_by: appro
 
 // MergeAction is a job's Merge button with an in-page confirmation. The server
 // says whether the pull request can merge and why not.
-export function MergeAction({ ticket, canRun, holdShown, compact, onDone, onSignedOut }) {
+// `unassessed` says Merge Confidence should be here and is not, and
+// `reviewHref` is the pull request to read first.
+export function MergeAction({ ticket, canRun, holdShown, unassessed, reviewHref, compact, onDone, onSignedOut }) {
   const [sent, setSent] = useState(null);
   const [confirming, setConfirming] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -60,12 +62,21 @@ export function MergeAction({ ticket, canRun, holdShown, compact, onDone, onSign
   }, [confirming]);
   // Newer job data replaces what the last request answered, and withdraws a
   // confirmation asked about what it no longer shows.
-  useEffect(() => { setSent(null); setConfirming(null); }, [ticket.can_merge, ticket.merge_state, ticket.head_sha, ticket.approved_by]);
+  useEffect(() => { setSent(null); setConfirming(null); }, [ticket.can_merge, ticket.merge_state, ticket.head_sha, ticket.approved_by, unassessed]);
   const job = { ...ticket, ...sent };
-  if (!job.merge_state) return null;
-  const state = job.merge_state;
+  const state = job.merge_state || "";
   const offered = canRun && job.can_merge && !!job.head_sha;
-  const label = state.startsWith("held: ") ? "Approve and merge" : state === "waiting for CI" ? "Merge when CI passes" : "Merge";
+  const waiting = state === "waiting for CI";
+  const label = unassessed ? `Merge without assessment${waiting ? " when CI passes" : ""}`
+    : state.startsWith("held: ") ? "Approve and merge" : waiting ? "Merge when CI passes" : "Merge";
+  // A held or unassessed pull request is read before it is merged.
+  const reviewFirst = unassessed || state.startsWith("held: ");
+  const review = reviewHref && <Button asChild size="sm" variant={reviewFirst ? "default" : "outline"}>
+    <a href={reviewHref} target="_blank" rel="noopener noreferrer">Review PR #{ticket.pr_number}<ArrowUpRight className="size-3.5" aria-hidden="true" /></a>
+  </Button>;
+  if (!state) return review ? <div className="merge-action"><div className="merge-buttons">{review}</div></div> : null;
+  const look = unassessed ? { variant: "outline", className: "merge-unassessed" } : { variant: reviewFirst && review ? "outline" : "default" };
+  const Mark = unassessed ? TriangleAlert : GitMerge;
   const { problems, held } = state.startsWith("held: ") ? holdText(state, holdShown) : { problems: "", held: "" };
   const note = mergeNote(job, held);
 
@@ -107,16 +118,24 @@ export function MergeAction({ ticket, canRun, holdShown, compact, onDone, onSign
       // One line on a card; the job page has the whole text.
       ? <a className="merge-problems-line" href={jobHref(ticket.id)} title={problems}>The review found open problems: {problems}</a>
       : <div className="merge-problems">
-        <strong>The review found open problems:</strong>
+        <strong><TriangleAlert className="size-3.5" aria-hidden="true" />The review found open problems:</strong>
         <p>{problems}</p>
       </div>)}
-    {offered && !confirming && <Button ref={trigger} size="sm" onClick={() => { setError(""); setConfirming({ head_sha: job.head_sha, merge_state: job.merge_state }); }}><GitMerge className="size-3.5" aria-hidden="true" />{label}</Button>}
+    {(review || (offered && !confirming)) && <div className="merge-buttons">
+      {reviewFirst && review}
+      {/* A card does not know the assessment unless the server says so, so it
+          sends the person to the job page, where the panel decides. */}
+      {offered && compact && !ticket.assessed && <Button asChild size="sm" variant="outline"><a href={jobHref(ticket.id)}>Review</a></Button>}
+      {offered && !confirming && !(compact && !ticket.assessed) && <Button ref={trigger} size="sm" {...look} onClick={() => { setError(""); setConfirming({ head_sha: job.head_sha, merge_state: job.merge_state }); }}><Mark className="size-3.5" aria-hidden="true" />{label}</Button>}
+      {!reviewFirst && review}
+    </div>}
     {confirming && <div ref={confirmation} tabIndex={-1} className="merge-confirm" role="group" aria-label={`Merge pull request #${ticket.pr_number}?`}>
       {/* A card cuts the problems to one line, so the question has them in full. */}
       {problems && compact && <p className="merge-problems">{problems}</p>}
       {problems && <p><strong>The review found open problems. Merge anyway?</strong></p>}
+      {unassessed && <p><strong>This change has not been assessed. Merge anyway?</strong></p>}
       <p>Merge pull request #{ticket.pr_number} <strong>{ticket.title || ticket.id}</strong> into {ticket.base_branch ? <code>{ticket.base_branch}</code> : "the default branch"}?</p>
-      <Button size="sm" onClick={merge} disabled={busy} aria-busy={busy || undefined}>
+      <Button size="sm" {...(unassessed ? look : {})} onClick={merge} disabled={busy} aria-busy={busy || undefined}>
         {busy && <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />}
         {busy ? "Sending" : `Confirm: ${label.toLowerCase()}`}
       </Button>

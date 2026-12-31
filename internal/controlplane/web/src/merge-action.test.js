@@ -65,7 +65,7 @@ test("the Merge button says what it will do, confirms in the page and shows the 
   await showHeld(review);
   assert.equal(block(), `The review found open problems:${summary}`, "the whole summary, without the marker");
   assert.equal(document.querySelector(".merge-note"), null);
-  assert.ok(document.querySelector(".merge-problems + button"), "directly above the button");
+  assert.ok(document.querySelector(".merge-problems + .merge-buttons > button"), "directly above the button");
   calls.length = 0;
   await click("Approve and merge");
   assert.match(document.querySelector(".merge-confirm").textContent, /The review found open problems\. Merge anyway\?/);
@@ -78,6 +78,10 @@ test("the Merge button says what it will do, confirms in the page and shows the 
   assert.equal(block(), `The review found open problems:${summary}`);
 
   await showHeld(review, { compact: true });
+  assert.deepEqual(buttons(), [], "a card that does not know the assessment offers no Merge");
+  assert.equal(document.querySelector(".merge-action a:not(.merge-problems-line)").getAttribute("href"), "#/jobs/t_1");
+  assert.equal(document.querySelector(".merge-action a:not(.merge-problems-line)").textContent, "Review");
+  await showHeld(review, { compact: true, ticket: { ...job, merge_state: review, assessed: true } });
   const line = document.querySelector("a.merge-problems-line");
   assert.equal(line.textContent, `The review found open problems: ${summary}`);
   assert.equal(line.getAttribute("href"), "#/jobs/t_1", "the line opens the job, which shows it all");
