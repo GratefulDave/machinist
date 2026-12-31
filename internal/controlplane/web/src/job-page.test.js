@@ -1443,6 +1443,16 @@ test("a job shows its latest Merge Confidence, and why it is held", async contex
   assert.match(panel.querySelectorAll("li")[3].textContent, /2\/5, higher is better.*Critical.*Logs a <b>token<\/b>\./);
   assert.match(page([run("run_1", { confidence: { ...confidence, hold: false } })]).querySelector(".merge-confidence").textContent, /The confidence step did not hold it\./);
   assert.equal(page([run("run_1")]).querySelector(".merge-confidence"), null);
+
+  // A retry from a step after the confidence step keeps its hold, not its score.
+  const retried = (from, hold = true) => new JSDOM(renderToStaticMarkup(React.createElement(JobView, { detail: {
+    ticket: { ...ticket, state: "done" }, entries: [], steps: [{ name: "review" }, { name: "confidence" }, { name: "publish" }],
+    runs: [run("run_1", { status: "failed", confidence: { ...confidence, hold } }), run("run_2", { resume_from_step: from })],
+  } }))).window.document.querySelector(".merge-confidence");
+  assert.match(retried("publish").textContent, /Held for human review.*earlier attempt.*Security is critical/);
+  assert.doesNotMatch(retried("publish").textContent, /62%|2\/5/);
+  assert.equal(retried("review"), null, "a re-run confidence step decides again");
+  assert.equal(retried("publish", false), null);
 });
 
 test("the prompt shows as Markdown that cannot run anything, or raw", { timeout: 30000 }, async context => {

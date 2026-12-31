@@ -699,10 +699,28 @@ const confidenceStatuses = { ok: "OK", caution: "Caution", critical: "Critical" 
 
 // MergeConfidencePanel shows what the confidence step assessed: the overall
 // percent, whether it holds the pull request and why, and each axis.
-function MergeConfidencePanel({ confidence }) {
-  if (!confidence) return null;
+function holdReason(confidence) {
   const critical = confidenceAxes.filter(([key]) => confidence.axes[key].status === "critical").map(([, label]) => label);
-  const why = critical.length ? `${critical.join(" and ")} ${critical.length > 1 ? "are" : "is"} critical` : "the confidence step asked for it";
+  return critical.length ? `${critical.join(" and ")} ${critical.length > 1 ? "are" : "is"} critical` : "the confidence step asked for it";
+}
+
+// carriedHold is an earlier attempt's assessment whose hold still stands: every
+// run since it resumed after the confidence step, keeping that step's verdict.
+function carriedHold(runs, presetSteps) {
+  const names = presetSteps.map(step => typeof step === "string" ? step : step.name);
+  const at = runs.findLastIndex(run => run.confidence);
+  const assessed = names.indexOf("confidence");
+  const carried = at >= 0 && assessed >= 0 && runs.slice(at + 1).every(run => names.indexOf(run.resume_from_step) > assessed);
+  return carried && runs[at].confidence.hold ? runs[at].confidence : null;
+}
+
+function MergeConfidencePanel({ confidence, held }) {
+  if (!confidence && held) return <section className="panel merge-confidence" data-band="low" aria-labelledby="job-merge-confidence">
+    <h2 id="job-merge-confidence" className="label">Merge Confidence</h2>
+    <p className="prose">Held for human review by the confidence step of an earlier attempt: {holdReason(held)}.</p>
+  </section>;
+  if (!confidence) return null;
+  const why = holdReason(confidence);
   return <section className="panel merge-confidence" data-band={confidence.band} aria-labelledby="job-merge-confidence">
     <div className="merge-gate-head">
       <h2 id="job-merge-confidence" className="label">Merge Confidence</h2>
@@ -918,7 +936,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       <h2 id="job-failure" className="label"><CircleAlert className="size-3.5" aria-hidden="true" />Why it failed</h2>
       <p className="prose"><Linked text={failure} /></p>
     </section>}
-    <MergeConfidencePanel confidence={confidence} />
+    <MergeConfidencePanel confidence={confidence} held={carriedHold(runs, presetSteps)} />
     <MergeGatePanel ticket={ticket} />
     {state === "waiting_for_ci" && <p className="page-note" role="status">Merge handoff complete. Awaiting CI and GitHub merge confirmation.</p>}
     {result && !failure && isFinished(state) && <section className="panel" aria-labelledby="job-result"><h2 id="job-result" className="label">Result</h2><MarkdownText text={result} className="prose" /></section>}
