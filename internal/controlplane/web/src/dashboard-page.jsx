@@ -171,7 +171,7 @@ function MergedJobs({ jobs = [], days }) {
           <tbody>{jobs.map(job => <tr key={job.id}>
             <th scope="row"><a href={jobHref(job.id)}>{job.title || job.id}</a></th>
             <td>{job.repo}</td>
-            <td>{job.merged_in ? `Merged in #${job.merged_in}` : `#${job.pr_number}`}</td>
+            <td>{job.merged_in ? `Merged in #${job.merged_in}` : job.pr_number ? `#${job.pr_number}` : ""}</td>
             <td>{new Date(job.merged_at).toLocaleString()}</td>
             <td>{formatDuration(job.millis)}</td>
             <td>{job.priced ? formatSpend({ cost: job.cost, has_cost: true, estimated_cost: job.estimated_cost }) : "Price not known"}
