@@ -71,6 +71,63 @@ func ticketOf(t *testing.T, e *Engine, id string) tickets.Ticket {
 	return ticket
 }
 
+func TestAClosedPRIsLookedAtAgainForAWeek(t *testing.T) {
+	e, github, ticket := jobWithOpenPR(t)
+	now := time.Now()
+	e.now = func() time.Time { return now }
+	check := func() tickets.Ticket {
+		t.Helper()
+		if err := e.CheckPRs(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return ticketOf(t, e, ticket.ID)
+	}
+	github.pr = PR{Number: 42, Closed: true, ChangedAt: now}
+	if got := check(); got.State != tickets.StateDone || got.PRState != tickets.PRClosed {
+		t.Fatalf("closed = %s %s", got.State, got.PRState)
+	}
+	github.calls = 0
+	check()
+	check()
+	if github.calls > 1 {
+		t.Fatalf("looked %d times in two rounds at once", github.calls)
+	}
+	github.pr = PR{Number: 42}
+	now = now.Add(closedPRInterval)
+	if got := check(); got.State != tickets.StatePRReady || got.PRState != tickets.PROpen {
+		t.Fatalf("reopened = %s %s", got.State, got.PRState)
+	}
+	github.pr = PR{Number: 42, Closed: true, ChangedAt: now}
+	check()
+	merged := now.Add(time.Minute).UTC().Truncate(time.Second)
+	github.pr = PR{Number: 42, Merged: true, ChangedAt: merged}
+	now = now.Add(closedPRInterval)
+	if got := check(); got.State != tickets.StateDone || got.PRState != tickets.PRMerged || got.MergedAt == nil || !got.MergedAt.Equal(merged) {
+		t.Fatalf("merged = %s %s %v", got.State, got.PRState, got.MergedAt)
+	}
+}
+
+func TestAClosedPRThatWentInWithAnotherShowsMergedInIt(t *testing.T) {
+	e, github, ticket := jobWithOpenPR(t)
+	now := time.Now()
+	e.now = func() time.Time { return now }
+	github.pr = PR{Number: 42, Closed: true, ChangedAt: now}
+	// Already marked closed before the combined pull request was looked for.
+	if err := e.CheckPRs(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	e.MergedIn = func(context.Context, string, int) (*PR, error) {
+		return &PR{Number: 50, Merged: true, ChangedAt: now, MergeSHA: "abc"}, nil
+	}
+	now = now.Add(closedPRInterval)
+	if err := e.CheckPRs(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := ticketOf(t, e, ticket.ID); got.PRState != tickets.PRMerged || got.MergedIn != 50 || got.PRNumber != 42 || got.State != tickets.StateDone {
+		t.Fatalf("got = %s %s in %d, #%d", got.State, got.PRState, got.MergedIn, got.PRNumber)
+	}
+}
+
 func TestAMergedPRIsRecordedAndThenNoLongerChecked(t *testing.T) {
 	e, github, ticket := jobWithOpenPR(t)
 	if got := ticketOf(t, e, ticket.ID); got.PRState != tickets.PROpen || got.PRStateAt == nil {

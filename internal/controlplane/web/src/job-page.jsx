@@ -27,7 +27,7 @@ function PullRequest({ ticket, link }) {
   const state = prState(ticket);
   return <span className="job-pr-value">
     <a href={link} target="_blank" rel="noreferrer">#{ticket.pr_number}</a>
-    {state && <> · {state}{ticket.pr_state_at && <> <time dateTime={ticket.pr_state_at}>{relativeTime(ticket.pr_state_at)}</time></>}</>}
+    {state && <> · {ticket.merged_in ? <a href={prLink({ ...ticket, pr_number: ticket.merged_in })} target="_blank" rel="noreferrer">Merged in #{ticket.merged_in}</a> : state}{ticket.pr_state_at && <> <time dateTime={ticket.pr_state_at}>{relativeTime(ticket.pr_state_at)}</time></>}</>}
   </span>;
 }
 

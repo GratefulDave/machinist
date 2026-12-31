@@ -3,6 +3,7 @@ package ghclient
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -50,6 +51,41 @@ func TestFindPRReadsWhereCIStands(t *testing.T) {
 		}
 		if ci.State == "failed" && ci.URL != "" {
 			t.Errorf("kept the link %q", ci.URL)
+		}
+	}
+}
+
+func TestMergedInNeedsBothPullRequestsToSaySo(t *testing.T) {
+	github := fakegh.Install(t, "bot")
+	github.SetBranchPRs("one", []map[string]any{{"number": 7, "state": "CLOSED"}})
+	view := func(number int, state, base, body string, comments ...string) {
+		said := []map[string]any{}
+		for _, comment := range comments {
+			said = append(said, map[string]any{"body": comment})
+		}
+		github.SetBranchPRs(fmt.Sprint("b", number), []map[string]any{{"number": number, "state": state}})
+		github.SetView(number, map[string]any{"state": state, "baseRefName": base, "body": body, "comments": said, "mergedAt": "2026-12-31T11:00:00Z", "mergeCommit": map[string]any{"oid": "abc"}})
+	}
+	view(20, "MERGED", "main", "Unrelated, see #70 and other/repo#7")
+	view(21, "OPEN", "main", "carries #7")
+	view(22, "MERGED", "staging", "carries #7")
+	view(23, "MERGED", "main", "- **#7, public pages**")
+	for _, test := range []struct {
+		comment string
+		want    int
+	}{
+		{comment: "Closing."},
+		{comment: "Merged as part of https://github.com/other/repo/pull/23"},
+		{comment: "See #20, #21 and #22"},
+		{comment: "Merged to main as part of https://github.com/owner/repo/pull/23 (abc).", want: 23},
+	} {
+		github.SetView(7, map[string]any{"state": "CLOSED", "baseRefName": "main", "body": "Fixes #1", "comments": []map[string]any{{"body": test.comment}}})
+		got, err := New().MergedIn(t.Context(), "owner/repo", 7)
+		if err != nil || got.Number != test.want {
+			t.Errorf("%s: %+v %v, want #%d", test.comment, got, err, test.want)
+		}
+		if test.want != 0 && (got.MergeSHA != "abc" || got.MergedAt.IsZero()) {
+			t.Errorf("merge = %+v", got)
 		}
 	}
 }

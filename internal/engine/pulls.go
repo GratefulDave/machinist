@@ -153,6 +153,12 @@ func (e *Engine) wait(ctx context.Context, d time.Duration) bool {
 	}
 }
 
+// A closed pull request is looked at again this often, for this long.
+const (
+	closedPRInterval = 10 * time.Minute
+	closedPRWindow   = 7 * 24 * time.Hour
+)
+
 // CheckPRs asks GitHub about the pull request on each job's branch while it is
 // open, one call per job, and records when it merges or closes. When one
 // merges, it also reads who reviewed it. Machinist finds the pull request by
@@ -168,6 +174,16 @@ func (e *Engine) CheckPRs(ctx context.Context) error {
 	open, err := e.Store.TicketsWithOpenPRs(ctx)
 	if err != nil {
 		return err
+	}
+	// A closed pull request can be reopened, or merged after all, so the
+	// recent ones are looked at too, less often.
+	if now := e.now(); now.Sub(e.closedChecked) >= closedPRInterval {
+		closed, err := e.Store.TicketsWithClosedPRs(ctx, now.Add(-closedPRWindow))
+		if err != nil {
+			return err
+		}
+		e.closedChecked = now
+		open = append(open, closed...)
 	}
 	var failures []error
 	for _, listed := range open {
@@ -237,7 +253,17 @@ func (e *Engine) checkPR(ctx context.Context, listed tickets.Ticket) error {
 	if at.IsZero() {
 		at = e.now()
 	}
-	update := tickets.PRUpdate{Number: pr.Number, State: state, At: at, OpenedAt: pr.OpenedAt, CI: pr.CI}
+	mergedIn := 0
+	if state == tickets.PRClosed && e.MergedIn != nil {
+		combined, err := e.MergedIn(ctx, listed.Repo, pr.Number)
+		if err != nil {
+			return fmt.Errorf("job %s (%s): pull request #%d: %w", listed.ID, listed.Repo, pr.Number, err)
+		}
+		if combined != nil {
+			state, mergedIn, at, pr.MergeSHA = tickets.PRMerged, combined.Number, combined.ChangedAt, combined.MergeSHA
+		}
+	}
+	update := tickets.PRUpdate{MergedIn: mergedIn, Number: pr.Number, State: state, At: at, OpenedAt: pr.OpenedAt, CI: pr.CI}
 	if state == tickets.PRMerged && e.Reviews != nil {
 		reviews, err := e.Reviews(ctx, listed.Repo, pr.Number, at)
 		if err != nil {

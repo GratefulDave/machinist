@@ -104,6 +104,9 @@ type Options struct {
 	// PriceURL, when set, is where list prices are downloaded from once a day.
 	PriceURL string
 	FindPR   PRFinder
+	// MergedIn, when set, finds the merged pull request that carried a closed
+	// one's changes in, or nil.
+	MergedIn func(ctx context.Context, repository string, number int) (*PR, error)
 	// PullRequests reaches one pull request on GitHub, to wait for its checks
 	// and merge it. Without it, a pull request a run hands over stays open.
 	PullRequests PullRequests
@@ -162,6 +165,8 @@ type Engine struct {
 	now         func() time.Time
 	sleep       func(context.Context, time.Duration) bool
 	deliverNext time.Time
+	// closedChecked is when the closed pull requests were last looked at.
+	closedChecked time.Time
 
 	// lastTick and leasesHeldUntil belong to the Run loop. See noteTick.
 	lastTick        time.Time
