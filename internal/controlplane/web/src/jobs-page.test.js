@@ -71,7 +71,9 @@ test("Board caps Done to 20 cards, keeps Queued and Running uncapped, and jumps 
   const runners = [{ name: "runner-1", jobs: running.map(ticket => ({ ticket_id: ticket.id, step: "work" })) }];
   const requests = [];
 
-  globalThis.fetch = async url => {
+  let signedOut = 0;
+  globalThis.fetch = async (url, init = {}) => {
+    if (init.method === "POST") return { ok: false, status: 401, json: async () => ({}) };
     requests.push(url);
     const parsed = new URL(url, "http://localhost");
     const source = parsed.searchParams.get("source") || "";
@@ -142,7 +144,7 @@ test("Board caps Done to 20 cards, keeps Queued and Running uncapped, and jumps 
   };
 
   const { JobsPage } = await server.ssrLoadModule("/src/jobs-page.jsx");
-  await act(async () => root.render(React.createElement(JobsPage, { runners, onSignedOut() {} })));
+  await act(async () => root.render(React.createElement(JobsPage, { runners, onSignedOut() { signedOut++; } })));
 
   // Board shows all 12 Queued, all 11 Running, and caps Done to 20 cards while showing total 215.
   await eventually(() => assert.equal(document.querySelectorAll('[aria-labelledby="board-done"] .board-card').length, 20));
@@ -152,6 +154,10 @@ test("Board caps Done to 20 cards, keeps Queued and Running uncapped, and jumps 
   assert.match(document.querySelector(".board-column-summary").textContent, /Showing 20 of 215/);
 
   assert.equal(document.querySelector('#board-done').closest("section").querySelector(".board-card .merge-action button")?.textContent, "Merge", "a card with an open pull request offers Merge");
+  for (const label of ["Merge", "Confirm: merge"]) {
+    await act(async () => [...document.querySelectorAll(".merge-action button")].find(button => button.textContent === label).click());
+  }
+  assert.equal(signedOut, 1, "an expired session on a card asks to sign in");
 
   // Footer button switches to List view and fetches page 1 (limit=50&offset=0).
   const viewAll = document.querySelector(".board-view-all");

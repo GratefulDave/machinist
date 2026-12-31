@@ -23,8 +23,9 @@ export function MergeAction({ ticket, canRun, onDone, onSignedOut }) {
   const [confirming, setConfirming] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  // Newer job data replaces what the last request answered.
-  useEffect(() => setSent(null), [ticket.can_merge, ticket.merge_state, ticket.head_sha, ticket.approved_by]);
+  // Newer job data replaces what the last request answered, and withdraws a
+  // confirmation asked about what it no longer shows.
+  useEffect(() => { setSent(null); setConfirming(""); }, [ticket.can_merge, ticket.merge_state, ticket.head_sha, ticket.approved_by]);
   const job = { ...ticket, ...sent };
   if (!job.merge_state) return null;
   const state = job.merge_state;

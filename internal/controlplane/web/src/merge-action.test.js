@@ -57,6 +57,12 @@ test("the Merge button says what it will do, confirms in the page and shows the 
   await show({}, false);
   assert.deepEqual(buttons(), [], "a viewer gets no button");
 
+  const rerender = fields => act(async () => root.render(React.createElement(MergeAction, { key, ticket: { ...job, ...fields }, canRun: true })));
+  await show({});
+  await click("Merge");
+  await rerender({ merge_state: "held: Security is critical" });
+  assert.deepEqual(buttons(), ["Approve and merge"], "a hold that arrives withdraws the confirmation");
+
   answer = { ok: true, status: 200, json: async () => ({ ...job, merge_state: "waiting for CI", can_merge: false, approved_by: "Sam" }) };
   await show({});
   await click("Merge");
