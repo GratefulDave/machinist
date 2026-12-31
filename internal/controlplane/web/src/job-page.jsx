@@ -8,6 +8,7 @@ import { harnessList, labelList, waitingForRunner } from "./agents.js";
 import { State, relativeTime, useNow } from "./display.jsx";
 import { failureReason, formatDuration, isFinished, jobState, linkParts, mergeGate, noPullRequest, prLink, prState, sourceLink, sourceLinkText, stateLabels } from "./jobs.js";
 import { RiskBadge } from "./risk-badge.jsx";
+import { MergePanel, readableConfidence, withoutConfidenceReport } from "./merge-confidence.jsx";
 import { MarkdownText } from "./markdown.jsx";
 import { jobHref } from "./routes.js";
 import { Source } from "./source-mark.jsx";
@@ -688,22 +689,6 @@ function ReviewFeedback({ review }) {
   </section>;
 }
 
-const confidenceAxes = [
-  ["blast_radius", "Blast radius"],
-  ["performance", "Performance"],
-  ["security", "Security"],
-  ["drift", "Drift from Specification"],
-  ["reversibility", "Reversibility"],
-];
-const confidenceStatuses = { ok: ["✅", "OK"], caution: ["⚠️", "Caution"], critical: ["❌", "Critical"] };
-
-// MergeConfidencePanel shows what the confidence step assessed: the overall
-// percent, why it holds the pull request, the Merge button and each check.
-function holdReason(confidence) {
-  const critical = confidenceAxes.filter(([key]) => confidence.axes[key].status === "critical").map(([, label]) => label);
-  return critical.length ? `${critical.join(" and ")} ${critical.length > 1 ? "are" : "is"} critical` : "the confidence step asked for it";
-}
-
 // carriedHold is an earlier attempt's assessment whose hold still stands: every
 // run since it resumed after the confidence step, keeping that step's verdict.
 function carriedHold(runs, presetSteps) {
@@ -712,30 +697,6 @@ function carriedHold(runs, presetSteps) {
   const assessed = names.indexOf("confidence");
   const carried = at >= 0 && assessed >= 0 && runs.slice(at + 1).every(run => names.indexOf(run.resume_from_step) > assessed);
   return carried && runs[at].confidence.hold ? runs[at].confidence : null;
-}
-
-function MergeConfidencePanel({ confidence, held, merge }) {
-  if (!confidence && !held) return null;
-  const summary = !confidence
-    ? `Held for human review by the confidence step of an earlier attempt: ${holdReason(held)}.`
-    : `${confidence.confidence_pct}% · ${confidence.hold ? `Held for human review: ${holdReason(confidence)}` : "Not held for human review"}.`;
-  return <section className="panel merge-confidence" data-band={confidence ? confidence.band : "low"} aria-labelledby="job-merge-confidence">
-    <h2 id="job-merge-confidence" className="label">Merge confidence</h2>
-    <p className="merge-confidence-overall">{summary}</p>
-    {merge}
-    {confidence && <table>
-      <thead><tr><th scope="col">Check</th><th scope="col">Status</th><th scope="col">Summary</th></tr></thead>
-      <tbody>{confidenceAxes.map(([key, label]) => {
-        const axis = confidence.axes[key];
-        const [icon, word] = confidenceStatuses[axis.status];
-        return <tr key={key}>
-          <th scope="row">{label}</th>
-          <td><span role="img" aria-label={word} title={word}>{icon}</span></td>
-          <td>{axis.reason}</td>
-        </tr>;
-      })}</tbody>
-    </table>}
-  </section>;
 }
 
 // MergeGatePanel shows the merge gate's decision, risk badge, and explanation
@@ -898,9 +859,12 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       : waitingForLabels.length > 0
         ? `No online runner has ${labelList(waitingForLabels)}, which this job targets, so it cannot start. Add ${waitingForLabels.length === 1 ? "it" : "them"} to a runner in runner.yaml and restart the runner.`
         : "";
-  // The Merge button sits with the assessment when there is one.
   const held = carriedHold(runs, presetSteps);
-  const assessed = confidence || held;
+  // A finished job with a pull request and a confidence step should have an assessment.
+  const expected = !confidence && !held && finished && !!pr && presetSteps.some(step => (step.name || step) === "confidence");
+  // The card stands in for any copy of its table in what the agents wrote.
+  const shown = readableConfidence(confidence) ? withoutConfidenceReport : text => text;
+  const resultText = shown(result);
   const mergeAction = <MergeAction ticket={ticket} canRun={canRun} holdShown={!!(held || confidence?.hold)} onDone={onChange} onSignedOut={onSignedOut} />;
   return <div className="page job-page">
     <a className="back-link" href="#/jobs"><ArrowLeft className="size-3.5" aria-hidden="true" />Jobs</a>
@@ -926,13 +890,13 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       <div><dt>Pipeline</dt><dd>{ticket.pipeline || ticket.preset || ticket.agent}</dd></div>
       {runsOn.length > 0 && <div><dt>Runs on</dt><dd><span className="runner-labels">{runsOn.map(label => <span key={label} className="runner-label">{label}</span>)}</span></dd></div>}
       {jobInputs.length > 0 && <div><dt>Inputs</dt><dd><span className="job-inputs">{jobInputs.map(([name, value]) => <span key={name} className="job-input"><code>{name}</code><span>{value}</span></span>)}</span></dd></div>}
-      <div><dt>Pull request</dt><dd>{pr ? <PullRequest ticket={ticket} link={pr} /> : noPullRequest(state)}{!assessed && mergeAction}</dd></div>
+      <div><dt>Pull request</dt><dd>{pr ? <PullRequest ticket={ticket} link={pr} /> : noPullRequest(state)}</dd></div>
       {totalElapsed && <div><dt>Run time</dt><dd title="Combined run time across attempts, excluding wait time">{totalElapsed}</dd></div>}
       {totalSpend && <div><dt>Spend</dt><dd title={spendTitle(totalCostUnknown)}>{totalSpend}</dd></div>}
       <div><dt>Started by</dt><dd>{ticket.created_by}</dd></div>
       <div><dt>Created</dt><dd><time dateTime={ticket.created_at}>{relativeTime(ticket.created_at)}</time></dd></div>
     </dl>
-    <MergeConfidencePanel confidence={confidence} held={held} merge={mergeAction} />
+    <MergePanel confidence={confidence} held={held} expected={expected} mergeState={ticket.merge_state}>{ticket.merge_state ? mergeAction : null}</MergePanel>
     {waitingWarning && <p className="page-warning" role="status">{waitingWarning}</p>}
     {state === "waiting" && <GatePanel key={`${ticket.id}:${ticket.gate?.step || ""}`} ticket={ticket} canRun={canRun} onDone={onChange} onSignedOut={onSignedOut} />}
     {state === "failed" && detail.review && <ReviewFeedback review={detail.review} />}
@@ -942,7 +906,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
     </section>}
     <MergeGatePanel ticket={ticket} />
     {state === "waiting_for_ci" && <p className="page-note" role="status">Merge handoff complete. Awaiting CI and GitHub merge confirmation.</p>}
-    {result && !failure && isFinished(state) && <section className="panel" aria-labelledby="job-result"><h2 id="job-result" className="label">Result</h2><MarkdownText text={result} className="prose" /></section>}
+    {resultText && !failure && isFinished(state) && <section className="panel" aria-labelledby="job-result"><h2 id="job-result" className="label">Result</h2><MarkdownText text={resultText} className="prose" /></section>}
     {prompt && <Prompt text={prompt} />}
     {executions.length ? executions.map(({ runs: execRuns, number, nextExecutionStartedAt }, index) => (
       <Fragment key={execRuns[0].id}>
@@ -968,7 +932,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       <p className="page-note">Waiting for a runner.</p>
       <ChainedPipelines children={children} parentTitle={ticket.title} />
     </>}
-    <History entries={entries} />
+    <History entries={entries.map(entry => entry.kind === "request" || !entry.body ? entry : { ...entry, body: shown(entry.body) })} />
   </div>;
 }
 

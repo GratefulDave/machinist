@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { GitMerge, LoaderCircle } from "lucide-react";
+import { GitMerge, LoaderCircle, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { api, SignedOutError } from "./api.js";
 import { jobHref } from "./routes.js";
@@ -107,7 +107,7 @@ export function MergeAction({ ticket, canRun, holdShown, compact, onDone, onSign
       // One line on a card; the job page has the whole text.
       ? <a className="merge-problems-line" href={jobHref(ticket.id)} title={problems}>The review found open problems: {problems}</a>
       : <div className="merge-problems">
-        <strong>The review found open problems:</strong>
+        <strong><TriangleAlert className="size-3.5" aria-hidden="true" />The review found open problems:</strong>
         <p>{problems}</p>
       </div>)}
     {offered && !confirming && <Button ref={trigger} size="sm" onClick={() => { setError(""); setConfirming({ head_sha: job.head_sha, merge_state: job.merge_state }); }}><GitMerge className="size-3.5" aria-hidden="true" />{label}</Button>}

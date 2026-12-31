@@ -1436,14 +1436,19 @@ test("a job shows its latest Merge Confidence, and why it is held", async contex
   const panel = page([run("run_1", { confidence })]).querySelector(".merge-confidence");
   assert.equal(page([run("run_1", { confidence }), run("run_2")]).querySelector(".merge-confidence"), null, "an earlier attempt's score is not this one's");
   assert.ok(page([run("run_1", { status: "waiting", confidence }), run("run_2", { resume_from_step: "publish" })]).querySelector(".merge-confidence"), "a run that continues after a gate is the same attempt");
-  assert.equal(panel.querySelector("h2").textContent, "Merge confidence");
-  assert.equal(panel.querySelector(".merge-confidence-overall").textContent, "62% · Held for human review: Security is critical.");
-  assert.deepEqual([...panel.querySelectorAll("thead th")].map(cell => cell.textContent), ["Check", "Status", "Summary"]);
-  const rows = [...panel.querySelectorAll("tbody tr")];
-  assert.deepEqual(rows.map(row => row.querySelector("th").textContent), ["Blast radius", "Performance", "Security", "Drift from Specification", "Reversibility"]);
-  assert.deepEqual([...rows[2].querySelectorAll("td")].map(cell => cell.textContent), ["❌", "Logs a <b>token</b>."]);
-  assert.equal(rows[2].querySelector('[role="img"]').getAttribute("aria-label"), "Critical");
-  assert.equal(rows[0].querySelector("td").textContent, "✅");
+  assert.equal(panel.querySelector("h3").textContent, "Merge confidence");
+  assert.equal(panel.open, true);
+  const card = page([run("run_1", { confidence })]).querySelector(".merge-panel");
+  assert.equal(card.dataset.tone, "held");
+  assert.match(card.querySelector("h2").textContent, /^Held/);
+  assert.equal(card.querySelector(".merge-confidence-overall").textContent, "62% · Held for human review: Security is critical.");
+  assert.equal(card.querySelector(".merge-card-head .merge-badge").textContent, "Low confidence");
+  assert.match(panel.querySelector("summary").textContent, /1 check needs review/);
+  assert.equal(panel.querySelector("table"), null);
+  const rows = [...panel.querySelectorAll("li")];
+  assert.deepEqual(rows.map(row => row.querySelector("h4").textContent), ["Blast radius", "Performance", "Security", "Drift from Specification", "Reversibility"]);
+  assert.deepEqual(rows.map(row => row.querySelector(".merge-badge").textContent), ["OK", "OK", "Critical", "OK", "OK"]);
+  assert.equal(rows[2].querySelector("p").textContent, "Logs a <b>token</b>.");
   assert.doesNotMatch(panel.textContent, /\/5|is better/);
   assert.equal(page([run("run_1", { confidence: { ...confidence, hold: false } })]).querySelector(".merge-confidence-overall").textContent, "62% · Not held for human review.");
   assert.equal(page([run("run_1")]).querySelector(".merge-confidence"), null);
@@ -1452,7 +1457,7 @@ test("a job shows its latest Merge Confidence, and why it is held", async contex
   const retried = (from, hold = true) => new JSDOM(renderToStaticMarkup(React.createElement(JobView, { detail: {
     ticket: { ...ticket, state: "done" }, entries: [], steps: [{ name: "review" }, { name: "confidence" }, { name: "publish" }],
     runs: [run("run_1", { status: "failed", confidence: { ...confidence, hold } }), run("run_2", { resume_from_step: from })],
-  } }))).window.document.querySelector(".merge-confidence");
+  } }))).window.document.querySelector(".merge-panel");
   assert.match(retried("publish").textContent, /Held for human review.*earlier attempt.*Security is critical/);
   assert.doesNotMatch(retried("publish").textContent, /62%|2\/5/);
   assert.equal(retried("review"), null, "a re-run confidence step decides again");
@@ -1465,12 +1470,14 @@ test("the job page offers Merge beside the pull request", async context => {
   const { JobView } = await server.ssrLoadModule("/src/job-page.jsx");
   const open = { ...ticket, state: "done", pr_number: 7, pr_state: "open", merge_state: "ready", can_merge: true, head_sha: "abc" };
   const { document } = new JSDOM(renderToStaticMarkup(React.createElement(JobView, { detail: { ticket: open, runs: [], entries: [] }, role: "admin" }))).window;
-  assert.equal(document.querySelector(".job-facts .merge-action button")?.textContent, "Merge");
+  assert.equal(document.querySelector(".merge-panel .merge-action button")?.textContent, "Merge");
+  assert.equal(document.querySelector(".merge-panel h2").textContent, "Not assessed: merge status");
+  assert.equal(document.querySelector(".merge-confidence, .job-facts .merge-action"), null);
   const axis = { score: 5, status: "ok", reason: "Fine." };
   const confidence = { confidence_pct: 90, band: "high", hold: false, axes: { blast_radius: axis, drift: axis, reversibility: axis, security: axis, performance: axis } };
   const assessed = new JSDOM(renderToStaticMarkup(React.createElement(JobView, { detail: { ticket: open, entries: [], runs: [{ id: "run_1", kind: "agent", status: "succeeded", stages: [], confidence }] }, role: "admin" }))).window.document;
   assert.equal(assessed.querySelectorAll(".merge-action").length, 1, "one Merge button");
-  assert.equal(assessed.querySelector(".merge-confidence-overall + .merge-action button")?.textContent, "Merge", "directly below the overall line");
+  assert.equal(assessed.querySelector(".merge-card-head + .merge-action button")?.textContent, "Merge", "in the card, directly below the overall line");
 });
 
 test("the prompt shows as Markdown that cannot run anything, or raw", { timeout: 30000 }, async context => {
