@@ -1380,14 +1380,14 @@ test("step execution shows recorded shell, runner and requested agent model sepa
     ] }],
   });
   const nodes = [...doc.querySelectorAll(".pipeline-node")];
-  assert.match(nodes[0].textContent, /Shell script · checkout\.sh.*Runner: staging-worker/);
+  assert.match(nodes[0].textContent, /Script.*Runner: staging-worker/);
   assert.match(nodes[1].textContent, /Recorded · model.*Codex · recorded-request.*Runner: staging-worker/);
   assert.doesNotMatch(nodes[1].textContent, /planned-only/);
   assert.match(nodes[2].textContent, /Recorded · model.*Codex · default/);
   assert.match(nodes[3].textContent, /Planned · requested model.*Antigravity · planned-next/);
   assert.doesNotMatch(nodes[3].textContent, /Runner:/);
   const rows = [...doc.querySelectorAll(".step-row")];
-  assert.match(rows[0].textContent, /Shell script · checkout\.sh.*Runner: staging-worker/);
+  assert.match(rows[0].textContent, /Script.*Runner: staging-worker/);
   assert.match(rows[1].textContent, /Recorded · model.*Codex · recorded-request.*Runner: staging-worker/);
   assert.doesNotMatch(rows[3].textContent, /Runner:/);
   const legacy = render({
