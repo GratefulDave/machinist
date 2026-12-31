@@ -1455,6 +1455,15 @@ test("a job shows its latest Merge Confidence, and why it is held", async contex
   assert.equal(retried("publish", false), null);
 });
 
+test("the job page offers Merge beside the pull request", async context => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  context.after(() => server.close());
+  const { JobView } = await server.ssrLoadModule("/src/job-page.jsx");
+  const open = { ...ticket, state: "done", pr_number: 7, pr_state: "open", merge_state: "ready", can_merge: true, head_sha: "abc" };
+  const { document } = new JSDOM(renderToStaticMarkup(React.createElement(JobView, { detail: { ticket: open, runs: [], entries: [] }, role: "admin" }))).window;
+  assert.equal(document.querySelector(".job-facts .merge-action button")?.textContent, "Merge");
+});
+
 test("the prompt shows as Markdown that cannot run anything, or raw", { timeout: 30000 }, async context => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
   context.after(() => server.close());

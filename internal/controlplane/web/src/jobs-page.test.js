@@ -65,6 +65,7 @@ test("Board caps Done to 20 cards, keeps Queued and Running uncapped, and jumps 
     source: i % 2 === 0 ? "linear" : "api",
     minutesAgo: i,
   }));
+  Object.assign(finished[1], { pr_number: 7, pr_state: "open", merge_state: "ready", can_merge: true, head_sha: "abc" });
   const all = [...finished, ...running, ...queued];
   const runningSet = new Set(running.map(ticket => ticket.id));
   const runners = [{ name: "runner-1", jobs: running.map(ticket => ({ ticket_id: ticket.id, step: "work" })) }];
@@ -149,6 +150,8 @@ test("Board caps Done to 20 cards, keeps Queued and Running uncapped, and jumps 
   assert.equal(document.querySelectorAll('[aria-labelledby="board-running"] .board-card').length, 11, "all Running jobs stay visible");
   assert.equal(document.querySelector('#board-done .board-count').textContent, "215");
   assert.match(document.querySelector(".board-column-summary").textContent, /Showing 20 of 215/);
+
+  assert.equal(document.querySelector('#board-done').closest("section").querySelector(".board-card .merge-action button")?.textContent, "Merge", "a card with an open pull request offers Merge");
 
   // Footer button switches to List view and fetches page 1 (limit=50&offset=0).
   const viewAll = document.querySelector(".board-view-all");

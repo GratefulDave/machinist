@@ -197,7 +197,7 @@ main h1 { font-size: 22px; line-height: 1.25; font-weight: 600; letter-spacing: 
 .jobs .job-detail { color: var(--muted-foreground); font-size: 12.5px; }
 .jobs .job-updated { color: var(--faint); font-size: 12px; text-align: right; }
 /* Links inside a row sit above the row's own link, so they can be clicked. */
-.jobs .pr-chip, .board-card .pr-chip, .board-card a.source, .board-card .retry-as-new { position: relative; z-index: 1; }
+.jobs .pr-chip, .board-card .pr-chip, .board-card a.source, .board-card .retry-as-new, .board-card .merge-action { position: relative; z-index: 1; }
 
 /* Where a job came from: an icon and the source's name. */
 .source { display: inline-flex; align-items: center; gap: 5px; color: inherit; vertical-align: middle; white-space: nowrap; }
@@ -321,6 +321,7 @@ span.retry-as-new { display: inline-flex; }
 .job-facts dd { display: flex; min-height: 20px; align-items: center; margin: 0; font-size: 13px; line-height: 20px; }
 .job-facts a { color: var(--info); }
 .job-facts a:hover { text-decoration: underline; }
+.job-facts dd:has(.merge-action) { flex-direction: column; align-items: flex-start; }
 .job-facts .job-source { display: inline-flex; align-items: center; gap: 8px; }
 .job-facts .job-source a { display: inline-flex; align-items: center; gap: 2px; }
 .job-inputs { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -397,6 +398,11 @@ span.retry-as-new { display: inline-flex; }
 .chained-summary-failed { color: var(--danger); }
 .job-page .prose a { color: var(--info); overflow-wrap: anywhere; }
 .job-page .prose a:hover { text-decoration: underline; }
+.merge-action { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin-top: 6px; }
+.merge-action:empty { display: none; }
+.merge-note { color: var(--muted-foreground); font-size: 12.5px; }
+.merge-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.merge-confirm p { width: 100%; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 .run-again, .cancel-job, .delete-job { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .run-again-buttons, .delete-job-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 

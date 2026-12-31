@@ -11,6 +11,7 @@ import {
   mergeGateRisk, newestFirst, normalizeRepos, orderSources, paginationOf, quickCounts, quickFilters,
   repoFilterLabel, reposOf, runningJobs, sourceLabel, sourcesOf, ticketsPath,
 } from "./jobs.js";
+import { MergeAction } from "./merge-action.jsx";
 import { PRChip } from "./pr-chip.jsx";
 import { RetryAction } from "./retry-job.jsx";
 import { RiskBadge } from "./risk-badge.jsx";
@@ -116,6 +117,7 @@ function JobCard({ ticket, state, showState, progress, now, canRetry = false }) 
       <PRChip ticket={ticket} />
       <RiskBadge ticket={ticket} />
     </div>}
+    {ticket.pr_state !== "merged" && ticket.pr_state !== "closed" && <MergeAction ticket={ticket} canRun={canRetry} />}
     {canRetry && state === "failed" && <div className="board-card-actions"><RetryAction ticket={ticket} /></div>}
   </li>;
 }

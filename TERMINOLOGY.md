@@ -42,6 +42,8 @@ the job, the job keeps its ID and gets a new run.
 - **Merge Confidence** is a confidence step's assessment of how safe the change is to merge:
   an overall percent, whether it asks to hold the pull request, and five axes (blast radius,
   drift from spec, reversibility, security, performance). It does not authorize a merge.
+- **Merge** is the button a person presses to merge a job's pull request. It reads
+  **Approve and merge** on a held pull request and **Merge when CI passes** while CI runs.
 - **Merge gate** assesses the pull request against the team's merge policy. A low-risk
   verdict alone does not authorize a merge. See [Merge policies](docs/merge-policies.md).
 - **PR Steward** can requeue work to address failed checks or merge conflicts within
