@@ -55,6 +55,7 @@ func (c *Client) RunCost(ctx context.Context, repository string, run int64) (int
 	}
 	var found struct {
 		Jobs []struct {
+			Name      string    `json:"name"`
 			Labels    []string  `json:"labels"`
 			Runner    string    `json:"runner_name"`
 			Started   time.Time `json:"started_at"`
@@ -65,10 +66,18 @@ func (c *Client) RunCost(ctx context.Context, repository string, run int64) (int
 		return 0, 0, err
 	}
 	minutes, usd := 0, 0.0
+	// Running only the failed jobs again lists the others once more under the
+	// new attempt, unchanged.
+	billedOnce := map[[2]string]bool{}
 	for _, job := range found.Jobs {
 		if job.Runner == "" || job.Started.IsZero() || !job.Completed.After(job.Started) {
 			continue
 		}
+		ran := [2]string{job.Name + "\x00" + job.Runner, job.Started.String() + job.Completed.String()}
+		if billedOnce[ran] {
+			continue
+		}
+		billedOnce[ran] = true
 		for _, label := range job.Labels {
 			match := ubicloud.FindStringSubmatch(label)
 			if match == nil {

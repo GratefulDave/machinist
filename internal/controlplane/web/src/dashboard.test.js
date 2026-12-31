@@ -35,7 +35,7 @@ test("numbers read plainly, and missing ones say so", () => {
 test("an Oh My Pi row without a reported model is named by its profile", () => {
   assert.equal(modelLabel({ harness: "pi", model: "", command: "omp-astra.sh" }), "openai-astra");
   assert.equal(modelLabel({ harness: "pi", model: "", command: "omp-default.sh" }), "Oh My Pi");
-  assert.equal(modelLabel({ harness: "pi", model: "" }), "default model");
+  assert.equal(modelLabel({ harness: "pi", model: "" }), "model not recorded");
 });
 
 test("spend formatting never presents unknown-cost harnesses as $0.00", () => {
@@ -99,7 +99,7 @@ test("model, month, repo and spend helpers handle defaults cleanly", () => {
   assert.equal(monthLabel("2026-11"), "Nov 2026");
   assert.equal(monthLabel(""), "This month");
   assert.equal(modelLabel({ harness: "claude", model: "claude-opus-5-5" }), "claude-opus-5-5");
-  assert.equal(modelLabel({ harness: "agy", model: "" }), "default model");
+  assert.equal(modelLabel({ harness: "agy", model: "" }), "model not recorded");
   assert.equal(spendShare(2, 8), 0.25);
   assert.ok(Number.isNaN(spendShare(0, 0)));
   assert.deepEqual(

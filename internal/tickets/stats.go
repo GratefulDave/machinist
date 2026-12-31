@@ -1,6 +1,7 @@
 package tickets
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/prices"
 	"github.com/owainlewis/machinist/internal/protocol"
 )
 
@@ -878,12 +880,21 @@ type modelAccum struct {
 // (harness, model) pairs, its tokens and cost are split evenly across them so
 // totals across models are never double-counted.
 func (s *Store) modelStats(ctx context.Context, stats *Stats, first time.Time, repo string) error {
+	list, err := s.priceList(ctx)
+	if err != nil {
+		return err
+	}
+	versions, err := s.claudeVersions(ctx)
+	if err != nil {
+		return err
+	}
 	where, args := repoClause("t.repo", repo, []any{stamp(first), protocol.StageSkipped})
 	rows, err := s.q().QueryContext(ctx, `SELECT r.id,t.id,s.name,s.state,s.tokens,s.cost,CASE WHEN `+unpricedStage+` THEN 1 ELSE 0 END,s.duration_millis,s.agents,s.estimated_cost,s.no_list_price,
   t.pr_opened_at IS NOT NULL OR t.merged_at IS NOT NULL,
   t.merged_at IS NOT NULL,
   COALESCE(t.human_reviews,0),
-  (SELECT COUNT(*) FROM human_touches h WHERE h.ticket_id=t.id AND h.kind IN (?,?) AND (t.merged_at IS NULL OR h.at<=t.merged_at))
+  (SELECT COUNT(*) FROM human_touches h WHERE h.ticket_id=t.id AND h.kind IN (?,?) AND (t.merged_at IS NULL OR h.at<=t.merged_at)),
+  s.token_split
   FROM run_stages s JOIN runs r ON r.id=s.run JOIN tickets t ON t.id=r.ticket_id
   WHERE r.ended_at>=? AND s.state<>? AND s.agents<>''`+where,
 		append([]any{TouchReply, TouchRerun}, args...)...)
@@ -910,14 +921,14 @@ func (s *Store) modelStats(ctx context.Context, stats *Stats, first time.Time, r
 	}
 
 	for rows.Next() {
-		var runID, ticketID, stepName, state, agentsRaw string
+		var runID, ticketID, stepName, state, agentsRaw, splitRaw string
 		var tokens sql.NullInt64
 		var cost, estimated sql.NullFloat64
 		var costUnknownInt, noListPrice int
 		var durationMillis int64
 		var opened, merged bool
 		var humanReviews, replyReruns int
-		if err := rows.Scan(&runID, &ticketID, &stepName, &state, &tokens, &cost, &costUnknownInt, &durationMillis, &agentsRaw, &estimated, &noListPrice, &opened, &merged, &humanReviews, &replyReruns); err != nil {
+		if err := rows.Scan(&runID, &ticketID, &stepName, &state, &tokens, &cost, &costUnknownInt, &durationMillis, &agentsRaw, &estimated, &noListPrice, &opened, &merged, &humanReviews, &replyReruns, &splitRaw); err != nil {
 			return err
 		}
 		costUnknown := costUnknownInt != 0
@@ -932,7 +943,7 @@ func (s *Store) modelStats(ctx context.Context, stats *Stats, first time.Time, r
 			if a.Harness == "" {
 				continue
 			}
-			k := modelKey{harness: a.Harness, model: a.Model, command: ompCommand(a)}
+			k := modelKey{harness: a.Harness, model: cmp.Or(versions[a.Model], prices.Name(a.Model)), command: ompCommand(a)}
 			if _, ok := seen[k]; ok {
 				continue
 			}
@@ -950,22 +961,14 @@ func (s *Store) modelStats(ctx context.Context, stats *Stats, first time.Time, r
 			reworked: replyReruns > 0,
 		}
 
-		share := len(unique)
-		var tokenShare int64
-		if tokens.Valid {
-			tokenShare = tokens.Int64 / int64(share)
-		}
-		var costShare float64
-		if cost.Valid {
-			costShare = cost.Float64 / float64(share)
-		}
+		var split []protocol.TokenUse
+		_ = json.Unmarshal([]byte(splitRaw), &split)
+		shares := shareStage(unique, split, tokens.Int64, cost.Float64, estimated.Float64, list)
 
-		estimateShare := estimated.Float64 / float64(share)
-
-		record := func(acc *modelAccum) {
-			acc.estimated += estimateShare
-			if estimated.Valid {
-				acc.estimates = append(acc.estimates, estimateShare)
+		record := func(acc *modelAccum, share stageShare) {
+			acc.estimated += share.estimated
+			if estimated.Valid && share.owns {
+				acc.estimates = append(acc.estimates, share.estimated)
 			}
 			if noListPrice != 0 {
 				acc.noListPrice++
@@ -987,21 +990,21 @@ func (s *Store) modelStats(ctx context.Context, stats *Stats, first time.Time, r
 				acc.durations = append(acc.durations, durationMillis)
 			}
 			if tokens.Valid {
-				acc.tokens += tokenShare
+				acc.tokens += share.tokens
 			}
-			if cost.Valid {
-				acc.cost += costShare
+			if cost.Valid && share.reports {
+				acc.cost += share.cost
 				acc.hasCost = true
-				acc.costs = append(acc.costs, costShare)
+				acc.costs = append(acc.costs, share.cost)
 			}
 			if costUnknown {
 				acc.costUnknown++
 			}
 		}
 
-		for _, pair := range unique {
-			record(get(overall, pair))
-			record(get(byStep, modelKey{step: stepName, harness: pair.harness, model: pair.model, command: pair.command}))
+		for i, pair := range unique {
+			record(get(overall, pair), shares[i])
+			record(get(byStep, modelKey{step: stepName, harness: pair.harness, model: pair.model, command: pair.command}), shares[i])
 		}
 	}
 	if err := rows.Err(); err != nil {

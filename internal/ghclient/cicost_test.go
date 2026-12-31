@@ -13,6 +13,7 @@ func TestRunCostBillsStartedMinutesOfPaidRunners(t *testing.T) {
 	}
 	body := `{"jobs":[` + job("ubicloud-standard-2", "2026-12-31T10:00:00Z", "2026-12-31T10:00:01Z") + `,` +
 		job("ubicloud-standard-4", "2026-12-31T10:00:00Z", "2026-12-31T10:02:30Z") + `,` +
+		job("ubicloud-standard-4", "2026-12-31T10:00:00Z", "2026-12-31T10:02:30Z") + `,` +
 		job("self-hosted", "2026-12-31T10:00:00Z", "2026-12-31T11:00:00Z") + `]}`
 	script := filepath.Join(t.TempDir(), "gh")
 	if err := os.WriteFile(script, []byte("#!/bin/sh\ncat <<'END'\n"+body+"\nEND\n"), 0o700); err != nil {

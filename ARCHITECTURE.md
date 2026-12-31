@@ -105,6 +105,8 @@ An agent that reports tokens and no dollars (Codex, agy) gets an estimate at its
 price. The runner sends those tokens by kind (input, cache read, cache write, output) and the
 control plane prices them. A step stored with only its token total is not guessed at: the page says its price is not known,
 unless `step-usage.json` beside a SQLite database gives its tokens by kind, read at start.
+At start an agy agent with no model name takes the costliest Gemini model of its step's tokens,
+and an Oh My Pi agent its script and model from its name.
 Estimates are stored and totalled apart from
 reported cost and shown as `est.`; a model with no price is named.
 

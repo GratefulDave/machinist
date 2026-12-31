@@ -851,6 +851,8 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
   const stages = runs.flatMap(run => run.stages || []);
   const totalSpend = figures ? runSpend(ciCost > 0 ? [...stages, { estimated_cost: ciCost }] : stages, figures) : "";
   const agentSpend = (figures?.cost || 0) + stages.reduce((sum, stage) => sum + (stage.estimated_cost || 0), 0);
+  // A step with no price leaves the agents' part unknown, not smaller.
+  const agentsKnown = !stages.some(stage => stage.cost_unknown && (stage.estimated_cost == null || stage.no_list_price));
   const waitingWarning = waitingFor.length > 0 && waitingForLabels.length > 0
     ? `No online runner has ${harnessList(waitingFor)} and ${labelList(waitingForLabels)}, which this job requires, so it cannot start. Configure a runner with them and restart the runner.`
     : waitingFor.length > 0
@@ -901,7 +903,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       <div><dt>Pull request</dt><dd>{pr ? <PullRequest ticket={ticket} link={pr} /> : noPullRequest(state)}</dd></div>
       {totalElapsed && <div><dt>Run time</dt><dd title="Combined run time across attempts, excluding wait time">{totalElapsed}</dd></div>}
       {ticket.merged_at && <div><dt>Start to merge</dt><dd>{formatDuration(Date.parse(ticket.merged_at) - Date.parse(ticket.created_at))}</dd></div>}
-      {totalSpend && <div><dt>Spend</dt><dd>{ciCost > 0 ? <span>{totalSpend}<span className="spend-parts">Agents {formatUSD(agentSpend)} · CI {formatUSD(ciCost)}</span></span> : totalSpend}</dd></div>}
+      {totalSpend && <div><dt>Spend</dt><dd>{ciCost > 0 ? <span>{totalSpend}<span className="spend-parts">{agentsKnown && `Agents ${formatUSD(agentSpend)} · `}CI {formatUSD(ciCost)}</span></span> : totalSpend}</dd></div>}
       <div><dt>Started by</dt><dd>{ticket.created_by}</dd></div>
       <div><dt>Created</dt><dd><time dateTime={ticket.created_at}>{relativeTime(ticket.created_at)}</time></dd></div>
     </dl>

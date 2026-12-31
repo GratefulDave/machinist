@@ -175,7 +175,7 @@ function MergedJobs({ jobs = [], days }) {
             <td>{new Date(job.merged_at).toLocaleString()}</td>
             <td>{formatDuration(job.millis)}</td>
             <td>{job.priced ? formatSpend({ cost: job.cost, has_cost: true, estimated_cost: job.estimated_cost }) : "Price not known"}
-              {job.ci_cost > 0 && <span className="spend-parts">Agents {formatUSD(job.cost + job.estimated_cost - job.ci_cost)} · CI {formatUSD(job.ci_cost)}</span>}</td>
+              {job.ci_cost > 0 && <span className="spend-parts">{job.priced && `Agents ${formatUSD(job.cost + job.estimated_cost - job.ci_cost)} · `}CI {formatUSD(job.ci_cost)}</span>}</td>
           </tr>)}</tbody>
         </table></div>
     </div>

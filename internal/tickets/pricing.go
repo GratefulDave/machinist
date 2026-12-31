@@ -70,6 +70,9 @@ func (s *Store) PriceStages(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := s.nameAgents(ctx, list); err != nil {
+		return err
+	}
 	rows, err := s.q().QueryContext(ctx, `SELECT run,position,tokens,cost,agents,token_split FROM run_stages
   WHERE cost_unknown<>0 AND (estimated_cost IS NULL OR no_list_price<>0)`)
 	if err != nil {
@@ -130,8 +133,6 @@ type stepUsage struct {
 	Tokens int64 `json:"step_tokens"`
 	// Split is the tokens whose cost is not already stored as reported.
 	Split []protocol.TokenUse `json:"split"`
-	// Model, when set, names the model of an agent that recorded none.
-	Model string `json:"model"`
 }
 
 // ImportStepUsage gives steps stored without tokens by kind the ones in the
@@ -154,34 +155,21 @@ func (s *Store) ImportStepUsage(ctx context.Context, path string) error {
 			if len(step.Split) == 0 || slices.ContainsFunc(step.Split, negative) {
 				continue
 			}
-			var stored string
-			err := tx.QueryRowContext(ctx, `SELECT agents FROM run_stages
-  WHERE run=? AND position=? AND tokens=? AND token_split='' AND cost_unknown<>0`, step.Run, step.Position, step.Tokens).Scan(&stored)
+			var found int
+			err := tx.QueryRowContext(ctx, `SELECT 1 FROM run_stages
+  WHERE run=? AND position=? AND tokens=? AND token_split='' AND cost_unknown<>0`, step.Run, step.Position, step.Tokens).Scan(&found)
 			if errors.Is(err, sql.ErrNoRows) {
 				continue
 			}
 			if err != nil {
 				return err
 			}
-			var agents []protocol.Agent
-			if step.Model != "" && json.Unmarshal([]byte(stored), &agents) == nil {
-				for i := range agents {
-					if agents[i].Model == "" {
-						agents[i].Model, agents[i].ModelSource = step.Model, protocol.ModelReported
-						named, err := json.Marshal(agents)
-						if err != nil {
-							return err
-						}
-						stored = string(named)
-					}
-				}
-			}
 			split, err := json.Marshal(step.Split)
 			if err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE run_stages SET token_split=?,agents=?,estimated_cost=NULL,no_list_price=0 WHERE run=? AND position=?`,
-				string(split), stored, step.Run, step.Position); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE run_stages SET token_split=?,estimated_cost=NULL,no_list_price=0 WHERE run=? AND position=?`,
+				string(split), step.Run, step.Position); err != nil {
 				return err
 			}
 		}

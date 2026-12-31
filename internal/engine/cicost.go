@@ -55,6 +55,10 @@ func (e *Engine) checkCI(ctx context.Context) error {
 	for _, repo := range repos {
 		if err := e.readCI(ctx, repo, now); err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", repo, err))
+			// The allowance is shared: asking on would only use more of it.
+			if ghclient.IsRateLimit(err) {
+				break
+			}
 		}
 	}
 	return errors.Join(failures...)

@@ -133,6 +133,25 @@ var thinkingLevel = regexp.MustCompile(`-(low|medium|high|xhigh)$`)
 // leaves the version out, or a version the list leaves out.
 var listedAs = map[string]string{"gemini-neon": "gemini-4-neon", "gemini-4-helium": "gemini-helium"}
 
+// labelled names the Gemini models that agent labels spell differently.
+var labelled = map[string]string{"gemini-neon": "gemini-4-neon", "orchestrator-neon": "gemini-4-neon", "gemini-helium": "gemini-4-helium"}
+
+// Name is the one name of a model that is recorded in several ways: a Gemini
+// label such as "Gemini Neon (High)" becomes "gemini-4-neon". Other names are
+// returned as they are.
+func Name(model string) string {
+	name := strings.ToLower(strings.TrimSpace(model))
+	name = strings.NewReplacer("(", "", ")", "", " ", "-").Replace(name)
+	if _, rest, named := strings.Cut(name, "/"); named {
+		name = rest
+	}
+	if !strings.HasPrefix(name, "gemini-") && !strings.HasPrefix(name, "orchestrator-") {
+		return model
+	}
+	name = thinkingLevel.ReplaceAllString(name, "")
+	return cmp.Or(labelled[name], name)
+}
+
 // Find is model's price. model may name its provider
 // ("openai-codex/gpt-6.2-sol") or be a label, such as "Gemini 4 Neon (High)".
 func (l List) Find(model string) (Price, bool) {

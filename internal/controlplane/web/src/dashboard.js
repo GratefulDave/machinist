@@ -143,11 +143,11 @@ export function monthLabel(month) {
   return Number.isNaN(date.getTime()) ? month : date.toLocaleDateString("en", { month: "short", year: "numeric", timeZone: "UTC" });
 }
 
-// modelLabel names a model, or "default model" when a step recorded none.
+// modelLabel names a model, or "model not recorded" when a step recorded none.
 export function modelLabel(entry) {
   if (entry?.model) return entry.model;
   const omp = agentHarness(entry || {}) === "Oh My Pi";
-  return omp ? ompProfile(entry) || "Oh My Pi" : "default model";
+  return omp ? ompProfile(entry) || "Oh My Pi" : "model not recorded";
 }
 
 // monthSpendOf reads month_spend from /api/v1/stats, falling back to range
