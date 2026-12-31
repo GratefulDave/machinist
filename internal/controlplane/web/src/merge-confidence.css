@@ -9,7 +9,7 @@
 .merge-card { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; border: 1px solid color-mix(in srgb, var(--tone) 34%, var(--border)); border-radius: 6px; background: color-mix(in srgb, var(--tone) 7%, transparent); padding: 12px; }
 .merge-card:empty { display: none; }
 /* The decision is part of the panel, which already draws the border. */
-.merge-panel[data-decision] { margin-bottom: 20px; }
+.merge-panel[data-decision] { --tone: var(--warning); margin-bottom: 20px; }
 .merge-card > .decision { order: 0; flex: 1 1 100%; margin: 0; padding: 6px 4px; border: 0; background: none; }
 .merge-card-head { order: 1; display: flex; flex: 1 1 32ch; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
 .merge-confidence-overall { min-width: 0; font-size: 15px; font-weight: 600; line-height: 20px; overflow-wrap: anywhere; }

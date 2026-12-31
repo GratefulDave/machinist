@@ -60,7 +60,7 @@ export function Decision({ ticket, text, canRun, unassessed, fromText, reviewHre
   const body = text?.body || "";
   const open = ownerQuestion(body);
   const [words, setWords] = useState("");
-  const asked = open && [open.context, open.question].filter(Boolean).join(" ");
+  const asked = open && [open.context, open.question].filter(Boolean).join(" ").replace(/^[a-z]/, first => first.toUpperCase());
   const answer = option => {
     setWords(`(${option.key}) ${option.text}`);
     document.getElementById("decision-words")?.focus();
