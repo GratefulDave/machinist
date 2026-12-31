@@ -8,24 +8,27 @@ const fields = job => ({ can_merge: job.can_merge, merge_state: job.merge_state,
 const capitalize = text => text.charAt(0).toUpperCase() + text.slice(1);
 
 // The factory's confidence script ends the review's summary with this marker.
-const marker = /\s*\[Held by Merge Confidence[^\]]*\]/;
+const marker = "[Held by Merge Confidence: critical risk axis detected.]";
 const needsDecision = /^the review needs a person's decision(?::|$)/;
 
 // holdText reads a "held: ..." state: what the review found, and any other
 // hold. holdShown says the page already gives the confidence hold.
 function holdText(state, holdShown) {
   let reason = state.slice("held: ".length);
-  const marked = marker.exec(reason);
+  const at = reason.indexOf(marker);
+  const marked = at >= 0;
   let other = "";
   if (marked) {
-    other = reason.slice(marked.index + marked[0].length).replace(/^; /, "");
-    reason = reason.slice(0, marked.index);
+    other = reason.slice(at + marker.length).replace(/^; /, "");
+    reason = reason.slice(0, at);
   }
+  reason = reason.trim();
   const review = needsDecision.test(reason);
   const problems = review ? reason.replace(needsDecision, "").trim() : "";
-  if (!review && !/^Merge Confidence is \d+%$/.test(reason)) return { problems: "", held: state.slice("held: ".length) };
   if (problems) return { problems, held: other };
-  if (review && !marked) return { problems: "", held: state.slice("held: ".length) };
+  const percent = /^Merge Confidence is \d+%$/.test(reason);
+  // Without the marker, only a percent the page already gives is left out.
+  if (!(review && marked) && !(percent && (marked || holdShown))) return { problems: "", held: state.slice("held: ".length) };
   return { problems: "", held: [holdShown ? "" : "Merge Confidence found a critical risk", other].filter(Boolean).join("; ") };
 }
 
@@ -109,6 +112,8 @@ export function MergeAction({ ticket, canRun, holdShown, compact, onDone, onSign
       </div>)}
     {offered && !confirming && <Button ref={trigger} size="sm" onClick={() => { setError(""); setConfirming({ head_sha: job.head_sha, merge_state: job.merge_state }); }}><GitMerge className="size-3.5" aria-hidden="true" />{label}</Button>}
     {confirming && <div ref={confirmation} tabIndex={-1} className="merge-confirm" role="group" aria-label={`Merge pull request #${ticket.pr_number}?`}>
+      {/* A card cuts the problems to one line, so the question has them in full. */}
+      {problems && compact && <p className="merge-problems">{problems}</p>}
       {problems && <p><strong>The review found open problems. Merge anyway?</strong></p>}
       <p>Merge pull request #{ticket.pr_number} <strong>{ticket.title || ticket.id}</strong> into {ticket.base_branch ? <code>{ticket.base_branch}</code> : "the default branch"}?</p>
       <Button size="sm" onClick={merge} disabled={busy} aria-busy={busy || undefined}>

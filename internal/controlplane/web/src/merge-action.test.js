@@ -83,12 +83,16 @@ test("the Merge button says what it will do, confirms in the page and shows the 
   assert.equal(line.getAttribute("href"), "#/jobs/t_1", "the line opens the job, which shows it all");
   await click("Approve and merge");
   assert.match(text(), /The review found open problems\. Merge anyway\?/);
+  assert.equal(document.querySelector(".merge-confirm .merge-problems").textContent, summary, "the card's question has the whole text");
+
+  await showHeld(`held: the review needs a person's decision: ${summary} [Held by Merge Confidence: something else]`);
+  assert.match(block(), /\[Held by Merge Confidence: something else\]$/, "other text shows as is");
 
   for (const state of ["held: Merge Confidence is 62%", `held: the review needs a person's decision: ${marker}`]) {
     await showHeld(state);
     assert.equal(text(), "Approve and merge", "the headline already says this hold");
     await showHeld(state, { holdShown: false });
-    assert.match(text(), /Held: Merge Confidence found a critical risk/, "nothing else on the page says it");
+    assert.match(text(), state.includes("62%") ? /Held: Merge Confidence is 62%/ : /Held: Merge Confidence found a critical risk/, "nothing else on the page says it");
   }
   await showHeld("held: it has the hold label");
   assert.match(text(), /Held: it has the hold label/);
