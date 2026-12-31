@@ -23,7 +23,7 @@ const components = {
 // each stays as it was written.
 function asWritten() {
   const data = this.data();
-  (data.micromarkExtensions ||= []).push({ disable: { null: ["definition", "gfmFootnoteDefinition"] } });
+  (data.micromarkExtensions ||= []).push({ disable: { null: ["definition", "gfmFootnoteDefinition", "characterReference"] } });
   return (tree, file) => {
     const source = String(file.value);
     const at = node => node.position?.start.offset;

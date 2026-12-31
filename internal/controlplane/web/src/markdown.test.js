@@ -9,6 +9,7 @@ const samples = [
   "Edited __init__.py and _private_name, then ran __main__ with a_b_c.",
   "2. second step\n5. fifth step\n9. ninth step",
   "Took ~5 minutes and ~6 MB.",
+  "a && b written as &amp;&amp; in HTML",
   "<error>boom</error>\n\n<!-- note -->",
   '{\n  "name": "cut",\n  "items": [\n    1,\n',
   "> ".repeat(4000) + "deep quote",
@@ -27,6 +28,7 @@ test("what an agent wrote is all on the page", { timeout: 30000 }, async context
   }
   assert.match(html(samples[1]), /__init__\.py and _private_name/);
   assert.match(html(samples[2]), /value="5"[\s\S]*value="9"/);
-  assert.match(html(samples[5]), /<pre class="run-plain">\{\n  &quot;name&quot;/);
+  assert.match(html("&amp;"), /&amp;amp;/);
+  assert.match(html(samples[6]), /<pre class="run-plain">\{\n  &quot;name&quot;/);
   assert.match(html("**bold** and *it*"), /<strong>bold<\/strong> and <em>it<\/em>/);
 });
