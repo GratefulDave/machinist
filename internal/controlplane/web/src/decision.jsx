@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { api, SignedOutError } from "./api.js";
 import { MarkdownText } from "./markdown.jsx";
 import { MergeAction } from "./merge-action.jsx";
-import { branchName, cardQuestion, holdSentences, ownerQuestion, screenshots, section, summaryText } from "./decision.js";
+import { answerTo, askedText, branchName, cardQuestion, holdSentences, ownerQuestion, screenshots, section, summaryText } from "./decision.js";
 import { jobHref } from "./routes.js";
 import { usePRText } from "./pr-confidence.js";
 import "./decision.css";
@@ -13,7 +13,7 @@ import "./decision.css";
 // CardQuestion is the one line a board card asks.
 export function CardQuestion({ ticket }) {
   const text = usePRText(ticket, ticket.state === "pr_ready");
-  const question = cardQuestion(ticket, text?.body);
+  const question = cardQuestion(ticket, text?.body, text?.answers);
   return <a className="card-question" href={jobHref(ticket.id)} title={question}>{question}</a>;
 }
 
@@ -58,9 +58,11 @@ function SendBack({ ticket, asked, words, setWords, labelled, held, onDone, onSi
 // what changes, what was not checked and what each button does.
 export function Decision({ ticket, text, canRun, unassessed, fromText, reviewHref, onDone, onSignedOut }) {
   const body = text?.body || "";
-  const open = ownerQuestion(body);
+  const found = ownerQuestion(body);
+  const answered = found ? answerTo(askedText(found), text.answers) : "";
+  const open = answered ? null : found;
   const [words, setWords] = useState("");
-  const asked = open && [open.context, open.question].filter(Boolean).join(" ").replace(/^[a-z]/, first => first.toUpperCase());
+  const asked = open && askedText(open);
   const answer = option => {
     setWords(`(${option.key}) ${option.text}`);
     document.getElementById("decision-words")?.focus();
@@ -78,6 +80,7 @@ export function Decision({ ticket, text, canRun, unassessed, fromText, reviewHre
     <p className="decision-kicker">Your decision</p>
     <h2 id="decision-title">{asked || (ticket.pr_number ? `Merge into ${branch}?` : "Look at the result of this job.")}</h2>
     {ticket.pr_number > 0 && <p className="decision-quiet">{ticket.title || ticket.id} · pull request #{ticket.pr_number} into {branch}</p>}
+    {answered && <p className="decision-quiet">{askedText(found)}<br /><strong>You answered:</strong> {answered}</p>}
     {open?.options.length > 0 && <ul className="decision-options">{open.options.map(option => <li key={option.key}>{canRun
       ? <button type="button" aria-pressed={words === `(${option.key}) ${option.text}`} onClick={() => answer(option)}><b>{option.key}</b>{option.text}</button>
       : <><b>{option.key}</b>{option.text}</>}</li>)}</ul>}

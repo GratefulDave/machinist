@@ -76,6 +76,15 @@ test("the job page puts the decision first, and only when there is one", { timeo
   assert.match(asked, /Your answer/);
   assert.match(asked, /Merging now leaves the question open\. Approving removes the hold label\./);
   assert.match(asked, /Cloud CI does not run these tests\./);
+  // A question the next run left in the text is not asked a second time.
+  const said = { question: "Nothing records the end. Who or what marks the end?", answer: "(b) the law firm" };
+  const again = renderToStaticMarkup(React.createElement(Decision, { ticket: labelled, text: { body, answers: [said] }, canRun: true }));
+  assert.match(again, /You answered:<\/strong> \(b\) the law firm/);
+  assert.match(again, /<h2[^>]*>Merge into launch\/dashboard\?</);
+  assert.doesNotMatch(again, /Send answer|aria-pressed|leaves the question open/);
+  assert.equal(cardQuestion(ticket, body, [said]), "Merge into launch/dashboard?");
+  const changed = renderToStaticMarkup(React.createElement(Decision, { ticket: labelled, text: { body, answers: [{ ...said, question: "Another question?" }] }, canRun: true }));
+  assert.match(changed, /Send answer/);
   // The page may not load images from GitHub, so a screenshot is a link.
   assert.doesNotMatch(asked, /<img/);
   assert.match(asked, /user-attachments\/assets\/1"[^>]*>Screenshot 1, opens on GitHub</);

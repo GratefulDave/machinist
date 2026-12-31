@@ -708,6 +708,15 @@ func TestPRTextAndAnswerNameThePullRequest(t *testing.T) {
 	if resp, body := j.call(t, http.MethodPost, path+"/rerun", j.token, map[string]any{"comment": "Yes.", "pr_number": 6}); resp.StatusCode != http.StatusConflict {
 		t.Fatalf("rerun = %d: %s", resp.StatusCode, body)
 	}
+	// An answer stays readable beside the text, which may still ask.
+	said := "The question was: Who ends it?\nMy answer: The firm."
+	if resp, body := j.call(t, http.MethodPost, path+"/rerun", j.token, map[string]any{"comment": said, "pr_number": 7}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("answer = %d: %s", resp.StatusCode, body)
+	}
+	if _, body := j.call(t, http.MethodGet, path+"/pr-text", j.token, nil); !strings.Contains(string(body), `"answers":[{"question":"Who ends it?","answer":"The firm."}]`) {
+		t.Fatalf("pr-text = %s", body)
+	}
+	j.work(protocol.Ship{})
 	// Closed without merging, it would be replaced too.
 	j.github.SetBranchPR(j.ticket().Branch(), 7, "CLOSED", false)
 	j.check()

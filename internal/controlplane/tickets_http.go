@@ -20,6 +20,7 @@ import (
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/engine"
 	"github.com/owainlewis/machinist/internal/factory"
+	"github.com/owainlewis/machinist/internal/ghclient"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
 	"github.com/owainlewis/machinist/internal/ship"
@@ -697,7 +698,35 @@ func (s *Server) ticketPRText(w http.ResponseWriter, r *http.Request, _ string) 
 		writeError(w, http.StatusBadGateway, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, text)
+	entries, err := s.store.Entries(r.Context(), ticket.ID)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		ghclient.PRText
+		Answers []answer `json:"answers,omitempty"`
+	}{text, answers(entries)})
+}
+
+// answer is what the owner sent back to a question of the pull request. The
+// text still holds the question after the next run unless that run rewrote it.
+type answer struct {
+	Question string `json:"question"`
+	Answer   string `json:"answer"`
+}
+
+// answers reads them from the job's log, oldest first, as the web app sends
+// them: "The question was: ...\nMy answer: ...".
+func answers(entries []tickets.Entry) []answer {
+	var found []answer
+	for _, entry := range entries {
+		rest, ok := strings.CutPrefix(entry.Body, "The question was: ")
+		if question, said, cut := strings.Cut(rest, "\nMy answer: "); ok && cut && entry.Kind == tickets.EntryComment {
+			found = append(found, answer{question, said})
+		}
+	}
+	return found
 }
 
 func (s *Server) rerunTicket(w http.ResponseWriter, r *http.Request, tokenName string) {
