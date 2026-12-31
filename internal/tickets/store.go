@@ -1105,7 +1105,7 @@ func (s *Store) Runs(ctx context.Context, ticketID string) ([]Run, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	stages, err := s.q().QueryContext(ctx, `SELECT run,name,kind,state,outcome,tokens,cost,cost_unknown,duration_millis,error,agents,estimated_cost,no_list_price,estimated_cost_high FROM run_stages
+	stages, err := s.q().QueryContext(ctx, `SELECT run,name,kind,state,outcome,tokens,cost,cost_unknown,duration_millis,error,agents,estimated_cost,no_list_price FROM run_stages
 	  WHERE run IN (SELECT id FROM runs WHERE ticket_id=?) ORDER BY run,position`, ticketID)
 	if err != nil {
 		return nil, err
@@ -1116,16 +1116,13 @@ func (s *Store) Runs(ctx context.Context, ticketID string) ([]Run, error) {
 		var run string
 		var stage protocol.StageResult
 		var tokens sql.NullInt64
-		var cost, estimate, high sql.NullFloat64
+		var cost, estimate sql.NullFloat64
 		var costUnknown, noListPrice int
 		var agents string
-		if err := stages.Scan(&run, &stage.Name, &stage.Kind, &stage.State, &stage.Outcome, &tokens, &cost, &costUnknown, &stage.DurationMillis, &stage.Error, &agents, &estimate, &noListPrice, &high); err != nil {
+		if err := stages.Scan(&run, &stage.Name, &stage.Kind, &stage.State, &stage.Outcome, &tokens, &cost, &costUnknown, &stage.DurationMillis, &stage.Error, &agents, &estimate, &noListPrice); err != nil {
 			return nil, err
 		}
 		stage.CostUnknown, stage.NoListPrice = costUnknown != 0, noListPrice != 0
-		if high.Valid {
-			stage.EstimatedCostHigh = &high.Float64
-		}
 		if estimate.Valid {
 			stage.EstimatedCost = &estimate.Float64
 		}
@@ -2702,8 +2699,8 @@ func (s *Store) CompleteRun(ctx context.Context, completion RunCompletion, decid
 				}
 				split = string(body)
 			}
-			if _, err = tx.ExecContext(ctx, `INSERT INTO run_stages(run,position,name,kind,state,outcome,tokens,cost,cost_unknown,duration_millis,error,agents,estimated_cost,no_list_price,estimated_cost_high,token_split) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-				run.ID, position, stage.Name, stage.Kind, stage.State, stage.Outcome, stage.Tokens, stage.Cost, boolToInt(stage.CostUnknown), stage.DurationMillis, stage.Error, agents, stage.EstimatedCost, boolToInt(stage.NoListPrice), stage.EstimatedCostHigh, split); err != nil {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO run_stages(run,position,name,kind,state,outcome,tokens,cost,cost_unknown,duration_millis,error,agents,estimated_cost,no_list_price,token_split) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				run.ID, position, stage.Name, stage.Kind, stage.State, stage.Outcome, stage.Tokens, stage.Cost, boolToInt(stage.CostUnknown), stage.DurationMillis, stage.Error, agents, stage.EstimatedCost, boolToInt(stage.NoListPrice), split); err != nil {
 				return err
 			}
 		}

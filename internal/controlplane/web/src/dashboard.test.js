@@ -52,9 +52,6 @@ test("spend formatting never presents unknown-cost harnesses as $0.00", () => {
   assert.equal(formatSpend({ cost_unknown: 3, estimated_cost: 1.23, tokens: 45_000 }), "est. $1.23+");
   assert.equal(formatSpend({ cost_unknown: 3, tokens: 45_000 }), "45k tokens");
   assert.equal(formatSpend({}), "None yet");
-  assert.equal(formatSpend({ estimated_cost: 0.1, estimated_cost_high: 10 }), "est. $0.10–$10.00");
-  assert.equal(formatSpend({ cost: 2, has_cost: true, estimated_cost: 0, estimated_cost_high: 10 }), "$2.00 + est. $0.00–$10.00");
-  assert.equal(formatCostPerPR(null, { mergedPRs: 2, estimated: 1, estimatedHigh: 4 }), "est. $0.50–$2.00");
 
   assert.equal(formatMedianCost({ median_cost: 0.25, has_cost: true }), "$0.25");
   assert.equal(formatMedianCost({ median_estimate: 0.5, cost_unknown: 2, tokens: 9_000 }), "est. $0.50");

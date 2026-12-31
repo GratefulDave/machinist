@@ -17,61 +17,41 @@ func TestStepsArePricedFromTheirTokensByKind(t *testing.T) {
 	runTo(t, store, id, Transition{State: StateDone}, protocol.StageResult{Name: "implement", State: RunSucceeded,
 		Tokens: int64Ptr(1_100_000), CostUnknown: true, EstimatedCost: float64Ptr(99), Unpriced: split, Agents: agents})
 	stage := onlyStage(t, store, id)
-	if stage.EstimatedCost == nil || math.Abs(*stage.EstimatedCost-2.34) > 1e-9 || stage.EstimatedCostHigh != nil || stage.NoListPrice || stage.Unpriced != nil {
+	if stage.EstimatedCost == nil || math.Abs(*stage.EstimatedCost-2.34) > 1e-9 || stage.NoListPrice || stage.Unpriced != nil {
 		t.Fatalf("stage = %+v", stage)
 	}
 }
 
-func TestStepsWithOnlyATokenTotalGetARange(t *testing.T) {
+func TestStepsWithOnlyATokenTotalAreNotGuessed(t *testing.T) {
 	store := openStore(t)
 	stage := func(model string) protocol.StageResult {
 		return protocol.StageResult{Name: "implement", State: RunSucceeded, Tokens: int64Ptr(1_000_000), CostUnknown: true,
 			Agents: []protocol.Agent{{Name: "implement", Harness: "pi", Model: model}}}
 	}
-	old, unknown := createTicket(t, store, "api:old"), createTicket(t, store, "api:unknown")
+	old := createTicket(t, store, "api:old")
 	runTo(t, store, old, Transition{State: StateDone}, stage("openai-codex/gpt-6.2-sol"))
-	runTo(t, store, unknown, Transition{State: StateDone}, stage("openai-codex/gpt-7-nova"))
-	got := onlyStage(t, store, old)
-	if got.EstimatedCost == nil || got.EstimatedCostHigh == nil || math.Abs(*got.EstimatedCost-0.1) > 1e-9 || math.Abs(*got.EstimatedCostHigh-10) > 1e-9 {
+	if got := onlyStage(t, store, old); got.EstimatedCost != nil || got.NoListPrice {
 		t.Fatalf("old = %+v", got)
 	}
-	if missing := onlyStage(t, store, unknown); missing.EstimatedCost != nil || !missing.NoListPrice {
-		t.Fatalf("unknown = %+v", missing)
+	// A range that an earlier release stored is cleared, also by a new list.
+	if _, err := store.q().ExecContext(t.Context(), `UPDATE run_stages SET estimated_cost=0.1,estimated_cost_high=10`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetPrices(t.Context(), prices.Builtin()); err != nil {
+		t.Fatal(err)
+	}
+	if got := onlyStage(t, store, old); got.EstimatedCost != nil {
+		t.Fatalf("range kept: %+v", got)
 	}
 	stats, err := store.Stats(t.Context(), 7, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if math.Abs(stats.EstimatedCost-0.1) > 1e-9 || math.Abs(stats.EstimatedCostHigh-10) > 1e-9 || math.Abs(stats.MonthSpend.EstimatedCostHigh-10) > 1e-9 || stats.CostUnknown != 1 {
-		t.Fatalf("stats = %v %v %v %d", stats.EstimatedCost, stats.EstimatedCostHigh, stats.MonthSpend.EstimatedCostHigh, stats.CostUnknown)
-	}
-	// A newer list prices what had none and leaves earlier estimates alone.
-	list := prices.Builtin()
-	list["openai/gpt-7-nova"] = prices.Price{Input: 1, CacheRead: 1, CacheWrite: 1, Output: 2}
-	list["openai/gpt-6.2-sol"] = prices.Price{Input: 100, CacheRead: 100, CacheWrite: 100, Output: 100}
-	if err := store.SetPrices(t.Context(), list); err != nil {
-		t.Fatal(err)
-	}
-	if now := onlyStage(t, store, unknown); now.NoListPrice || now.EstimatedCostHigh == nil || math.Abs(*now.EstimatedCostHigh-2) > 1e-9 {
-		t.Fatalf("after the new list = %+v", now)
-	}
-	if kept := onlyStage(t, store, old); math.Abs(*kept.EstimatedCostHigh-10) > 1e-9 {
-		t.Fatalf("earlier estimate changed: %+v", kept)
+	if stats.EstimatedCost != 0 || stats.CostUnknown != 1 {
+		t.Fatalf("stats = %v %d", stats.EstimatedCost, stats.CostUnknown)
 	}
 	if at, err := store.PricesFetchedAt(t.Context()); err != nil || at.IsZero() {
 		t.Fatalf("fetched at %v %v", at, err)
-	}
-}
-
-func TestARangeLeavesOutWhatWasReported(t *testing.T) {
-	store := openStore(t)
-	id := createTicket(t, store, "api:mixed")
-	runTo(t, store, id, Transition{State: StateDone}, protocol.StageResult{Name: "implement", State: RunSucceeded,
-		Tokens: int64Ptr(1_000_000), Cost: float64Ptr(4), CostUnknown: true,
-		Agents: []protocol.Agent{{Name: "implement", Harness: "pi", Model: "openai-codex/gpt-6.2-sol"}}})
-	got := onlyStage(t, store, id)
-	if got.EstimatedCost == nil || got.EstimatedCostHigh == nil || *got.EstimatedCost != 0 || math.Abs(*got.EstimatedCostHigh-6) > 1e-9 {
-		t.Fatalf("stage = %+v", got)
 	}
 }
 
@@ -83,7 +63,7 @@ func TestNegativeTokenCountsAreRejected(t *testing.T) {
 		Unpriced: []protocol.TokenUse{{Model: "gpt-6.2-sol", Input: 10}, {Model: "gpt-6.2-sol", Output: -5_000_000}},
 		Agents:   []protocol.Agent{{Name: "implement", Harness: "pi", Model: "openai-codex/gpt-6.2-sol"}}})
 	got := onlyStage(t, store, id)
-	if got.EstimatedCost == nil || math.Abs(*got.EstimatedCost-0.1) > 1e-9 || got.EstimatedCostHigh == nil {
+	if got.EstimatedCost != nil {
 		t.Fatalf("stage = %+v", got)
 	}
 }

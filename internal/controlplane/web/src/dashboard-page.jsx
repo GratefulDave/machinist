@@ -8,7 +8,7 @@ import { api, SignedOutError } from "./api.js";
 import { HarnessMark } from "./harness-mark.jsx";
 import { Source } from "./source-mark.jsx";
 import {
-  autoMergeRate, availableRepos, dailyTouchTrend, dashboardEmptyState, dayLabel, doneRate, formatCostPerPR, formatCount, formatEstimate,
+  autoMergeRate, availableRepos, dailyTouchTrend, dashboardEmptyState, dayLabel, doneRate, formatCostPerPR, formatCount,
   formatMedianCost, formatMillis, formatPercent, formatRatio, formatSpend, formatTokens, formatUSD,
   handsFreeDetail, handsFreeMerges, jobsDetail, linePoints, mergeGateRiskParts, mergedWindow, modelLabel, monthLabel, monthSpendOf,
   niceMax, outcomes, plural, ranges, runsActiveDetail, runsOn, sortBySpend, sparkPoints, spendShare, statsPath, stepDays,
@@ -395,7 +395,7 @@ function SpendGroupTable({ id, title, groups = [] }) {
             <td>{formatCount(group.runs)}</td>
             <td>{formatCount(group.merged_prs)}</td>
             <td><SpendCell entry={group} /></td>
-            <td>{formatCostPerPR(perPR, { mergedPRs: group.merged_prs, costUnknown: group.cost_unknown, estimated: group.estimated_cost, estimatedHigh: group.estimated_cost_high, tokens: group.tokens })}</td>
+            <td>{formatCostPerPR(perPR, { mergedPRs: group.merged_prs, costUnknown: group.cost_unknown, estimated: group.estimated_cost, tokens: group.tokens })}</td>
             <td>{formatTokens(group.tokens)}</td>
           </tr>;
         })}</tbody>
@@ -407,7 +407,7 @@ function SpendGroupTable({ id, title, groups = [] }) {
 function SpendingTab({ current }) {
   const mtd = monthSpendOf(current);
   const hasRangeCost = Boolean(current.has_cost || current.cost > 0);
-  const rangeSpend = { cost: current.cost, has_cost: hasRangeCost, cost_unknown: current.cost_unknown || 0, estimated_cost: current.estimated_cost, estimated_cost_high: current.estimated_cost_high, tokens: current.tokens };
+  const rangeSpend = { cost: current.cost, has_cost: hasRangeCost, cost_unknown: current.cost_unknown || 0, estimated_cost: current.estimated_cost, tokens: current.tokens };
   const tokenOnlyPerPR = !Number.isFinite(current.cost_per_merged_pr) && !(current.estimated_cost > 0) && (current.tokens || 0) > 0 && (current.prs?.merged || 0) > 0;
   const modelsBySpend = [...(current.models || [])].sort((a, b) => totalSpend(b) - totalSpend(a) || (b.tokens || 0) - (a.tokens || 0));
   const totalModelCost = modelsBySpend.reduce((sum, row) => sum + totalSpend(row), 0);
@@ -421,13 +421,13 @@ function SpendingTab({ current }) {
       <StatTile label="Total spend this month" value={formatSpend(mtd)} detail={mtdDetail} />
       <StatTile label={`Spend (${current.days} days)`} value={formatSpend(rangeSpend)} detail={current.estimated_cost > 0 ? `${rangeDetail} · trend includes estimates` : rangeDetail} trend={current.daily.map(totalSpend)} />
       <StatTile label={tokenOnlyPerPR ? "Tokens per merged PR" : "Cost per merged PR"}
-        value={formatCostPerPR(current.cost_per_merged_pr, { mergedPRs: current.prs?.merged || 0, costUnknown: current.cost_unknown || 0, estimated: current.estimated_cost || 0, estimatedHigh: current.estimated_cost_high || 0, tokens: current.tokens || 0 })}
+        value={formatCostPerPR(current.cost_per_merged_pr, { mergedPRs: current.prs?.merged || 0, costUnknown: current.cost_unknown || 0, estimated: current.estimated_cost || 0, tokens: current.tokens || 0 })}
         detail={perPRDetail} />
       <StatTile label={`Tokens (${current.days} days)`} value={formatTokens(current.tokens)} detail={tokensDetail} />
     </div>
     <ColumnChart id="spend-chart" title="Daily spend" days={current.daily} series={spendSeries}
       formatTick={tick => formatUSD(tick)}
-      formatValue={(_, day, key) => key === "estimated_cost" ? (day.estimated_cost > 0 || day.estimated_cost_high > 0 ? formatEstimate(day.estimated_cost, day.estimated_cost_high) : "None yet") : formatSpend({ ...day, estimated_cost: 0, estimated_cost_high: 0 })}
+      formatValue={(_, day, key) => key === "estimated_cost" ? (day.estimated_cost > 0 ? `est. ${formatUSD(day.estimated_cost)}` : "None yet") : formatSpend({ ...day, estimated_cost: 0 })}
       note={<p className="chart-note">Total <b>{formatSpend(rangeSpend)}</b>{current.estimated_cost > 0 ? ` · ${estimateNote}` : ""}</p>}
       tooltipExtra={day => <>
         {day.tokens > 0 && <span>Tokens <b>{formatTokens(day.tokens)}</b></span>}

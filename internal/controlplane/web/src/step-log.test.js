@@ -85,21 +85,17 @@ test("pipeline names each step's agents, from the run once it ran and the preset
 
 test("spend never shows an unreported cost as free", () => {
   assert.equal(spend({ tokens: 394651, cost: 0.42 }), "395k tokens · $0.42");
-  assert.equal(spend({ tokens: 524789, cost_unknown: true }), "525k tokens");
-  assert.equal(spend({ tokens: 60000, cost: 0.2, cost_unknown: true }), "60k tokens · $0.20+");
+  assert.equal(spend({ tokens: 524789, cost_unknown: true }), "525k tokens · price not known: no token counts were kept");
+  assert.equal(spend({ tokens: 60000, cost: 0.2, cost_unknown: true }), "60k tokens · $0.20+ · price not known: no token counts were kept");
   assert.equal(spend({}), "");
   const stages = [{ name: "checkout" }, { name: "implement", tokens: 394651, cost: 0.42 }, { name: "review", tokens: 524789, cost_unknown: true }, { name: "publish", tokens: 159671, cost: 0.26 }];
-  assert.equal(runSpend(stages), "1.1M tokens · $0.68+");
-  assert.equal(runSpend([{ name: "review", tokens: 10, cost_unknown: true }]), "10 tokens");
+  assert.equal(runSpend(stages), "1.1M tokens · $0.68+ · price not known: no token counts were kept");
+  assert.equal(runSpend([{ name: "review", tokens: 10, cost_unknown: true }]), "10 tokens · price not known: no token counts were kept");
   assert.equal(runSpend([]), "");
   const estimate = { tokens: 10, cost_unknown: true, estimated_cost: 0.02 };
-  // A step known only by its token total has a range, and the totals keep it.
-  const ranged = { tokens: 1_000_000, cost_unknown: true, estimated_cost: 0.1, estimated_cost_high: 10 };
-  assert.equal(runSpend([ranged, { tokens: 10, cost: 2 }]), "1.0M tokens · $2.00 · est. $0.10–$10.00");
-  assert.equal(runSpend([ranged, estimate]), "1.0M tokens · est. $0.12–$10.02");
   assert.equal(spend({ tokens: 10, cost_unknown: true, no_list_price: true, agents: [{ name: "review", model: "gemini-pro-orchestrator-neon" }] }), "10 tokens · no list price for gemini-pro-orchestrator-neon");
   assert.equal(runSpend([estimate]), "10 tokens · est. $0.02");
-  assert.equal(runSpend([estimate, { tokens: 10, cost_unknown: true }]), "20 tokens · est. $0.02+");
+  assert.equal(runSpend([estimate, { tokens: 10, cost_unknown: true }]), "20 tokens · est. $0.02+ · price not known: no token counts were kept");
   assert.equal(runSpend([{ tokens: 10, cost: 5 }, { ...estimate, no_list_price: true }]), "20 tokens · $5.00+ · est. $0.02 · no list price");
   const [review] = steps([], [{ name: "review", state: "succeeded", tokens: 10, cost_unknown: true }], "succeeded");
   assert.equal(review.cost_unknown, true);

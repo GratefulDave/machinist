@@ -189,12 +189,9 @@ type StageResult struct {
 	NoListPrice bool `json:"no_list_price,omitempty"`
 	// Unpriced is the tokens by kind that the control plane prices. A runner
 	// sends it; reads leave it out.
-	Unpriced []TokenUse `json:"unpriced,omitempty"`
-	// EstimatedCostHigh is set when only the step's token total is known, so
-	// the estimate is a range from EstimatedCost to this.
-	EstimatedCostHigh *float64 `json:"estimated_cost_high,omitempty"`
-	DurationMillis    int64    `json:"duration_millis,omitempty"`
-	Error             string   `json:"error,omitempty"`
+	Unpriced       []TokenUse `json:"unpriced,omitempty"`
+	DurationMillis int64      `json:"duration_millis,omitempty"`
+	Error          string     `json:"error,omitempty"`
 	// Agents are the factory agents the step ran, in order.
 	Agents []Agent `json:"agents,omitempty"`
 }
