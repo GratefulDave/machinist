@@ -535,7 +535,7 @@ func stepUsage(control string, entry *protocol.StageResult) {
 		return
 	}
 	entry.Tokens, entry.CostUnknown = &usage.Tokens, usage.CostUnknown
-	entry.NoListPrice = usage.NoListPrice
+	entry.NoListPrice, entry.Unpriced = usage.NoListPrice, usage.Unpriced
 	if usage.Estimate > 0 {
 		entry.EstimatedCost = &usage.Estimate
 	}

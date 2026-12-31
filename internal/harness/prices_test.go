@@ -5,6 +5,7 @@ import (
 	"context"
 	"math"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -45,7 +46,8 @@ func TestRunEstimatesTheCostAnAgentLeavesOut(t *testing.T) {
 		if priced {
 			want = 0.8 + 0.04 + 0.5 + 1.0
 		}
-		if math.Abs(usage.Estimate-want) > 1e-9 || usage.NoListPrice == priced || usage.Cost != 0 || !usage.CostUnknown || usage.Tokens != 1100000 {
+		if math.Abs(usage.Estimate-want) > 1e-9 || usage.NoListPrice == priced || usage.Cost != 0 || !usage.CostUnknown || usage.Tokens != 1100000 ||
+			!slices.Equal(usage.Unpriced, []protocol.TokenUse{{Model: model, Input: 400_000, CacheRead: 400_000, CacheWrite: 200_000, Output: 100_000}}) {
 			t.Errorf("%s: %+v", model, usage)
 		}
 	}

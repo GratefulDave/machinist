@@ -120,6 +120,7 @@ CREATE TABLE IF NOT EXISTS run_stages (
   run TEXT NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL, outcome TEXT NOT NULL DEFAULT '',
   tokens INTEGER, cost REAL, duration_millis INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', agents TEXT NOT NULL DEFAULT '',
   PRIMARY KEY(run, position));
+CREATE TABLE IF NOT EXISTS price_list (id INTEGER PRIMARY KEY, fetched_at TEXT NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS projects (repo TEXT PRIMARY KEY COLLATE NOCASE, added_by TEXT NOT NULL, added_at TEXT NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_repo_lower ON projects(LOWER(repo));
 CREATE TABLE IF NOT EXISTS run_patches (run TEXT PRIMARY KEY, body BLOB NOT NULL);
@@ -659,7 +660,7 @@ func openSQLite(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	if err = addColumns(db, "run_stages", "estimated_cost REAL", "no_list_price INTEGER NOT NULL DEFAULT 0"); err != nil {
+	if err = addColumns(db, "run_stages", "estimated_cost REAL", "no_list_price INTEGER NOT NULL DEFAULT 0", "estimated_cost_high REAL", "token_split TEXT NOT NULL DEFAULT ''"); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -1095,7 +1096,7 @@ func (s *Store) Runs(ctx context.Context, ticketID string) ([]Run, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	stages, err := s.q().QueryContext(ctx, `SELECT run,name,kind,state,outcome,tokens,cost,cost_unknown,duration_millis,error,agents,estimated_cost,no_list_price FROM run_stages
+	stages, err := s.q().QueryContext(ctx, `SELECT run,name,kind,state,outcome,tokens,cost,cost_unknown,duration_millis,error,agents,estimated_cost,no_list_price,estimated_cost_high FROM run_stages
 	  WHERE run IN (SELECT id FROM runs WHERE ticket_id=?) ORDER BY run,position`, ticketID)
 	if err != nil {
 		return nil, err
@@ -1106,13 +1107,16 @@ func (s *Store) Runs(ctx context.Context, ticketID string) ([]Run, error) {
 		var run string
 		var stage protocol.StageResult
 		var tokens sql.NullInt64
-		var cost, estimate sql.NullFloat64
+		var cost, estimate, high sql.NullFloat64
 		var costUnknown, noListPrice int
 		var agents string
-		if err := stages.Scan(&run, &stage.Name, &stage.Kind, &stage.State, &stage.Outcome, &tokens, &cost, &costUnknown, &stage.DurationMillis, &stage.Error, &agents, &estimate, &noListPrice); err != nil {
+		if err := stages.Scan(&run, &stage.Name, &stage.Kind, &stage.State, &stage.Outcome, &tokens, &cost, &costUnknown, &stage.DurationMillis, &stage.Error, &agents, &estimate, &noListPrice, &high); err != nil {
 			return nil, err
 		}
 		stage.CostUnknown, stage.NoListPrice = costUnknown != 0, noListPrice != 0
+		if high.Valid {
+			stage.EstimatedCostHigh = &high.Float64
+		}
 		if estimate.Valid {
 			stage.EstimatedCost = &estimate.Float64
 		}
@@ -2589,7 +2593,12 @@ func (s *Store) ExpireLeases(ctx context.Context) (int64, error) {
 func (s *Store) CompleteRun(ctx context.Context, completion RunCompletion, decide func(Ticket, string) Transition) (Ticket, bool, error) {
 	var updated Ticket
 	var transitioned bool
-	err := s.inTx(ctx, func(tx querier) error {
+	// Read before the transaction, which holds SQLite's only connection.
+	list, err := s.priceList(ctx)
+	if err != nil {
+		return updated, false, err
+	}
+	err = s.inTx(ctx, func(tx querier) error {
 		var ticketID string
 		if err := tx.QueryRowContext(ctx, `SELECT ticket_id FROM runs WHERE id=?`, completion.RunID).Scan(&ticketID); errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
@@ -2675,8 +2684,17 @@ func (s *Store) CompleteRun(ctx context.Context, completion RunCompletion, decid
 				}
 				agents = string(body)
 			}
-			if _, err = tx.ExecContext(ctx, `INSERT INTO run_stages(run,position,name,kind,state,outcome,tokens,cost,cost_unknown,duration_millis,error,agents,estimated_cost,no_list_price) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-				run.ID, position, stage.Name, stage.Kind, stage.State, stage.Outcome, stage.Tokens, stage.Cost, boolToInt(stage.CostUnknown), stage.DurationMillis, stage.Error, agents, stage.EstimatedCost, boolToInt(stage.NoListPrice)); err != nil {
+			split := ""
+			if len(stage.Unpriced) > 0 {
+				body, err := json.Marshal(stage.Unpriced)
+				if err != nil {
+					return err
+				}
+				split = string(body)
+			}
+			priceStage(&stage, list)
+			if _, err = tx.ExecContext(ctx, `INSERT INTO run_stages(run,position,name,kind,state,outcome,tokens,cost,cost_unknown,duration_millis,error,agents,estimated_cost,no_list_price,estimated_cost_high,token_split) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				run.ID, position, stage.Name, stage.Kind, stage.State, stage.Outcome, stage.Tokens, stage.Cost, boolToInt(stage.CostUnknown), stage.DurationMillis, stage.Error, agents, stage.EstimatedCost, boolToInt(stage.NoListPrice), stage.EstimatedCostHigh, split); err != nil {
 				return err
 			}
 		}

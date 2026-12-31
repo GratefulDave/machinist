@@ -99,7 +99,9 @@ type Options struct {
 	// on the same branch when its pull request fails CI or hits a merge
 	// conflict. Zero disables automatic steward retries.
 	StewardRetries int
-	FindPR         PRFinder
+	// PriceURL, when set, is where list prices are downloaded from once a day.
+	PriceURL string
+	FindPR   PRFinder
 	// PullRequests reaches one pull request on GitHub, to wait for its checks
 	// and merge it. Without it, a pull request a run hands over stays open.
 	PullRequests PullRequests
@@ -385,6 +387,9 @@ func (e *Engine) Run(ctx context.Context) {
 	checked := make(chan struct{})
 	go func() { e.runPRChecks(ctx); close(checked) }()
 	defer func() { <-checked }()
+	priced := make(chan struct{})
+	go func() { e.runPrices(ctx); close(priced) }()
+	defer func() { <-priced }()
 	ticker := time.NewTicker(tickInterval)
 	defer ticker.Stop()
 	for {

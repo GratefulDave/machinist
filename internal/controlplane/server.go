@@ -667,6 +667,12 @@ func githubAnswer(err error) error {
 	return err
 }
 
+// SetPriceURL names where list prices are downloaded from once a day. Without
+// it the server keeps the list it has.
+func (s *Server) SetPriceURL(url string) {
+	s.engine.PriceURL = url
+}
+
 // SetPRInterval changes how often open pull requests are checked. Tests use it.
 func (s *Server) SetPRInterval(interval time.Duration) {
 	s.engine.PRInterval = interval

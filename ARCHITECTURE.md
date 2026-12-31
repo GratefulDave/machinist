@@ -102,8 +102,16 @@ checks target pipelines, required inputs, and cycles across the combined `trigge
 graph after `extends` expansion.
 
 An agent that reports tokens and no dollars (Codex, agy) gets an estimate at its model's list
-price (`internal/harness/prices.go`). Estimates are stored and totalled apart from reported cost
-and shown as `est.`; a model with no price shows its tokens.
+price. The runner sends those tokens by kind (input, cache read, cache write, output) and the
+control plane prices them. A step stored with only its token total gets a range, from every token
+read from cache to every token written as output. Estimates are stored and totalled apart from
+reported cost and shown as `est.`; a model with no price is named.
+
+`machinist server` downloads the list from `https://models.dev/api.json` at most once a day, the
+only request it makes there, and sends nothing about the installation. It accepts a file of at
+most 20 MB whose prices are non-negative numbers, keeps the last good copy, and uses the table in
+`internal/prices` until there is one. A new list prices the steps that had none; earlier estimates
+stay as they were.
 
 A step can also leave `confidence.json` in the control directory. The runner sends it with the
 run's completion as Merge Confidence, and the control plane checks it again, since an agent wrote

@@ -11,7 +11,7 @@ import { RiskBadge } from "./risk-badge.jsx";
 import { MarkdownText } from "./markdown.jsx";
 import { jobHref } from "./routes.js";
 import { Source } from "./source-mark.jsx";
-import { executionDuration, gateDecisionNote, groupExecutions, latestAction, noStepsNote, pipeline, pollEvents, runSpend, spend, spendTitle, stepTime, steps, stitchExecution, unpriced } from "./step-log.js";
+import { executionDuration, gateDecisionNote, groupExecutions, latestAction, noStepsNote, pipeline, pollEvents, runSpend, spend, spendTitle, stepTime, steps, stitchExecution } from "./step-log.js";
 import { Button } from "@/components/ui/button";
 import { MergeAction } from "./merge-action.jsx";
 import { ErrorBanner } from "@/components/ui/error-banner";
@@ -884,13 +884,8 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
   const elapsedMillis = typeof figures?.elapsed === "number" && figures.elapsed > 0 ? figures.elapsed / 1e6 : 0;
   const totalElapsed = elapsedMillis > 0 ? formatDuration(elapsedMillis) : "";
   const totalCostUnknown = runs.some(run => (run.stages || []).some(stage => stage.cost_unknown));
-  const totalSpend = figures ? spend({
-    tokens: figures.tokens,
-    cost: figures.cost,
-    unpriced: runs.some(run => (run.stages || []).some(unpriced)),
-    estimated_cost: runs.flatMap(run => run.stages || []).reduce((sum, stage) => sum + (stage.estimated_cost || 0), 0),
-    no_list_price: runs.some(run => (run.stages || []).some(stage => stage.no_list_price)),
-  }) : "";
+  // The tokens and reported cost are the server's totals; the rest adds up here.
+  const totalSpend = figures ? runSpend(runs.flatMap(run => run.stages || []), figures) : "";
   const waitingWarning = waitingFor.length > 0 && waitingForLabels.length > 0
     ? `No online runner has ${harnessList(waitingFor)} and ${labelList(waitingForLabels)}, which this job requires, so it cannot start. Configure a runner with them and restart the runner.`
     : waitingFor.length > 0

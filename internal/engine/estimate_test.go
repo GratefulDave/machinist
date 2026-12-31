@@ -13,7 +13,7 @@ func TestEstimatedSpendStaysApartFromReportedSpend(t *testing.T) {
 	newTicket(t, e, "api")
 	request := assignRun(t, e)
 	tokens, reported, estimated := int64(100), 2.0, 1.25
-	codex := []protocol.Agent{{Name: "work", Harness: "codex", Model: "gpt-6.2-sol"}}
+	codex := []protocol.Agent{{Name: "work", Harness: "codex", Model: "gpt-7-nova"}}
 	completion := protocol.Completion{State: tickets.RunFailed, Error: "boom", Stages: []protocol.StageResult{
 		{Name: "checkout", State: "succeeded", Tokens: &tokens, Cost: &reported},
 		{Name: "work", State: "failed", Tokens: &tokens, CostUnknown: true, EstimatedCost: &estimated, NoListPrice: true, Agents: codex},
@@ -46,7 +46,7 @@ func TestEstimatedSpendStaysApartFromReportedSpend(t *testing.T) {
 		t.Fatalf("models = %+v", stats.Models)
 	}
 	model := stats.Models[0]
-	if model.Model != "gpt-6.2-sol" || model.EstimatedCost != estimated || model.MedianEstimate == nil || model.NoListPrice != 1 || model.HasCost {
+	if model.Model != "gpt-7-nova" || model.EstimatedCost != estimated || model.MedianEstimate == nil || model.NoListPrice != 1 || model.HasCost {
 		t.Fatalf("model = %+v", model)
 	}
 }

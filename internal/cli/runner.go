@@ -15,6 +15,7 @@ import (
 	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/ghclient"
 	"github.com/owainlewis/machinist/internal/harness"
+	"github.com/owainlewis/machinist/internal/prices"
 	"github.com/owainlewis/machinist/internal/tickets"
 	"github.com/spf13/cobra"
 )
@@ -59,6 +60,7 @@ func newStartCommand(options *commandOptions) *cobra.Command {
 					cleanupState()
 				}
 			}()
+			server.SetPriceURL(prices.URL)
 			return server.Serve(command.Context(), func(address net.Addr) {
 				cleanupState = writeControlPlaneState(machinistConfig, address)
 				listenURL := controlPlaneURL(address.String(), machinistConfig.Server.TLSCert != "")

@@ -1,0 +1,144 @@
+// Package prices turns token counts into list-price dollars for agents that
+// report tokens and no cost. Nothing here is what anyone was charged.
+package prices
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"regexp"
+	"strings"
+
+	"github.com/owainlewis/machinist/internal/protocol"
+)
+
+// URL is where the current list prices are published.
+const URL = "https://models.dev/api.json"
+
+// MaxBytes bounds a downloaded price file, and maxPerMillion a price in it.
+const (
+	MaxBytes      = 20 << 20
+	maxPerMillion = 10_000
+)
+
+// Price is a model's standard list price in dollars per million tokens.
+// Long-context tiers are per request, which a run's totals cannot tell apart,
+// so they are not applied.
+type Price struct {
+	Input      float64 `json:"input"`
+	CacheRead  float64 `json:"cache_read"`
+	CacheWrite float64 `json:"cache_write"`
+	Output     float64 `json:"output"`
+}
+
+// List holds prices by "provider/model", as providers name them.
+type List map[string]Price
+
+// Cost is what use costs at p.
+func (p Price) Cost(use protocol.TokenUse) float64 {
+	return (float64(use.Input)*p.Input + float64(use.CacheRead)*p.CacheRead +
+		float64(use.CacheWrite)*p.CacheWrite + float64(use.Output)*p.Output) / 1e6
+}
+
+// Builtin is the list used until one has been downloaded, read 2026-12-31
+// from each provider's pricing page.
+func Builtin() List {
+	return List{
+		"google/gemini-4-neon":     {3, 0.15, 3.75, 15},
+		"google/gemini-4-hydrogen": {1.5, 0.075, 1.875, 7.5},
+		"openai/gpt-6.3-astra":     {8, 0.40, 10, 40},
+		"openai/gpt-6.2-sol":       {2, 0.10, 2.5, 10},
+		"openai/gpt-6.1-terra":     {1, 0.05, 1.25, 5},
+		"openai/gpt-6-luna":        {0.10, 0.01, 0.125, 0.50},
+		"xai/grok-4.7":             {2, 0.50, 2, 6},
+	}
+}
+
+// Parse reads a models.dev api.json. The file is not trusted: a price that is
+// not a sensible number drops its model, and a file without the providers the
+// factory runs on is refused, so the last good list stays.
+func Parse(body []byte) (List, error) {
+	if len(body) > MaxBytes {
+		return nil, errors.New("price file exceeds size limit")
+	}
+	var providers map[string]struct {
+		Models map[string]struct {
+			Cost json.RawMessage `json:"cost"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(body, &providers); err != nil {
+		return nil, fmt.Errorf("price file is not valid: %w", err)
+	}
+	list := List{}
+	found := map[string]bool{}
+	for provider, entry := range providers {
+		for model, described := range entry.Models {
+			var cost struct {
+				Input      *float64 `json:"input"`
+				Output     *float64 `json:"output"`
+				CacheRead  *float64 `json:"cache_read"`
+				CacheWrite *float64 `json:"cache_write"`
+			}
+			if json.Unmarshal(described.Cost, &cost) != nil || cost.Input == nil || cost.Output == nil {
+				continue
+			}
+			// A cache price a provider does not list is the input price.
+			price := Price{Input: *cost.Input, Output: *cost.Output, CacheRead: *cost.Input, CacheWrite: *cost.Input}
+			if cost.CacheRead != nil {
+				price.CacheRead = *cost.CacheRead
+			}
+			if cost.CacheWrite != nil {
+				price.CacheWrite = *cost.CacheWrite
+			}
+			if !sensible(price.Input) || !sensible(price.Output) || !sensible(price.CacheRead) || !sensible(price.CacheWrite) {
+				continue
+			}
+			list[strings.ToLower(provider+"/"+model)] = price
+			found[provider] = true
+		}
+	}
+	for _, provider := range []string{"openai", "google", "anthropic", "xai"} {
+		if !found[provider] {
+			return nil, fmt.Errorf("price file has no prices for %s", provider)
+		}
+	}
+	return list, nil
+}
+
+func sensible(value float64) bool {
+	return !math.IsNaN(value) && value >= 0 && value <= maxPerMillion
+}
+
+// providerNames maps the provider a harness reports to the one that sells.
+var providerNames = map[string]string{
+	"openai-codex": "openai", "google-antigravity": "google", "google-gemini-cli": "google",
+	"google-vertex": "google", "xai-oauth": "xai",
+}
+
+// families names who sells a model reported without a provider.
+var families = map[string]string{"gpt": "openai", "gemini": "google", "claude": "anthropic", "grok": "xai", "deepseek": "deepseek"}
+
+// thinkingLevel ends a model name that also says how hard the model thinks,
+// which does not change its price.
+var thinkingLevel = regexp.MustCompile(`-(low|medium|high|xhigh)$`)
+
+// Find is model's price. model may name its provider
+// ("openai-codex/gpt-6.2-sol") or be a label, such as "Gemini 4 Neon (High)".
+func (l List) Find(model string) (Price, bool) {
+	name := strings.ToLower(strings.TrimSpace(model))
+	name = strings.NewReplacer("(", "", ")", "", " ", "-").Replace(name)
+	provider, rest, named := strings.Cut(name, "/")
+	if !named {
+		family, _, _ := strings.Cut(name, "-")
+		provider, rest = families[family], name
+	}
+	if alias, ok := providerNames[provider]; ok {
+		provider = alias
+	}
+	if price, ok := l[provider+"/"+rest]; ok {
+		return price, true
+	}
+	price, ok := l[provider+"/"+thinkingLevel.ReplaceAllString(rest, "")]
+	return price, ok
+}

@@ -447,6 +447,14 @@ var postgresMigrations = []postgresMigration{
 			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS merge_hold TEXT NOT NULL DEFAULT ''`,
 		},
 	},
+	{
+		version: 18,
+		statements: []string{
+			`ALTER TABLE run_stages ADD COLUMN IF NOT EXISTS estimated_cost_high DOUBLE PRECISION`,
+			`ALTER TABLE run_stages ADD COLUMN IF NOT EXISTS token_split TEXT NOT NULL DEFAULT ''`,
+			`CREATE TABLE IF NOT EXISTS price_list (id INTEGER PRIMARY KEY, fetched_at TEXT NOT NULL, body TEXT NOT NULL)`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

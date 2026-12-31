@@ -50,6 +50,8 @@ type Usage struct {
 	NoListPrice bool `json:"no_list_price,omitempty"`
 	// Split is the tokens by kind, when the harness reports them.
 	Split Split `json:"-"`
+	// Unpriced is the tokens, by model, whose agent reported no cost.
+	Unpriced []protocol.TokenUse `json:"unpriced,omitempty"`
 	// Agents are the agents the step ran, in order.
 	Agents []protocol.Agent `json:"agents,omitempty"`
 }
@@ -287,6 +289,7 @@ func addUsage(path string, usage Usage) {
 	earlier.CostUnknown = earlier.CostUnknown || usage.CostUnknown
 	earlier.Estimate += usage.Estimate
 	earlier.NoListPrice = earlier.NoListPrice || usage.NoListPrice
+	earlier.Unpriced = append(earlier.Unpriced, usage.Unpriced...)
 	writeUsage(path, earlier)
 }
 
@@ -384,8 +387,10 @@ func Run(ctx context.Context, format Formatter, command []string, stdin io.Reade
 	if usage != nil && usagePath != "" {
 		// The model running is the last one recorded, by now the reported one.
 		if agents := readUsage(usagePath).Agents; usage.CostUnknown && usage.Split != (Split{}) && len(agents) > 0 {
-			cost, priced := estimate(agents[len(agents)-1].Model, usage.Split)
+			model := agents[len(agents)-1].Model
+			cost, priced := estimate(model, usage.Split)
 			usage.Estimate, usage.NoListPrice = cost, !priced
+			usage.Unpriced = []protocol.TokenUse{usage.Split.use(model)}
 		}
 		addUsage(usagePath, *usage)
 	}

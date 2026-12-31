@@ -93,6 +93,11 @@ test("spend never shows an unreported cost as free", () => {
   assert.equal(runSpend([{ name: "review", tokens: 10, cost_unknown: true }]), "10 tokens");
   assert.equal(runSpend([]), "");
   const estimate = { tokens: 10, cost_unknown: true, estimated_cost: 0.02 };
+  // A step known only by its token total has a range, and the totals keep it.
+  const ranged = { tokens: 1_000_000, cost_unknown: true, estimated_cost: 0.1, estimated_cost_high: 10 };
+  assert.equal(runSpend([ranged, { tokens: 10, cost: 2 }]), "1.0M tokens · $2.00 · est. $0.10–$10.00");
+  assert.equal(runSpend([ranged, estimate]), "1.0M tokens · est. $0.12–$10.02");
+  assert.equal(spend({ tokens: 10, cost_unknown: true, no_list_price: true, agents: [{ name: "review", model: "gemini-pro-orchestrator-neon" }] }), "10 tokens · no list price for gemini-pro-orchestrator-neon");
   assert.equal(runSpend([estimate]), "10 tokens · est. $0.02");
   assert.equal(runSpend([estimate, { tokens: 10, cost_unknown: true }]), "20 tokens · est. $0.02+");
   assert.equal(runSpend([{ tokens: 10, cost: 5 }, { ...estimate, no_list_price: true }]), "20 tokens · $5.00+ · est. $0.02 · no list price");
