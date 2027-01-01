@@ -187,6 +187,13 @@ func assertRevisionPause(t *testing.T, s *system, job tickets.Ticket, req runner
 		t.Fatalf("after %d reviews: want waiting at the revise checkpoint, got state=%q gate=%q checkpoint=%+v error=%q", rounds, done.State, done.GateStep, done.Checkpoint, done.Error)
 	}
 	s.waitForState(t, job.ID, tickets.StateWaiting)
+	saved, err := s.store.RunCheckpoint(t.Context(), req.RunID)
+	if err != nil {
+		t.Fatalf("load pending review checkpoint: %v", err)
+	}
+	if saved.HeadSHA != done.Checkpoint.HeadSHA || saved.FailedStep != "revise" {
+		t.Fatalf("pending checkpoint has step %q and HEAD %s, want revise and %s", saved.FailedStep, saved.HeadSHA, done.Checkpoint.HeadSHA)
+	}
 	gate := readRevisionGate(t, s, job.ID)
 	if gate.Kind != "revision" || gate.Step != "revise" || gate.RunID != req.RunID {
 		t.Fatalf("gate after %d reviews does not identify the paused run %s: %+v", rounds, req.RunID, gate)
@@ -252,18 +259,30 @@ func TestRevisionGateRepeatsAndStopsOnSameJob(t *testing.T) {
 	}
 	for i, wantID := range []string{first.RunID, second.RunID, third.RunID} {
 		run := runs[i]
-		if run.ID != wantID || run.Status != tickets.RunWaiting || !run.Checkpoint {
-			t.Fatalf("run %d did not retain its pause checkpoint: %+v", i+1, run)
+		if run.ID != wantID || run.Status != tickets.RunWaiting {
+			t.Fatalf("run %d did not retain its pause: %+v", i+1, run)
 		}
 		data, err := json.Marshal(run.Report)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var report struct {
+			Gate   revisionGateView    `json:"gate"`
 			Rounds []revisionRoundView `json:"review_rounds"`
 		}
-		if err := json.Unmarshal(data, &report); err != nil || len(report.Rounds) != 2 || report.Rounds[0].Round != 2*i+1 || report.Rounds[1].Round != 2*i+2 {
+		if err := json.Unmarshal(data, &report); err != nil || report.Gate.RunID != wantID || len(report.Rounds) != 2 {
 			t.Fatalf("run %d did not retain its review pair: %s (%v)", i+1, data, err)
+		}
+		want := []protocol.Completion{two, four, six}[i]
+		for j, round := range report.Rounds {
+			number := 2*i + j + 1
+			if round.Round != number || round.Head == "" || round.Verdict != "revision_needed" ||
+				len(round.Findings) != 1 || round.Findings[0].Text != fmt.Sprintf("Finding from review %d", number) {
+				t.Fatalf("run %d has wrong historic review %d: %+v", i+1, number, round)
+			}
+		}
+		if report.Rounds[1].Head != want.Checkpoint.HeadSHA || report.Rounds[0].Head == report.Rounds[1].Head {
+			t.Fatalf("run %d did not retain the two reviewed heads: %+v", i+1, report.Rounds)
 		}
 	}
 }
