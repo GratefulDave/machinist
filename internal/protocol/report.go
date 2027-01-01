@@ -18,9 +18,9 @@ const (
 
 // Report is the one result of every run. A run never asks a person anything.
 type Report struct {
-	Outcome    string `json:"outcome"`
-	Summary    string `json:"summary"`
-	FailedStep string `json:"failed_step,omitempty"`
+	Outcome      string              `json:"outcome"`
+	Summary      string              `json:"summary"`
+	FailedStep   string              `json:"failed_step,omitempty"`
 	Gate         *RevisionGateReport `json:"gate,omitempty"`
 	ReviewRounds []json.RawMessage   `json:"review_rounds,omitempty"`
 }
@@ -35,9 +35,9 @@ type RevisionGateReport struct {
 }
 
 const (
-	RevisionGateKind = "revision"
+	RevisionGateKind    = "revision"
 	RevisionGateMessage = "Review findings remain after two rounds."
-	ReviewRoundsFile = "review-rounds.json"
+	ReviewRoundsFile    = "review-rounds.json"
 )
 
 func (r Report) Validate() error {

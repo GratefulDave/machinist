@@ -1055,18 +1055,18 @@ type presetInputYAML struct {
 }
 
 type presetStepYAML struct {
-	Name        string         `yaml:"name"`
-	Before      string         `yaml:"before"`
-	After       string         `yaml:"after"`
-	Run         string         `yaml:"run"`
-	Agent       string         `yaml:"agent"`
-	Gate        rawGateYAML    `yaml:"gate"`
-	RevisionGate bool         `yaml:"revision_gate"`
-	Trigger     rawTriggerYAML `yaml:"trigger"`
-	Timeout     string         `yaml:"timeout"`
-	IdleTimeout string         `yaml:"idle_timeout"`
-	Harness     string         `yaml:"harness"`
-	Model       string         `yaml:"model"`
+	Name         string         `yaml:"name"`
+	Before       string         `yaml:"before"`
+	After        string         `yaml:"after"`
+	Run          string         `yaml:"run"`
+	Agent        string         `yaml:"agent"`
+	Gate         rawGateYAML    `yaml:"gate"`
+	RevisionGate bool           `yaml:"revision_gate"`
+	Trigger      rawTriggerYAML `yaml:"trigger"`
+	Timeout      string         `yaml:"timeout"`
+	IdleTimeout  string         `yaml:"idle_timeout"`
+	Harness      string         `yaml:"harness"`
+	Model        string         `yaml:"model"`
 }
 
 type presetYAML struct {
