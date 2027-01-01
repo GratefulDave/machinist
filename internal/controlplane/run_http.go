@@ -313,11 +313,11 @@ func (s *Server) mergeJob(w http.ResponseWriter, r *http.Request, name string) {
 }
 
 func (s *Server) approveJob(w http.ResponseWriter, r *http.Request, tokenName string) {
-	reason, ok := decodeGateReason(w, r)
+	request, ok := decodeGateReason(w, r)
 	if !ok {
 		return
 	}
-	ticket, err := s.approveGate(r.Context(), r.PathValue("id"), tokenName, reason)
+	ticket, err := s.approveGate(r.Context(), r.PathValue("id"), tokenName, request.Reason, request.RunID)
 	if err != nil {
 		writeTicketError(w, err)
 		return
@@ -328,11 +328,11 @@ func (s *Server) approveJob(w http.ResponseWriter, r *http.Request, tokenName st
 }
 
 func (s *Server) denyJob(w http.ResponseWriter, r *http.Request, tokenName string) {
-	reason, ok := decodeGateReason(w, r)
+	request, ok := decodeGateReason(w, r)
 	if !ok {
 		return
 	}
-	ticket, err := s.denyGate(r.Context(), r.PathValue("id"), tokenName, reason)
+	ticket, err := s.denyGate(r.Context(), r.PathValue("id"), tokenName, request.Reason, request.RunID)
 	if err != nil {
 		writeTicketError(w, err)
 		return
