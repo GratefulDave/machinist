@@ -230,7 +230,7 @@ func stepEnvironment(options WorkspaceOptions, workspace Workspace) ([]string, e
 
 func reservedStepIdentifier(name string) bool {
 	switch name {
-	case "MACHINIST_AGENT", "MACHINIST_JOB_ID", "MACHINIST_RUN_ID", "MACHINIST_PROCESS_OWNER", CloudLauncherEnv, CloudLeaseEnv, revisionContinuationEnv:
+	case "MACHINIST_AGENT", "MACHINIST_JOB_ID", "MACHINIST_RUN_ID", "MACHINIST_PROCESS_OWNER", CloudLauncherEnv, CloudLeaseEnv, revisionContinuationEnv, revisionReviewRetryEnv:
 		return true
 	default:
 		return false
@@ -423,16 +423,17 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 		entry.State = string(result.State)
 		entry.DurationMillis = result.DurationMillis
 		stepUsage(workspace.Control, entry)
-		if step.RevisionGate && result.State == StateFailed && result.ExitCode == revisionGateExitCode && ctx.Err() == nil {
+		var revisionSource *protocol.Checkpoint
+		if step.RevisionGate && (request.RevisionContinuation || request.RevisionReviewRetry) && request.ResumeFromStep == step.Name {
+			revisionSource = request.Checkpoint
+		}
+		pauseRequested := step.RevisionGate && result.State == StateFailed && result.ExitCode == revisionGateExitCode
+		if pauseRequested && ctx.Err() == nil {
 			checkpoint, pauseErr := captureRevisionCheckpoint(ctx, workspace, request, step.Name)
 			if pauseErr == nil {
 				details := checkpoint.ControlFiles[protocol.ReviewRoundsFile]
 				var rounds []json.RawMessage
-				var previous *protocol.Checkpoint
-				if request.RevisionContinuation && request.ResumeFromStep == step.Name {
-					previous = request.Checkpoint
-				}
-				rounds, pauseErr = ValidateRevisionCheckpoint(checkpoint, previous, step.Name, details)
+				rounds, pauseErr = ValidateRevisionCheckpoint(checkpoint, revisionSource, step.Name, details)
 				if pauseErr == nil {
 					entry.State = protocol.StageWaiting
 					output.State = StateWaiting
@@ -470,6 +471,11 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 						}
 					} else if !step.RevisionGate {
 						if cp, cpErr := captureCheckpoint(workspace, request.Branch, request.BaseBranch, step.Name); cpErr == nil {
+							output.Checkpoint = cp
+						}
+					} else if !pauseRequested && !cloudUnavailable {
+						if cp, cpErr := captureRevisionStepCheckpoint(ctx, workspace, request, step.Name, true); cpErr == nil &&
+							ValidateRevisionReviewRetry(cp, revisionSource, step.Name, request.Branch) == nil {
 							output.Checkpoint = cp
 						}
 					}
@@ -771,8 +777,13 @@ func runStep(ctx context.Context, request RunRequest, step Step, workspace Works
 		return Result{}, err
 	}
 	environment := stepOverrideEnvironment(workspace.Environment, step)
-	if step.RevisionGate && request.RevisionContinuation && request.ResumeFromStep == step.Name {
-		environment = append(environment, revisionContinuationEnv+"=1")
+	if step.RevisionGate && request.ResumeFromStep == step.Name {
+		switch {
+		case request.RevisionReviewRetry:
+			environment = append(environment, revisionReviewRetryEnv+"=1")
+		case request.RevisionContinuation:
+			environment = append(environment, revisionContinuationEnv+"=1")
+		}
 	}
 	return Execute(ctx, Options{
 		Environment:   environment,

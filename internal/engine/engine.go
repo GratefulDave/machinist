@@ -625,7 +625,7 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 		steps[index] = preset.EffectiveStep(step)
 	}
 	var checkpoint *protocol.Checkpoint
-	var revisionContinuation bool
+	var revisionContinuation, revisionReviewRetry bool
 	if claim.Run.ResumeFromStep != "" {
 		checkpoint, err = e.Store.RunCheckpoint(ctx, claim.Run.CheckpointRunID)
 		if err == nil && checkpoint.Revision {
@@ -639,6 +639,21 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 				err = errors.New("approved revision step is no longer configured")
 			case !revisionContinuation && !isAfterRevisionStep(preset, claim.Run.ResumeFromStep):
 				err = errors.New("reviewed checkpoint must resume after the revision step")
+			}
+		} else if err == nil {
+			atRevision := isRevisionStep(cfg.factory, preset.Name, claim.Run.ResumeFromStep)
+			if pending := checkpoint.PendingRevisionReview(); pending != nil {
+				var previous tickets.Run
+				previous, err = e.Store.Run(ctx, claim.Run.CheckpointRunID)
+				revisionReviewRetry = err == nil && previous.TicketID == claim.Ticket.ID &&
+					(previous.Status == tickets.RunFailed || previous.Status == tickets.RunTimedOut) &&
+					checkpoint.Exact && checkpoint.FailedStep == claim.Run.ResumeFromStep && atRevision &&
+					pending.Branch == claim.Ticket.Branch()
+				if err == nil && !revisionReviewRetry {
+					err = errors.New("pending review must resume from its failed revision step")
+				}
+			} else if atRevision {
+				err = errors.New("revision step requires an approved batch or a pending review checkpoint")
 			}
 		}
 		if err != nil {
@@ -677,6 +692,7 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 		GitHubToken:          token,
 		ResumeFromStep:       claim.Run.ResumeFromStep,
 		RevisionContinuation: revisionContinuation,
+		RevisionReviewRetry:  revisionReviewRetry,
 		Checkpoint:           checkpoint,
 	}, nil
 }
@@ -820,6 +836,24 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 			checkpoint = nil
 		}
 	}
+	if checkpoint.PendingRevisionReview() != nil && runStatus != tickets.RunWaiting {
+		if err := loadRunAndTicket(); err != nil {
+			return err
+		}
+		step := completion.FailedStep
+		if (runStatus != tickets.RunFailed && runStatus != tickets.RunTimedOut) ||
+			!isRevisionStep(runFac, loadedTicket.Agent, step) {
+			checkpoint = nil
+		} else {
+			prior, err := e.revisionSource(ctx, loadedRun, step)
+			if err != nil && !errors.Is(err, errRevisionSource) {
+				return err
+			}
+			if err != nil || runner.ValidateRevisionReviewRetry(checkpoint, prior, step, loadedTicket.Branch()) != nil {
+				checkpoint = nil
+			}
+		}
+	}
 	if report != nil && report.Gate != nil {
 		copied := *report
 		copied.Gate = nil
@@ -850,20 +884,11 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 		gate = lookupGateIn(runFac, loadedTicket.Agent, gateStepName)
 		revisionGate = isRevisionStep(runFac, loadedTicket.Agent, gateStepName)
 		if revisionGate {
-			var prior *protocol.Checkpoint
-			if loadedRun.ResumeFromStep == gateStepName {
-				prior, err = e.Store.RunCheckpoint(ctx, loadedRun.CheckpointRunID)
-				if err != nil {
-					return err
-				}
-				previous, err := e.Store.Run(ctx, loadedRun.CheckpointRunID)
-				if err != nil {
-					return err
-				}
-				if previous.Status != tickets.RunWaiting {
-					invalidRevision = errors.New("revision continuation has no approved waiting run")
-				}
+			prior, err := e.revisionSource(ctx, loadedRun, gateStepName)
+			if err != nil && !errors.Is(err, errRevisionSource) {
+				return err
 			}
+			invalidRevision = err
 			if invalidRevision == nil {
 				rounds, validationErr := runner.ValidateRevisionCheckpoint(checkpoint, prior, gateStepName, completion.GateDetails)
 				invalidRevision = validationErr
@@ -871,7 +896,7 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 					report = runner.RevisionPauseReport(runID, gateStepName, completion.GateDetails, rounds)
 				}
 			}
-		} else if checkpoint != nil && checkpoint.Revision {
+		} else if checkpoint != nil && (checkpoint.Revision || checkpoint.PendingRevisionReview() != nil) {
 			invalidRevision = errors.New("the configured pipeline has no such revision gate")
 		}
 		if invalidRevision != nil {
@@ -1295,6 +1320,45 @@ func isRevisionStep(fac *factory.Factory, presetName, stepName string) bool {
 	return ok && slices.ContainsFunc(preset.Steps, func(step runner.Step) bool {
 		return step.Name == stepName && step.RevisionGate
 	})
+}
+
+var errRevisionSource = errors.New("revision step has no approved or pending checkpoint")
+
+func (e *Engine) revisionSource(ctx context.Context, active tickets.Run, step string) (*protocol.Checkpoint, error) {
+	if active.ResumeFromStep != step {
+		return nil, nil
+	}
+	origin, err := e.Store.Run(ctx, active.CheckpointRunID)
+	if errors.Is(err, tickets.ErrNotFound) {
+		return nil, errRevisionSource
+	}
+	if err != nil {
+		return nil, err
+	}
+	if origin.TicketID != active.TicketID {
+		return nil, errRevisionSource
+	}
+	cp, err := e.Store.RunCheckpoint(ctx, origin.ID)
+	if errors.Is(err, tickets.ErrNotFound) {
+		return nil, errRevisionSource
+	}
+	if err != nil {
+		return nil, err
+	}
+	if cp.FailedStep != step {
+		return nil, errRevisionSource
+	}
+	switch origin.Status {
+	case tickets.RunWaiting:
+		if cp.Revision {
+			return cp, nil
+		}
+	case tickets.RunFailed, tickets.RunTimedOut:
+		if cp.Exact && !cp.Revision && cp.PendingRevisionReview() != nil {
+			return cp, nil
+		}
+	}
+	return nil, errRevisionSource
 }
 
 func lookupGateIn(fac *factory.Factory, presetName, stepName string) *runner.Gate {

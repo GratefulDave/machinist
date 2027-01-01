@@ -17,6 +17,7 @@ import (
 
 const revisionContinuationEnv = "MACHINIST_REVISION_CONTINUATION"
 const revisionGateExitCode = 75
+const maxReviewRound = 1<<53 - 1
 
 type revisionRound struct {
 	Round int    `json:"round"`
@@ -127,7 +128,7 @@ func validateUnresolvedRound(round revisionRound) (map[string]reviewRiskAxis, er
 // ValidateRevisionCheckpoint checks the pause against the saved review and the
 // previous owner-approved batch. The control plane repeats the runner's check.
 func ValidateRevisionCheckpoint(cp, previous *protocol.Checkpoint, step, details string) ([]json.RawMessage, error) {
-	if !hasExactRevisionCheckpoint(cp) || cp.FailedStep != step {
+	if !hasExactRevisionCheckpoint(cp) || cp.PendingRevisionReview() != nil || cp.FailedStep != step {
 		return nil, errors.New("revision pause has no exact workspace checkpoint")
 	}
 	if details != cp.ControlFiles[protocol.ReviewRoundsFile] || len(details) > protocol.MaxControlFileBytes {
@@ -138,22 +139,28 @@ func ValidateRevisionCheckpoint(cp, previous *protocol.Checkpoint, step, details
 		return nil, err
 	}
 	next := 1
-	if previous != nil {
-		if !hasExactRevisionCheckpoint(previous) || previous.FailedStep != step {
-			return nil, errors.New("revision continuation has no approved batch")
-		}
-		if len(rounds) != 2 {
-			return nil, errors.New("revision continuation requires two completed review rounds")
-		}
-		prior, err := revisionRounds(previous.ControlFiles[protocol.ReviewRoundsFile])
+	var retry *protocol.PendingRevisionReview
+	if previous != nil && previous.Revision {
+		base, err := revisionCheckpointLastRound(previous, step)
 		if err != nil {
 			return nil, err
 		}
-		var last revisionRound
-		if err := json.Unmarshal(prior[len(prior)-1], &last); err != nil || last.Round <= 0 || last.Round > int(^uint(0)>>1)-2 {
-			return nil, errors.New("invalid previous review round")
+		next = base + 1
+	} else if previous != nil {
+		pending, history, err := pendingRevisionHistory(previous, step)
+		if err != nil {
+			return nil, err
 		}
-		next = last.Round + 1
+		retry = pending
+		if pending.Size == 2 {
+			next = pending.Start
+		}
+		if (pending.Size == 1 || pending.Round != pending.Start) && !sameRevisionHistoryEntry(rounds[0], history[len(history)-1]) {
+			return nil, errors.New("revision retry changed the completed review in its batch")
+		}
+	}
+	if next != 1 && len(rounds) != 2 {
+		return nil, errors.New("revision continuation requires two completed review rounds")
 	}
 	var latest revisionRound
 	var latestRisk map[string]reviewRiskAxis
@@ -162,11 +169,14 @@ func ValidateRevisionCheckpoint(cp, previous *protocol.Checkpoint, step, details
 		if err := json.Unmarshal(body, &round); err != nil || round.Round != next+i || !validGitSHA.MatchString(round.Head) {
 			return nil, fmt.Errorf("round %d must identify its reviewed HEAD", next+i)
 		}
+		if retry != nil && round.Round == retry.Round && round.Head != retry.Head {
+			return nil, errors.New("revision retry did not review the exact tested HEAD")
+		}
 		risk, err := validateUnresolvedRound(round)
 		if err != nil {
 			return nil, fmt.Errorf("round %d: %w", round.Round, err)
 		}
-		if previous == nil && i == 0 && (len(rounds) == 1) != (risk != nil) {
+		if next == 1 && i == 0 && (len(rounds) == 1) != (risk != nil) {
 			return nil, errors.New("initial revision pause requires one round for a confidence hold or two rounds after an actionable first review")
 		}
 		latest, latestRisk = round, risk
@@ -198,6 +208,22 @@ func ValidateRevisionCheckpoint(cp, previous *protocol.Checkpoint, step, details
 	return rounds, nil
 }
 
+func revisionCheckpointLastRound(previous *protocol.Checkpoint, step string) (int, error) {
+	if !hasExactRevisionCheckpoint(previous) || previous.FailedStep != step {
+		return 0, errors.New("revision continuation has no approved batch")
+	}
+	prior, err := revisionRounds(previous.ControlFiles[protocol.ReviewRoundsFile])
+	if err != nil {
+		return 0, err
+	}
+	var last revisionRound
+	if json.Unmarshal(prior[len(prior)-1], &last) != nil || last.Round <= 0 ||
+		last.Round > int(^uint(0)>>1)-2 || int64(last.Round) > maxReviewRound-2 {
+		return 0, errors.New("invalid previous review round")
+	}
+	return last.Round, nil
+}
+
 // RevisionPauseReport turns a validated batch into the same report on the
 // runner and server. A confidence hold is still an unresolved verdict.
 func RevisionPauseReport(runID, step, details string, rounds []json.RawMessage) *protocol.Report {
@@ -223,7 +249,7 @@ func hasExactRevisionCheckpoint(cp *protocol.Checkpoint) bool {
 // ValidateAcceptedCheckpoint prevents a failed downstream step from providing
 // a retry checkpoint on unapplied or unreviewed work.
 func ValidateAcceptedCheckpoint(cp *protocol.Checkpoint) error {
-	if !hasExactRevisionCheckpoint(cp) || len(cp.ControlFiles[protocol.ReviewRoundsFile]) > protocol.MaxControlFileBytes {
+	if !hasExactRevisionCheckpoint(cp) || cp.PendingRevisionReview() != nil || len(cp.ControlFiles[protocol.ReviewRoundsFile]) > protocol.MaxControlFileBytes {
 		return errors.New("accepted review has no exact workspace checkpoint")
 	}
 	rounds, err := revisionRounds(cp.ControlFiles[protocol.ReviewRoundsFile])
@@ -245,18 +271,30 @@ func ValidateAcceptedCheckpoint(cp *protocol.Checkpoint) error {
 }
 
 func captureRevisionCheckpoint(ctx context.Context, workspace Workspace, request RunRequest, step string) (*protocol.Checkpoint, error) {
-	ctx, cancel := context.WithTimeout(ctx, checkpointCommandTimeout)
-	defer cancel()
-	env := checkpointGitEnv(workspace.Environment)
-	dir := workspace.Directory
-	if status, err := gitStdoutLimited(ctx, dir, env, protocol.MaxControlFileBytes, "status", "--porcelain", "--untracked-files=normal"); err != nil || len(status) != 0 {
-		return nil, errors.New("revision pause requires a clean committed workspace")
+	return captureRevisionStepCheckpoint(ctx, workspace, request, step, false)
+}
+
+func captureRevisionStepCheckpoint(ctx context.Context, workspace Workspace, request RunRequest, step string, pending bool) (*protocol.Checkpoint, error) {
+	controlFiles := protocol.CheckpointControlFiles
+	if pending {
+		// A failed reviewer can leave stale or partial outputs. The retried
+		// reviewer regenerates them; only completed review evidence is saved.
+		controlFiles = []string{protocol.TestsFirstProofFile, "first-review.json", "pr.json", "assumptions.md"}
 	}
-	files, err := readCheckpointControlFiles(workspace.Control, protocol.ReviewRoundsFile)
+	files, err := readCheckpointFiles(workspace.Control, controlFiles, protocol.ReviewRoundsFile)
 	if err != nil {
 		return nil, err
 	}
-	cp := &protocol.Checkpoint{FailedStep: step, Revision: true, ControlFiles: files}
+	cp := &protocol.Checkpoint{FailedStep: step, Revision: !pending, Exact: pending, ControlFiles: files}
+	if pending && cp.PendingRevisionReview() == nil {
+		return nil, errors.New("revision step failed without a pending independent review")
+	}
+	ctx, cancel := context.WithTimeout(ctx, checkpointCommandTimeout)
+	defer cancel()
+	env := checkpointGitEnv(workspace.Environment)
+	if status, err := gitStdoutLimited(ctx, workspace.Directory, env, protocol.MaxControlFileBytes, "status", "--porcelain", "--untracked-files=normal"); err != nil || len(status) != 0 {
+		return nil, errors.New("revision checkpoint requires a clean committed workspace")
+	}
 	if err := captureExactHead(ctx, workspace, cp, env, request.Branch, request.BaseBranch); err != nil {
 		return nil, err
 	}

@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"encoding/json"
 	"regexp"
 	"time"
 )
@@ -109,6 +110,43 @@ type Checkpoint struct {
 	Patch        []byte            `json:"patch,omitempty"`
 	Worktree     []byte            `json:"worktree,omitempty"`
 	ControlFiles map[string]string `json:"control_files,omitempty"`
+}
+
+// PendingRevisionReview records the outstanding independent review of a tested
+// revision. It is provisional evidence, not an approval or a review verdict.
+type PendingRevisionReview struct {
+	Version       int    `json:"version"`
+	Head          string `json:"head"`
+	Round         int    `json:"round"`
+	Start         int    `json:"start"`
+	Size          int    `json:"size"`
+	HistorySHA256 string `json:"history_sha256"`
+	Reviewer      string `json:"reviewer"`
+	Reviser       string `json:"reviser"`
+	Branch        string `json:"-"`
+	VerifiedHead  string `json:"-"`
+}
+
+// PendingRevisionReview reads structured pending evidence from a checkpoint.
+// Legacy tests-first proofs used a string for unrelated revision scripts.
+func (c *Checkpoint) PendingRevisionReview() *PendingRevisionReview {
+	if c == nil || c.ControlFiles[ReviewRoundsFile] == "" {
+		return nil
+	}
+	body := c.ControlFiles[TestsFirstProofFile]
+	if len(body) > MaxControlFileBytes {
+		return nil
+	}
+	var proof struct {
+		Branch       string                 `json:"branch"`
+		VerifiedHead string                 `json:"verified_head"`
+		Pending      *PendingRevisionReview `json:"pending_review"`
+	}
+	if json.Unmarshal([]byte(body), &proof) != nil || proof.Pending == nil {
+		return nil
+	}
+	proof.Pending.Branch, proof.Pending.VerifiedHead = proof.Branch, proof.VerifiedHead
+	return proof.Pending
 }
 
 // SizeBytes returns the total payload size of the checkpoint in bytes.

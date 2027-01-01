@@ -78,6 +78,7 @@ type RunRequest struct {
 	// Checkpoint, skips earlier steps, and executes from this step onward.
 	ResumeFromStep       string               `json:"resume_from_step,omitempty"`
 	RevisionContinuation bool                 `json:"revision_continuation,omitempty"`
+	RevisionReviewRetry  bool                 `json:"revision_review_retry,omitempty"`
 	Checkpoint           *protocol.Checkpoint `json:"checkpoint,omitempty"`
 }
 

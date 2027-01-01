@@ -2263,7 +2263,7 @@ func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments [
 			if err != nil {
 				return err
 			}
-			if checkpoint.Revision {
+			if checkpoint.Revision || checkpoint.PendingRevisionReview() != nil {
 				var status string
 				if err = tx.QueryRowContext(ctx, `SELECT status FROM runs WHERE id=?`, checkpointRunID).Scan(&status); err != nil {
 					return err

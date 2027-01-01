@@ -206,8 +206,12 @@ func restoreCheckpoint(ctx context.Context, workspace Workspace, checkpoint *pro
 }
 
 func readCheckpointControlFiles(control string, extraFiles ...string) (map[string]string, error) {
+	return readCheckpointFiles(control, protocol.CheckpointControlFiles, extraFiles...)
+}
+
+func readCheckpointFiles(control string, controlFiles []string, extraFiles ...string) (map[string]string, error) {
 	files := map[string]string{}
-	for _, name := range protocol.CheckpointControlFiles {
+	for _, name := range controlFiles {
 		path := filepath.Join(control, name)
 		info, err := os.Lstat(path)
 		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxControlFile {
