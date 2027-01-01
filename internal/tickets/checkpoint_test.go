@@ -79,6 +79,24 @@ func TestCheckpointPersistAndRerunFromStep(t *testing.T) {
 		t.Fatalf("gotCP = %+v, want %+v", gotCP, wantCP)
 	}
 
+	entriesBefore, err := store.Entries(t.Context(), ticket.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []string{"implement", "publish"} {
+		if _, err := store.RerunFromStep(t.Context(), ticket.ID, "alice", step); !errors.Is(err, ErrInvalidResumeStep) {
+			t.Fatalf("RerunFromStep(%q) = %v, want ErrInvalidResumeStep", step, err)
+		}
+	}
+	unchanged, err := store.Ticket(t.Context(), ticket.ID)
+	if err != nil || unchanged.State != StateFailed {
+		t.Fatalf("ticket after rejected retries = %+v, err = %v", unchanged, err)
+	}
+	entriesAfter, err := store.Entries(t.Context(), ticket.ID)
+	if err != nil || len(entriesAfter) != len(entriesBefore) {
+		t.Fatalf("entries after rejected retries = %+v, err = %v", entriesAfter, err)
+	}
+
 	// Resume from review.
 	resumedTicket, err := store.RerunFromStep(t.Context(), ticket.ID, "alice", "review")
 	if err != nil {

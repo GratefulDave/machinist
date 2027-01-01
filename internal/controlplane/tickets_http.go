@@ -586,6 +586,7 @@ func presetStepIndex(preset factory.Preset, name string) int {
 func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id, tokenName string) (tickets.Ticket, bool) {
 	var request struct {
 		FromStep string `json:"from_step"`
+		Comment  string `json:"comment"`
 	}
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
@@ -596,8 +597,18 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 		}
 	}
 	fromStep := strings.TrimSpace(request.FromStep)
+	if fromStep != "" && strings.TrimSpace(request.Comment) != "" {
+		writeError(w, http.StatusBadRequest, errors.New("instructions cannot be combined with a checkpoint retry"))
+		return tickets.Ticket{}, false
+	}
 	if fromStep == "" {
-		ticket, err := s.store.Rerun(r.Context(), id, tokenName)
+		var ticket tickets.Ticket
+		var err error
+		if strings.TrimSpace(request.Comment) != "" {
+			ticket, err = s.store.Reply(r.Context(), id, tokenName, []tickets.Comment{{Body: request.Comment}})
+		} else {
+			ticket, err = s.store.Rerun(r.Context(), id, tokenName)
+		}
 		if err != nil {
 			writeTicketError(w, err)
 			return tickets.Ticket{}, false

@@ -2043,9 +2043,13 @@ func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments [
 		}
 		checkpointRunID := ""
 		if fromStep != "" {
-			checkpointRunID, _, err = latestCheckpoint(ctx, tx, ticketID)
+			var checkpoint *protocol.Checkpoint
+			checkpointRunID, checkpoint, err = latestCheckpoint(ctx, tx, ticketID)
 			if err != nil {
 				return err
+			}
+			if fromStep != checkpoint.FailedStep {
+				return fmt.Errorf("%w: checkpoint retry must resume from failed step %q", ErrInvalidResumeStep, checkpoint.FailedStep)
 			}
 		}
 		now := s.now()

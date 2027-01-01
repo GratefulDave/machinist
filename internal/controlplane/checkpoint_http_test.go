@@ -12,6 +12,29 @@ import (
 	"github.com/owainlewis/machinist/internal/tickets"
 )
 
+func TestCancelledRerunCommentReachesTheNextPrompt(t *testing.T) {
+	f := newFixture(t)
+	ticket := f.assign(t, "cancelled-send-back")
+	path := "/api/v1/tickets/" + ticket.ID
+	if resp, body := f.call(t, http.MethodPost, path+"/cancel", f.token, nil); resp.StatusCode != http.StatusOK || decodeTicket(t, body).State != tickets.StateCancelled {
+		t.Fatalf("cancel = %d: %s", resp.StatusCode, body)
+	}
+	comment := "Keep the existing behavior.\n\nAdd the missing coverage."
+	if resp, body := f.call(t, http.MethodPost, path+"/rerun", f.token, map[string]string{"comment": comment}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("rerun = %d: %s", resp.StatusCode, body)
+	}
+	if err := f.server.engine.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	next, err := f.server.engine.Assign(t.Context(), "runner-1", []string{protocol.StepsHarness}, nil, false)
+	if err != nil || next == nil {
+		t.Fatalf("next = %+v, err = %v", next, err)
+	}
+	if next.TicketID != ticket.ID || !strings.Contains(next.Prompt, comment) {
+		t.Fatalf("next ticket = %q; prompt = %q", next.TicketID, next.Prompt)
+	}
+}
+
 func TestRerunFromStepHTTP(t *testing.T) {
 	f := newFixture(t)
 	loaded := &factory.Factory{
@@ -122,6 +145,7 @@ func TestRerunFromStepHTTP(t *testing.T) {
 		want string
 	}{
 		{"checkout", "cannot resume from step"},
+		{"implement", "checkpoint retry must resume from failed step"},
 		{"nonexistent", "is not in pipeline"},
 		{"publish", "after failed step"},
 	} {
