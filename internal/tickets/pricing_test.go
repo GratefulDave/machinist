@@ -25,6 +25,109 @@ func TestStepsArePricedFromTheirTokensByKind(t *testing.T) {
 	}
 }
 
+// In dollars: (42,527*1.50 + 155,621*0.075 + 3,565*7.50) / 1,000,000.
+// Rates: https://aistudio.google.com/docs/whats-new-gemini-helium
+const heliumCanaryEstimate = 0.102199575
+
+func heliumCanaryStage() protocol.StageResult {
+	return protocol.StageResult{
+		Name: "tests-first", State: RunSucceeded, Tokens: int64Ptr(201_713), CostUnknown: true,
+		Agents:   []protocol.Agent{{Name: "test-author", Harness: "agy", Model: "gemini-helium-high"}},
+		Unpriced: []protocol.TokenUse{{Model: "gemini-4-helium", Input: 42_527, CacheRead: 155_621, Output: 3_565}},
+	}
+}
+
+func TestCompletedHeliumStageIsPricedWithoutCatalogEntry(t *testing.T) {
+	const codexCost, claudeCost = 0.00913431, 0.02134438
+	for _, tc := range []struct {
+		name    string
+		catalog prices.List
+	}{
+		{"no catalog", nil},
+		{"cached catalog omits Helium", prices.List{"google/gemini-4-neon": {Input: 3, CacheRead: 0.15, Output: 15}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := openStore(t)
+			if tc.catalog != nil {
+				if err := store.SetPrices(t.Context(), tc.catalog); err != nil {
+					t.Fatal(err)
+				}
+			}
+			id := createTicket(t, store, "api:helium")
+			runTo(t, store, id, Transition{State: StateDone}, heliumCanaryStage(),
+				protocol.StageResult{Name: "implement", State: RunSucceeded, Cost: float64Ptr(codexCost),
+					Agents: []protocol.Agent{{Name: "builder", Harness: "pi", Model: "openai-codex/gpt-6-luna"}}},
+				protocol.StageResult{Name: "review", State: RunSucceeded, Cost: float64Ptr(claudeCost),
+					Agents: []protocol.Agent{{Name: "reviewer", Harness: "claude", Model: "claude-haiku"}}})
+			runs, err := store.Runs(t.Context(), id.ID)
+			if err != nil || len(runs) != 1 || len(runs[0].Stages) != 3 {
+				t.Fatalf("runs = %+v, error = %v", runs, err)
+			}
+			assertHeliumCanaryPrice(t, runs[0].Stages[0])
+			for i, want := range []float64{codexCost, claudeCost} {
+				got := runs[0].Stages[i+1]
+				if got.Cost == nil || *got.Cost != want || got.EstimatedCost != nil || got.CostUnknown {
+					t.Errorf("%s stage = %+v; want exact reported cost %v", got.Name, got, want)
+				}
+			}
+			unlisted := createTicket(t, store, "api:unlisted")
+			runTo(t, store, unlisted, Transition{State: StateDone},
+				protocol.StageResult{Name: "tests-first", State: RunSucceeded, Tokens: int64Ptr(100), CostUnknown: true,
+					Agents:   []protocol.Agent{{Name: "test-author", Harness: "agy", Model: "gemini-unlisted-high"}},
+					Unpriced: []protocol.TokenUse{{Model: "gemini-unlisted-high", Input: 100}}})
+			unknown := onlyStage(t, store, unlisted)
+			if unknown.Cost != nil || unknown.EstimatedCost != nil || !unknown.CostUnknown || !unknown.NoListPrice {
+				t.Errorf("unlisted stage = %+v; want unknown cost, not zero", unknown)
+			}
+			stats, err := store.Stats(t.Context(), 7, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !approx(stats.Cost, codexCost+claudeCost) || !approx(stats.EstimatedCost, heliumCanaryEstimate) || stats.CostUnknown != 1 {
+				t.Errorf("totals: reported=%v estimated=%v unknown=%d; want %v, %v, 1",
+					stats.Cost, stats.EstimatedCost, stats.CostUnknown, codexCost+claudeCost, heliumCanaryEstimate)
+			}
+		})
+	}
+}
+
+func TestRepricingBlankHeliumStageDoesNotCountItTwice(t *testing.T) {
+	store := openStore(t)
+	id := createTicket(t, store, "api:old-helium")
+	runTo(t, store, id, Transition{State: StateDone}, heliumCanaryStage())
+	// Recreate the older stored row: the token breakdown survived, but the
+	// model had no list price when the run completed.
+	if _, err := store.q().ExecContext(t.Context(), `UPDATE run_stages SET estimated_cost=NULL, no_list_price=1`); err != nil {
+		t.Fatal(err)
+	}
+	for attempt := 1; attempt <= 2; attempt++ {
+		if err := store.PriceStages(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		assertHeliumCanaryPrice(t, onlyStage(t, store, id))
+		stats, err := store.Stats(t.Context(), 7, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !approx(stats.EstimatedCost, heliumCanaryEstimate) || stats.CostUnknown != 0 {
+			t.Errorf("repricing %d: estimated=%v unknown=%d; want %v, 0",
+				attempt, stats.EstimatedCost, stats.CostUnknown, heliumCanaryEstimate)
+		}
+	}
+}
+
+func assertHeliumCanaryPrice(t *testing.T, stage protocol.StageResult) {
+	t.Helper()
+	if stage.EstimatedCost == nil {
+		t.Errorf("%s stage has no estimate; want %.9f USD", stage.Name, heliumCanaryEstimate)
+	} else if math.Abs(*stage.EstimatedCost-heliumCanaryEstimate) > 1e-12 {
+		t.Errorf("%s stage estimate = %.12f; want %.9f USD", stage.Name, *stage.EstimatedCost, heliumCanaryEstimate)
+	}
+	if stage.Cost != nil || stage.NoListPrice {
+		t.Errorf("%s stage: reported cost=%v no list price=%v; want list estimate only", stage.Name, stage.Cost, stage.NoListPrice)
+	}
+}
+
 func TestStepsWithOnlyATokenTotalAreNotGuessed(t *testing.T) {
 	store := openStore(t)
 	stage := func(model string) protocol.StageResult {

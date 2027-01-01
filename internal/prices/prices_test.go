@@ -2,6 +2,7 @@ package prices
 
 import (
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/owainlewis/machinist/internal/protocol"
@@ -63,6 +64,42 @@ func TestParseKeepsOnlySensiblePrices(t *testing.T) {
 		if _, err := Parse([]byte(body)); err == nil {
 			t.Errorf("accepted %d bytes", len(body))
 		}
+	}
+}
+
+func TestHeliumPriceLookup(t *testing.T) {
+	// https://aistudio.google.com/docs/whats-new-gemini-helium
+	builtIn := Price{Input: 1.50, CacheRead: 0.075, Output: 7.50}
+	catalogRate := Price{Input: 2, CacheRead: 0.2, Output: 9}
+	for _, tc := range []struct {
+		name  string
+		entry string
+		want  Price
+	}{
+		{"built-in", "", builtIn},
+		{"catalog override", "gemini-helium", catalogRate},
+		{"versioned catalog override", "gemini-4-helium", catalogRate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			list := Builtin()
+			if tc.entry != "" {
+				rate := `"` + tc.entry + `":{"cost":{"input":2,"output":9,"cache_read":0.2}},`
+				var err error
+				list, err = Parse([]byte(strings.Replace(providers, `"gemini-4-neon":`, rate+`"gemini-4-neon":`, 1)))
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, model := range []string{"gemini-helium-high", "gemini-4-helium-high"} {
+				got, ok := list.Find(model)
+				if !ok || got.Input != tc.want.Input || got.CacheRead != tc.want.CacheRead || got.Output != tc.want.Output {
+					t.Errorf("%s: rates %+v, found=%v; want input=%v cached input=%v output=%v", model, got, ok, tc.want.Input, tc.want.CacheRead, tc.want.Output)
+				}
+			}
+			if got, ok := list.Find("gemini-unlisted-high"); ok {
+				t.Errorf("unlisted model has a price: %+v", got)
+			}
+		})
 	}
 }
 
