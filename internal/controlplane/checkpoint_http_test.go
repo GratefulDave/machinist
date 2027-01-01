@@ -2,6 +2,7 @@ package controlplane
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -32,6 +33,49 @@ func TestCancelledRerunCommentReachesTheNextPrompt(t *testing.T) {
 	}
 	if next.TicketID != ticket.ID || !strings.Contains(next.Prompt, comment) {
 		t.Fatalf("next ticket = %q; prompt = %q", next.TicketID, next.Prompt)
+	}
+}
+
+func TestCancelledRerunRequiresObservedAttempt(t *testing.T) {
+	for _, comment := range []string{"", "Apply these instructions"} {
+		t.Run(fmt.Sprintf("comment=%t", comment != ""), func(t *testing.T) {
+			f := newFixture(t)
+			first := f.queueRun(t)
+			path := "/api/v1/tickets/" + first.TicketID
+			cancelAndFinish := func(runID string) {
+				t.Helper()
+				if resp, body := f.call(t, http.MethodPost, path+"/cancel", f.token, nil); resp.StatusCode != http.StatusOK {
+					t.Fatalf("cancel = %d: %s", resp.StatusCode, body)
+				}
+				completion := protocol.Completion{State: tickets.RunSucceeded, Report: &protocol.Report{Outcome: "no_change"}}
+				if resp, body := f.call(t, http.MethodPost, "/api/v1/runs/"+runID+"/complete", f.token, completion); resp.StatusCode != http.StatusNoContent {
+					t.Fatalf("complete = %d: %s", resp.StatusCode, body)
+				}
+			}
+			cancelAndFinish(first.RunID)
+			if resp, body := f.call(t, http.MethodPost, path+"/rerun", f.token, map[string]string{"observed_cancelled_run_id": first.RunID}); resp.StatusCode != http.StatusOK {
+				t.Fatalf("first rerun = %d: %s", resp.StatusCode, body)
+			}
+			if err := f.server.engine.Tick(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			second, err := f.server.engine.Assign(t.Context(), "runner-1", []string{protocol.StepsHarness}, nil, false)
+			if err != nil || second == nil {
+				t.Fatalf("second run = %+v, err = %v", second, err)
+			}
+			cancelAndFinish(second.RunID)
+			_, before := f.call(t, http.MethodGet, path, f.token, nil)
+			if resp, body := f.call(t, http.MethodPost, path+"/rerun", f.token, map[string]string{"observed_cancelled_run_id": first.RunID, "comment": comment}); resp.StatusCode != http.StatusConflict {
+				t.Fatalf("stale rerun = %d: %s", resp.StatusCode, body)
+			}
+			_, after := f.call(t, http.MethodGet, path, f.token, nil)
+			if string(before) != string(after) {
+				t.Fatalf("stale rerun changed ticket: before=%s after=%s", before, after)
+			}
+			if resp, body := f.call(t, http.MethodPost, path+"/rerun", f.token, map[string]string{"observed_cancelled_run_id": second.RunID, "comment": comment}); resp.StatusCode != http.StatusOK {
+				t.Fatalf("fresh rerun = %d: %s", resp.StatusCode, body)
+			}
+		})
 	}
 }
 

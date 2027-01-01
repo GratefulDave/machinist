@@ -218,6 +218,67 @@ test("pr_ready stands out as Needs you, shows Run again and Cancel, and active j
   assert.doesNotMatch(done, /data-state="held"/);
 });
 
+test("cancelled jobs ask for optional multiline instructions before rerunning", { timeout: 30000 }, async context => {
+  const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/#/jobs/t_1" });
+  const previous = new Map();
+  for (const name of ["window", "document", "navigator", "HTMLElement", "MouseEvent", "fetch", "IS_REACT_ACT_ENVIRONMENT"]) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    if (name in dom.window) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: dom.window[name] });
+  }
+  const calls = [];
+  globalThis.fetch = async (url, init = {}) => {
+    if (url.endsWith("/rerun")) calls.push({ url, ...init });
+    return { ok: true, status: 200, json: async () => ({ events: [], cursor: 0 }) };
+  };
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  context.after(async () => {
+    await act(async () => root.unmount());
+    await server.close();
+    dom.window.close();
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  });
+  const { JobView } = await server.ssrLoadModule("/src/job-page.jsx");
+  let refreshed = 0;
+  const detail = { ticket: { ...ticket, state: "cancelled" }, runs: [{ id: "run_cancelled", status: "cancelled" }] };
+  await act(async () => root.render(React.createElement(JobView, { detail, role: "member", onChange: () => { refreshed++; } })));
+  const click = async button => act(async () => button.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  const button = text => [...document.querySelectorAll(".run-again button")].find(element => element.textContent === text);
+  await click(button("Run again"));
+  assert.equal(calls.length, 0);
+  assert.ok(document.querySelector(".run-again textarea"));
+  await click(button("Dismiss"));
+  assert.equal(document.querySelector(".run-again textarea"), null);
+  assert.equal(calls.length, 0);
+  await click(button("Run again"));
+  const textarea = document.querySelector(".run-again textarea");
+  const instructions = "First line\nSecond line";
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, "value").set.call(textarea, instructions);
+    textarea.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    textarea.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  assert.equal(calls.length, 0);
+  await click(button("Run again"));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "/api/v1/tickets/t_1/rerun");
+  assert.equal(calls[0].method, "POST");
+  assert.deepEqual(JSON.parse(calls[0].body), { observed_cancelled_run_id: "run_cancelled", comment: instructions });
+  assert.equal(refreshed, 1);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, "value").set.call(textarea, " \n ");
+    textarea.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+  await click(button("Run again"));
+  assert.equal(calls.length, 2);
+  assert.deepEqual(JSON.parse(calls[1].body), { observed_cancelled_run_id: "run_cancelled", comment: " \n " });
+});
+
 test("clicking Cancel on an active job posts to cancel and refreshes, or shows an error", { timeout: 30000 }, async context => {
   const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/#/jobs/t_1" });
   const previous = new Map();
@@ -439,6 +500,7 @@ test("failed jobs past checkout with a checkpoint show Retry from <step> alongsi
     }],
   });
   assert.match(failedAtReview, />Retry from review<\/button>/);
+  assert.doesNotMatch(failedAtReview, /Retry point|Retry from implement|Retry from publish/);
   assert.match(failedAtReview, />Run again<\/button>/);
 
   // Checkout failure or missing checkpoint must not show Retry from <step>.
@@ -456,7 +518,19 @@ test("failed jobs past checkout with a checkpoint show Retry from <step> alongsi
     runs: [{ id: "run_1", status: "failed", failed_step: "review", checkpoint: false, started_at: now, ended_at: now }],
   });
   assert.doesNotMatch(noCheckpoint, /Retry from/);
+  assert.match(noCheckpoint, /No safe checkpoint available for retry/);
   assert.match(noCheckpoint, />Run again<\/button>/);
+
+  const oldCheckpoint = page({
+    ticket: { ...ticket, state: "failed" },
+    steps: presetSteps,
+    runs: [
+      { id: "run_1", status: "failed", failed_step: "review", checkpoint: true, started_at: now, ended_at: now },
+      { id: "run_2", status: "failed", failed_step: "review", started_at: now, ended_at: now },
+    ],
+  });
+  assert.doesNotMatch(oldCheckpoint, /Retry from/);
+  assert.match(oldCheckpoint, /No safe checkpoint available for retry/);
 
   // Non-failed jobs never offer Retry from <step>.
   assert.equal(resumableStep("done", { failed_step: "review", checkpoint: true }, presetSteps), "");
@@ -496,7 +570,11 @@ test("clicking Retry from <step> posts from_step to /rerun and refreshes", { tim
   const detail = {
     ticket: { ...ticket, state: "failed" },
     steps: [{ name: "checkout", agents: [] }, { name: "implement", agents: [] }, { name: "review", agents: [] }],
-    runs: [{ id: "run_1", status: "failed", failed_step: "review", checkpoint: true, started_at: now, ended_at: now }],
+    runs: [{ id: "run_1", status: "failed", failed_step: "review", checkpoint: true, started_at: now, ended_at: now, stages: [
+      { name: "checkout", state: "succeeded" },
+      { name: "implement", state: "succeeded" },
+      { name: "review", state: "failed" },
+    ] }],
   };
   await act(async () => root.render(React.createElement(JobView, { detail, onChange: () => { refreshed++; } })));
 
@@ -507,6 +585,8 @@ test("clicking Retry from <step> posts from_step to /rerun and refreshes", { tim
   assert.ok(rerunCall, `calls = ${JSON.stringify(calls)}`);
   assert.deepEqual(JSON.parse(rerunCall.body), { from_step: "review" });
   assert.equal(refreshed, 1);
+
+  assert.equal(document.querySelector(".job-actions select"), null);
 
   const fullButton = [...document.querySelectorAll(".job-actions button")].find(button => button.textContent.includes("Run again"));
   assert.ok(fullButton, "expected Run again button");

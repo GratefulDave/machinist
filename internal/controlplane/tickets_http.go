@@ -42,7 +42,7 @@ func writeTicketError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, err)
 	case errors.Is(err, tickets.ErrNotFound):
 		writeError(w, http.StatusNotFound, err)
-	case errors.Is(err, tickets.ErrTicketEnded), errors.Is(err, tickets.ErrStillWorking), errors.Is(err, tickets.ErrNotWaiting), errors.Is(err, errGateUnresumable):
+	case errors.Is(err, tickets.ErrTicketEnded), errors.Is(err, tickets.ErrStillWorking), errors.Is(err, tickets.ErrStaleCancelledRun), errors.Is(err, tickets.ErrNotWaiting), errors.Is(err, errGateUnresumable):
 		writeError(w, http.StatusConflict, err)
 	default:
 		writeError(w, http.StatusInternalServerError, err)
@@ -585,8 +585,9 @@ func presetStepIndex(preset factory.Preset, name string) int {
 
 func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id, tokenName string) (tickets.Ticket, bool) {
 	var request struct {
-		FromStep string `json:"from_step"`
-		Comment  string `json:"comment"`
+		FromStep     string  `json:"from_step"`
+		Comment      string  `json:"comment"`
+		CancelledRun *string `json:"observed_cancelled_run_id"`
 	}
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
@@ -597,14 +598,16 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 		}
 	}
 	fromStep := strings.TrimSpace(request.FromStep)
-	if fromStep != "" && strings.TrimSpace(request.Comment) != "" {
+	if fromStep != "" && (strings.TrimSpace(request.Comment) != "" || request.CancelledRun != nil) {
 		writeError(w, http.StatusBadRequest, errors.New("instructions cannot be combined with a checkpoint retry"))
 		return tickets.Ticket{}, false
 	}
 	if fromStep == "" {
 		var ticket tickets.Ticket
 		var err error
-		if strings.TrimSpace(request.Comment) != "" {
+		if request.CancelledRun != nil {
+			ticket, err = s.store.RerunCancelled(r.Context(), id, tokenName, *request.CancelledRun, request.Comment)
+		} else if strings.TrimSpace(request.Comment) != "" {
 			ticket, err = s.store.Reply(r.Context(), id, tokenName, []tickets.Comment{{Body: request.Comment}})
 		} else {
 			ticket, err = s.store.Rerun(r.Context(), id, tokenName)
