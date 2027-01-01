@@ -585,11 +585,11 @@ func presetStepIndex(preset factory.Preset, name string) int {
 
 func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id, tokenName string) (tickets.Ticket, bool) {
 	var request struct {
-		FromStep                string `json:"from_step"`
-		Comment                 string `json:"comment"`
-		CancellationID          *int64 `json:"observed_cancellation_id"`
+		FromStep                string  `json:"from_step"`
+		Comment                 string  `json:"comment"`
+		CancellationID          *int64  `json:"observed_cancellation_id"`
 		ObservedCheckpointRunID *string `json:"observed_checkpoint_run_id"`
-		PRNumber                *int   `json:"pr_number"`
+		PRNumber                *int    `json:"pr_number"`
 	}
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
