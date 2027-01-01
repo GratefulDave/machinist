@@ -222,7 +222,7 @@ var mcpTools = []mcpTool{
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"job_id": map[string]any{"type": "string", "description": "Job ID to rerun (e.g. t_...)."},
+				"job_id":  map[string]any{"type": "string", "description": "Job ID to rerun (e.g. t_...)."},
 				"comment": map[string]any{"type": "string", "description": "Optional instructions for the next attempt."},
 			},
 			"required":             []string{"job_id"},
