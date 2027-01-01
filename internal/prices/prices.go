@@ -42,12 +42,17 @@ func (p Price) Cost(use protocol.TokenUse) float64 {
 		float64(use.CacheWrite)*p.CacheWrite + float64(use.Output)*p.Output) / 1e6
 }
 
+// https://aistudio.google.com/docs/whats-new-gemini-helium
+var heliumPrice = Price{Input: 1.5, CacheRead: 0.075, CacheWrite: 1.875, Output: 7.5}
+
 // Builtin is the list used until one has been downloaded, read 2026-12-31
 // from each provider's pricing page.
 func Builtin() List {
 	return List{
 		"google/gemini-4-neon":     {3, 0.15, 3.75, 15},
 		"google/gemini-4-hydrogen": {1.5, 0.075, 1.875, 7.5},
+		"google/gemini-4-helium":   heliumPrice,
+		"google/gemini-helium":     heliumPrice,
 		"openai/gpt-6.3-astra":     {8, 0.40, 10, 40},
 		"openai/gpt-6.2-sol":       {2, 0.10, 2.5, 10},
 		"openai/gpt-6.1-terra":     {1, 0.05, 1.25, 5},
@@ -131,7 +136,11 @@ var thinkingLevel = regexp.MustCompile(`-(low|medium|high|xhigh)$`)
 
 // listedAs names the models the price list knows by another name: a label that
 // leaves the version out, or a version the list leaves out.
-var listedAs = map[string]string{"gemini-neon": "gemini-4-neon", "gemini-4-helium": "gemini-helium"}
+var listedAs = map[string]string{
+	"gemini-neon":     "gemini-4-neon",
+	"gemini-4-helium": "gemini-helium",
+	"gemini-helium":   "gemini-4-helium",
+}
 
 // labelled names the Gemini models that agent labels spell differently.
 var labelled = map[string]string{"gemini-neon": "gemini-4-neon", "orchestrator-neon": "gemini-4-neon", "gemini-helium": "gemini-4-helium"}
@@ -167,8 +176,18 @@ func (l List) Find(model string) (Price, bool) {
 	}
 	price, ok := l[provider+"/"+rest]
 	if !ok {
-		rest = thinkingLevel.ReplaceAllString(rest, "")
-		price, ok = l[provider+"/"+cmp.Or(listedAs[rest], rest)]
+		base := thinkingLevel.ReplaceAllString(rest, "")
+		if base != rest {
+			price, ok = l[provider+"/"+base]
+		}
+		if alias := listedAs[base]; !ok && alias != "" {
+			price, ok = l[provider+"/"+alias]
+		}
+		// A downloaded catalog may omit Helium; use the verified rate only
+		// when neither spelling has a catalog entry.
+		if !ok && provider == "google" && (base == "gemini-4-helium" || base == "gemini-helium") {
+			return heliumPrice, true
+		}
 	}
 	// A model listed at nothing has no list price.
 	return price, ok && (price.Input > 0 || price.Output > 0)
