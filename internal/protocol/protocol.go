@@ -75,6 +75,9 @@ type TriggerRequest struct {
 	Vars   map[string]string `json:"vars,omitempty"`
 }
 
+// TestsFirstProofFile binds test-author evidence to the original Git history.
+const TestsFirstProofFile = "tests-first-proof.json"
+
 // CheckpointControlFiles lists the $MACHINIST_DIR control files persisted in a
 // failure checkpoint and restored when retrying from a step.
 var CheckpointControlFiles = []string{
@@ -82,6 +85,7 @@ var CheckpointControlFiles = []string{
 	"first-review.json",
 	"risk.json",
 	"pr.json",
+	TestsFirstProofFile,
 	"assumptions.md",
 	"merge-gate.json",
 	// The pull request text says from this whether the job is held. The
@@ -94,7 +98,8 @@ var CheckpointControlFiles = []string{
 // pauses at a gate, bounded to MaxPatchBytes in total payload size.
 type Checkpoint struct {
 	FailedStep   string            `json:"failed_step"`
-	Revision     bool              `json:"revision,omitempty"` // Patch is an exact Git bundle, not a mail patch.
+	Revision     bool              `json:"revision,omitempty"` // A reviewed checkpoint with an exact Git bundle.
+	Exact        bool              `json:"exact,omitempty"`    // Patch is a Git bundle, not a mail patch.
 	HeadSHA      string            `json:"head_sha,omitempty"`
 	BaseRef      string            `json:"base_ref,omitempty"`
 	BaseSHA      string            `json:"base_sha,omitempty"`

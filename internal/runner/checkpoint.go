@@ -69,7 +69,16 @@ func captureCheckpoint(workspace Workspace, branch, baseBranch, failedStep strin
 	}
 
 	env := checkpointGitEnv(workspace.Environment)
-	if isGitWorkTree(ctx, workspace.Directory, env) {
+	if files[protocol.TestsFirstProofFile] != "" {
+		cp.Exact = true
+		cp.Worktree, err = captureWorktreePatch(ctx, workspace.Directory, env)
+		if err != nil {
+			return nil, err
+		}
+		if err := captureExactHead(ctx, workspace, cp, env, branch, baseBranch); err != nil {
+			return nil, err
+		}
+	} else if isGitWorkTree(ctx, workspace.Directory, env) {
 		headSHA, err := gitStdout(ctx, workspace.Directory, env, "rev-parse", "--verify", "HEAD")
 		if err != nil {
 			return nil, fmt.Errorf("read git HEAD: %w", err)
@@ -122,7 +131,7 @@ func restoreCheckpoint(ctx context.Context, workspace Workspace, checkpoint *pro
 		restoredFiles++
 	}
 
-	needsGit := len(checkpoint.Patch) > 0 || len(checkpoint.Worktree) > 0 || checkpoint.BaseSHA != "" || checkpoint.BaseRef != ""
+	needsGit := checkpoint.Revision || checkpoint.Exact || len(checkpoint.Patch) > 0 || len(checkpoint.Worktree) > 0 || checkpoint.BaseSHA != "" || checkpoint.BaseRef != ""
 	if !needsGit {
 		if log != nil && restoredFiles > 0 {
 			_ = log.append("checkpoint.restored", "", fmt.Sprintf("files=%d", restoredFiles))
@@ -138,21 +147,19 @@ func restoreCheckpoint(ctx context.Context, workspace Workspace, checkpoint *pro
 		return errors.New("workspace is not a git repository")
 	}
 
-	if checkpoint.Revision {
-		if err := restoreRevisionHead(cmdCtx, workspace, checkpoint, env); err != nil {
-			return err
-		}
-		if log != nil {
-			_ = log.append("checkpoint.restored", "", fmt.Sprintf("head=%s files=%d", checkpoint.HeadSHA, restoredFiles))
-		}
-		return nil
-	}
 	appliedCommits := false
 	currentHead, err := gitStdout(cmdCtx, workspace.Directory, env, "rev-parse", "--verify", "HEAD")
 	if err != nil {
 		return fmt.Errorf("read workspace HEAD: %w", err)
 	}
-	if checkpoint.HeadSHA == "" || currentHead != checkpoint.HeadSHA {
+	if checkpoint.Revision || checkpoint.Exact {
+		if currentHead != checkpoint.HeadSHA {
+			if err := restoreExactHead(cmdCtx, workspace, checkpoint, env); err != nil {
+				return err
+			}
+			appliedCommits = true
+		}
+	} else if checkpoint.HeadSHA == "" || currentHead != checkpoint.HeadSHA {
 		switch {
 		case checkpoint.BaseSHA != "":
 			baseSHA, err := resolveRestoreBaseSHA(cmdCtx, workspace.Directory, env, checkpointFetchGitEnv(env, workspace), checkpoint.BaseSHA)
@@ -207,7 +214,7 @@ func readCheckpointControlFiles(control string, extraFiles ...string) (map[strin
 			continue
 		}
 		body, err := os.ReadFile(path)
-		if err != nil || len(body) == 0 {
+		if err != nil || len(body) == 0 || len(body) > maxControlFile {
 			continue
 		}
 		files[name] = string(body)
@@ -242,6 +249,9 @@ func readCheckpointControlFiles(control string, extraFiles ...string) (map[strin
 		body, err := os.ReadFile(path)
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", name, err)
+		}
+		if len(body) > maxControlFile {
+			return nil, fmt.Errorf("%s is larger than %d bytes", name, maxControlFile)
 		}
 		if len(body) > 0 {
 			files[name] = string(body)

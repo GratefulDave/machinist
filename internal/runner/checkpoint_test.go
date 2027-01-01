@@ -130,6 +130,51 @@ printf 'Published after resume.\n' > "$MACHINIST_DIR/result.md"
 	}
 }
 
+func TestCheckpointPreservesTestsFirstProofAndCommitIDs(t *testing.T) {
+	bare := initBareRemote(t)
+	first := stepsRequest(
+		Step{Name: "checkout", Run: checkoutScript(bare)},
+		Step{Name: "test-author", Run: `
+base=$(git rev-parse HEAD)
+printf 'regression test\n' > feature_test.txt
+git add feature_test.txt
+GIT_COMMITTER_DATE=2001-01-01T00:00:00Z git commit -qm "Write regression test first"
+printf '{"base":"%s","test_commit":"%s","branch":"%s","evidence":{"mode":"exploration"}}\n' "$base" "$(git rev-parse HEAD)" "$MACHINIST_BRANCH" > "$MACHINIST_DIR/tests-first-proof.json"
+`},
+		Step{Name: "implement", Run: `
+printf 'feature implementation\n' > feature.txt
+git add feature.txt
+GIT_COMMITTER_DATE=2001-01-02T00:00:00Z git commit -qm "Implement feature"
+printf 'work in progress\n' > pending.txt
+exit 1
+`},
+	)
+	failed, _ := run(t, first)
+	if failed.State != StateFailed || failed.Checkpoint == nil || failed.Checkpoint.ControlFiles["tests-first-proof.json"] == "" {
+		t.Fatalf("failed implementation did not checkpoint tests-first proof: %+v", failed)
+	}
+
+	retry := stepsRequest(
+		Step{Name: "checkout", Run: checkoutScript(bare)},
+		Step{Name: "test-author", Run: `exit 99`},
+		Step{Name: "implement", Run: `
+test -z "${MACHINIST_REVISION_CONTINUATION:-}"
+test "$(git rev-parse HEAD)" = "` + failed.Checkpoint.HeadSHA + `"
+grep -F "\"base\":\"$(git rev-parse HEAD~2)\"" "$MACHINIST_DIR/tests-first-proof.json"
+grep -F "\"test_commit\":\"$(git rev-parse HEAD^1)\"" "$MACHINIST_DIR/tests-first-proof.json"
+grep -F "\"branch\":\"$(git branch --show-current)\"" "$MACHINIST_DIR/tests-first-proof.json"
+grep -Fx "work in progress" pending.txt
+printf 'Recovered tested history.\n' > "$MACHINIST_DIR/result.md"
+`},
+	)
+	retry.ResumeFromStep = "implement"
+	retry.Checkpoint = failed.Checkpoint
+	resumed, _ := run(t, retry)
+	if resumed.State != StateSucceeded || resumed.Report == nil || resumed.Report.Summary != "Recovered tested history." {
+		t.Fatalf("implementation did not recover the exact tested history: %+v", resumed)
+	}
+}
+
 func TestCheckpointNotCapturedWhenCheckoutFails(t *testing.T) {
 	req := stepsRequest(
 		Step{Name: "checkout", Run: `echo "clone failed" >&2; exit 1`},

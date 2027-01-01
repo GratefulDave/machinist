@@ -146,45 +146,54 @@ func captureRevisionCheckpoint(ctx context.Context, workspace Workspace, request
 	if err != nil {
 		return nil, err
 	}
-	head, err := gitStdout(ctx, dir, env, "rev-parse", "--verify", "HEAD")
-	if err != nil {
-		return nil, fmt.Errorf("read reviewed HEAD: %w", err)
-	}
-	baseRef, err := resolveCheckpointBase(ctx, dir, env, request.Branch, request.BaseBranch)
-	if err != nil || baseRef == "" {
-		return nil, errors.New("revision pause could not resolve the workspace base")
-	}
-	base, err := gitStdout(ctx, dir, env, "merge-base", baseRef, head)
-	if err != nil || !validGitSHA.MatchString(base) {
-		return nil, errors.New("revision pause could not pin the workspace base commit")
-	}
-	cp := &protocol.Checkpoint{FailedStep: step, Revision: true, HeadSHA: head, BaseSHA: base, BaseRef: baseRef, ControlFiles: files}
-	remaining := protocol.MaxPatchBytes - cp.SizeBytes()
-	if remaining <= 0 {
-		return nil, errCheckpointTooLarge
-	}
-	if head != base {
-		cp.Patch, err = gitStdoutLimited(ctx, dir, env, remaining, "bundle", "create", "-", "HEAD", "^"+base)
-		if err != nil {
-			return nil, fmt.Errorf("save reviewed HEAD: %w", err)
-		}
+	cp := &protocol.Checkpoint{FailedStep: step, Revision: true, ControlFiles: files}
+	if err := captureExactHead(ctx, workspace, cp, env, request.Branch, request.BaseBranch); err != nil {
+		return nil, err
 	}
 	return cp, nil
 }
 
-func restoreRevisionHead(ctx context.Context, workspace Workspace, cp *protocol.Checkpoint, env []string) error {
+func captureExactHead(ctx context.Context, workspace Workspace, cp *protocol.Checkpoint, env []string, branch, baseBranch string) error {
+	dir := workspace.Directory
+	head, err := gitStdout(ctx, dir, env, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return fmt.Errorf("read checkpoint HEAD: %w", err)
+	}
+	baseRef, err := resolveCheckpointBase(ctx, dir, env, branch, baseBranch)
+	if err != nil || baseRef == "" {
+		return errors.New("could not resolve the workspace base")
+	}
+	base, err := gitStdout(ctx, dir, env, "merge-base", baseRef, head)
+	if err != nil || !validGitSHA.MatchString(base) {
+		return errors.New("could not pin the workspace base commit")
+	}
+	cp.HeadSHA, cp.BaseSHA, cp.BaseRef = head, base, baseRef
+	remaining := protocol.MaxPatchBytes - cp.SizeBytes()
+	if remaining <= 0 {
+		return errCheckpointTooLarge
+	}
+	if head != base {
+		cp.Patch, err = gitStdoutLimited(ctx, dir, env, remaining, "bundle", "create", "-", "HEAD", "^"+base)
+		if err != nil {
+			return fmt.Errorf("save exact checkpoint HEAD: %w", err)
+		}
+	}
+	return nil
+}
+
+func restoreExactHead(ctx context.Context, workspace Workspace, cp *protocol.Checkpoint, env []string) error {
 	dir := workspace.Directory
 	if !validGitSHA.MatchString(cp.HeadSHA) {
-		return errors.New("revision checkpoint has no valid HEAD")
+		return errors.New("exact checkpoint has no valid HEAD")
 	}
 	if _, err := gitStdout(ctx, dir, env, "cat-file", "-e", cp.HeadSHA+"^{commit}"); err != nil {
 		if _, err := resolveRestoreBaseSHA(ctx, dir, env, checkpointFetchGitEnv(env, workspace), cp.BaseSHA); err != nil {
 			return err
 		}
 		if len(cp.Patch) == 0 {
-			return errors.New("missing bundle for reviewed HEAD")
+			return errors.New("missing bundle for checkpoint HEAD")
 		}
-		file, err := os.CreateTemp(workspace.Control, ".revision-bundle-*")
+		file, err := os.CreateTemp(workspace.Control, ".checkpoint-bundle-*")
 		if err != nil {
 			return err
 		}
@@ -194,7 +203,7 @@ func restoreRevisionHead(ctx context.Context, workspace Workspace, cp *protocol.
 			return err
 		}
 		if err := runGitWithInput(ctx, dir, env, nil, "bundle", "unbundle", file.Name()); err != nil {
-			return fmt.Errorf("restore reviewed HEAD: %w", err)
+			return fmt.Errorf("restore exact checkpoint HEAD: %w", err)
 		}
 	}
 	return runGitWithInput(ctx, dir, env, nil, "reset", "--hard", cp.HeadSHA)

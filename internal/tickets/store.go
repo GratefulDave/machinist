@@ -684,7 +684,7 @@ func openSQLite(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	if err = addColumns(db, "run_checkpoints", "base_ref TEXT NOT NULL DEFAULT ''", "base_sha TEXT NOT NULL DEFAULT ''", "revision BOOLEAN NOT NULL DEFAULT FALSE"); err != nil {
+	if err = addColumns(db, "run_checkpoints", "base_ref TEXT NOT NULL DEFAULT ''", "base_sha TEXT NOT NULL DEFAULT ''", "revision BOOLEAN NOT NULL DEFAULT FALSE", "exact BOOLEAN NOT NULL DEFAULT FALSE"); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -1060,8 +1060,8 @@ func (s *Store) RunPatch(ctx context.Context, runID string) ([]byte, error) {
 func loadRunCheckpoint(ctx context.Context, q querier, runID string) (*protocol.Checkpoint, error) {
 	var cp protocol.Checkpoint
 	var controlJSON string
-	err := q.QueryRowContext(ctx, `SELECT COALESCE(failed_step,''),COALESCE(head_sha,''),COALESCE(base_ref,''),COALESCE(base_sha,''),patch,worktree,COALESCE(control_files,''),revision FROM run_checkpoints WHERE run=?`, runID).
-		Scan(&cp.FailedStep, &cp.HeadSHA, &cp.BaseRef, &cp.BaseSHA, &cp.Patch, &cp.Worktree, &controlJSON, &cp.Revision)
+	err := q.QueryRowContext(ctx, `SELECT COALESCE(failed_step,''),COALESCE(head_sha,''),COALESCE(base_ref,''),COALESCE(base_sha,''),patch,worktree,COALESCE(control_files,''),revision,exact FROM run_checkpoints WHERE run=?`, runID).
+		Scan(&cp.FailedStep, &cp.HeadSHA, &cp.BaseRef, &cp.BaseSHA, &cp.Patch, &cp.Worktree, &controlJSON, &cp.Revision, &cp.Exact)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -2855,8 +2855,8 @@ func (s *Store) CompleteRun(ctx context.Context, completion RunCompletion, decid
 				}
 				controlJSON = string(body)
 			}
-			if _, err = tx.ExecContext(ctx, `INSERT INTO run_checkpoints(run,failed_step,head_sha,base_ref,base_sha,patch,worktree,control_files,revision) VALUES(?,?,?,?,?,?,?,?,?)`,
-				run.ID, completion.Checkpoint.FailedStep, completion.Checkpoint.HeadSHA, completion.Checkpoint.BaseRef, completion.Checkpoint.BaseSHA, completion.Checkpoint.Patch, completion.Checkpoint.Worktree, controlJSON, completion.Checkpoint.Revision); err != nil {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO run_checkpoints(run,failed_step,head_sha,base_ref,base_sha,patch,worktree,control_files,revision,exact) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+				run.ID, completion.Checkpoint.FailedStep, completion.Checkpoint.HeadSHA, completion.Checkpoint.BaseRef, completion.Checkpoint.BaseSHA, completion.Checkpoint.Patch, completion.Checkpoint.Worktree, controlJSON, completion.Checkpoint.Revision, completion.Checkpoint.Exact); err != nil {
 				return err
 			}
 		}

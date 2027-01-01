@@ -475,6 +475,12 @@ var postgresMigrations = []postgresMigration{
 			`ALTER TABLE run_checkpoints ADD COLUMN IF NOT EXISTS revision BOOLEAN NOT NULL DEFAULT FALSE`,
 		},
 	},
+	{
+		version: 23,
+		statements: []string{
+			`ALTER TABLE run_checkpoints ADD COLUMN IF NOT EXISTS exact BOOLEAN NOT NULL DEFAULT FALSE`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {
