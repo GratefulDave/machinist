@@ -587,7 +587,7 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 	var request struct {
 		FromStep     string  `json:"from_step"`
 		Comment      string  `json:"comment"`
-		CancelledRun *string `json:"observed_cancelled_run_id"`
+		CancellationID *int64 `json:"observed_cancellation_id"`
 	}
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
@@ -598,15 +598,15 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 		}
 	}
 	fromStep := strings.TrimSpace(request.FromStep)
-	if fromStep != "" && (strings.TrimSpace(request.Comment) != "" || request.CancelledRun != nil) {
+	if fromStep != "" && (strings.TrimSpace(request.Comment) != "" || request.CancellationID != nil) {
 		writeError(w, http.StatusBadRequest, errors.New("instructions cannot be combined with a checkpoint retry"))
 		return tickets.Ticket{}, false
 	}
 	if fromStep == "" {
 		var ticket tickets.Ticket
 		var err error
-		if request.CancelledRun != nil {
-			ticket, err = s.store.RerunCancelled(r.Context(), id, tokenName, *request.CancelledRun, request.Comment)
+		if request.CancellationID != nil {
+			ticket, err = s.store.RerunCancelled(r.Context(), id, tokenName, *request.CancellationID, request.Comment)
 		} else if strings.TrimSpace(request.Comment) != "" {
 			ticket, err = s.store.Reply(r.Context(), id, tokenName, []tickets.Comment{{Body: request.Comment}})
 		} else {

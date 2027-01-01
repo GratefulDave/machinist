@@ -56,6 +56,7 @@ const (
 	EntryCI      = "ci"
 	EntryReport  = "report"
 	EntryMessage = "message"
+	EntryCancellation = "cancellation"
 
 	authorMachinist = "machinist"
 
@@ -2007,14 +2008,14 @@ func (s *Store) Reply(ctx context.Context, ticketID, by string, comments []Comme
 	return s.reply(ctx, ticketID, by, TouchReply, comments, "", nil)
 }
 
-// RerunCancelled only reruns the cancelled attempt observed by the caller.
-func (s *Store) RerunCancelled(ctx context.Context, ticketID, by, observedRunID, comment string) (Ticket, error) {
+// RerunCancelled only reruns the cancellation observed by the caller.
+func (s *Store) RerunCancelled(ctx context.Context, ticketID, by string, observedCancellationID int64, comment string) (Ticket, error) {
 	kind := TouchReply
 	if strings.TrimSpace(comment) == "" {
 		kind = TouchRerun
 		comment = "Run the job again."
 	}
-	return s.reply(ctx, ticketID, by, kind, []Comment{{Body: comment}}, "", &observedRunID)
+	return s.reply(ctx, ticketID, by, kind, []Comment{{Body: comment}}, "", &observedCancellationID)
 }
 
 var ErrStaleCancelledRun = errors.New("the cancelled job has changed; refresh and try again")
@@ -2022,23 +2023,23 @@ var ErrStaleCancelledRun = errors.New("the cancelled job has changed; refresh an
 // reply runs a ticket again and records it as one human touch of kind. When
 // fromStep is non-empty, the next run resumes from the latest failed run's
 // saved checkpoint starting at fromStep.
-func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments []Comment, fromStep string, observedRunID *string) (Ticket, error) {
+func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments []Comment, fromStep string, observedCancellationID *int64) (Ticket, error) {
 	var ticket Ticket
 	err := s.inTx(ctx, func(tx querier) error {
 		var err error
 		if ticket, err = s.loadTicketForUpdate(ctx, tx, ticketID); err != nil {
 			return err
 		}
-		if observedRunID != nil {
+		if observedCancellationID != nil {
 			if ticket.State != StateCancelled {
 				return ErrStaleCancelledRun
 			}
-			var latestRunID string
-			err = tx.QueryRowContext(ctx, `SELECT id FROM runs WHERE ticket_id=? ORDER BY seq DESC, id DESC LIMIT 1`, ticketID).Scan(&latestRunID)
+			var latestCancellationID int64
+			err = tx.QueryRowContext(ctx, `SELECT id FROM ticket_entries WHERE ticket_id=? ORDER BY (kind=?) DESC, id DESC LIMIT 1`, ticketID, EntryCancellation).Scan(&latestCancellationID)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
-			if latestRunID != *observedRunID {
+			if latestCancellationID == 0 || latestCancellationID != *observedCancellationID {
 				return ErrStaleCancelledRun
 			}
 		}
@@ -2239,6 +2240,12 @@ func applyTransition(ctx context.Context, q querier, ticket Ticket, transition T
 	}
 	if transition.Report != "" {
 		if err := insertEntry(ctx, q, ticket.ID, EntryReport, ticket.Agent, transition.Report, nil, now); err != nil {
+			return err
+		}
+	}
+	// The marker identifies this cancellation independently of runs or timestamps.
+	if transition.State == StateCancelled {
+		if err := insertEntry(ctx, q, ticket.ID, EntryCancellation, authorMachinist, "", nil, now); err != nil {
 			return err
 		}
 	}

@@ -245,7 +245,7 @@ test("cancelled jobs ask for optional multiline instructions before rerunning", 
   });
   const { JobView } = await server.ssrLoadModule("/src/job-page.jsx");
   let refreshed = 0;
-  const detail = { ticket: { ...ticket, state: "cancelled" }, runs: [{ id: "run_cancelled", status: "cancelled" }] };
+  const detail = { ticket: { ...ticket, state: "cancelled" }, entries: [{ id: 42, kind: "cancellation", author: "machinist", body: "" }, { id: 43, kind: "message", author: "machinist", body: "Cancelled by alice" }], runs: [{ id: "run_cancelled", status: "cancelled" }] };
   await act(async () => root.render(React.createElement(JobView, { detail, role: "member", onChange: () => { refreshed++; } })));
   const click = async button => act(async () => button.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
   const button = text => [...document.querySelectorAll(".run-again button")].find(element => element.textContent === text);
@@ -268,7 +268,7 @@ test("cancelled jobs ask for optional multiline instructions before rerunning", 
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, "/api/v1/tickets/t_1/rerun");
   assert.equal(calls[0].method, "POST");
-  assert.deepEqual(JSON.parse(calls[0].body), { observed_cancelled_run_id: "run_cancelled", comment: instructions });
+  assert.deepEqual(JSON.parse(calls[0].body), { observed_cancellation_id: 42, comment: instructions });
   assert.equal(refreshed, 1);
   await act(async () => {
     Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, "value").set.call(textarea, " \n ");
@@ -276,7 +276,13 @@ test("cancelled jobs ask for optional multiline instructions before rerunning", 
   });
   await click(button("Run again"));
   assert.equal(calls.length, 2);
-  assert.deepEqual(JSON.parse(calls[1].body), { observed_cancelled_run_id: "run_cancelled", comment: " \n " });
+  assert.deepEqual(JSON.parse(calls[1].body), { observed_cancellation_id: 42, comment: " \n " });
+  const newerDetail = { ...detail, entries: [...detail.entries, { id: 44, kind: "cancellation", author: "machinist", body: "" }, { id: 45, kind: "message", author: "machinist", body: "Cancelled by bob" }] };
+  await act(async () => root.render(React.createElement(JobView, { detail: newerDetail, role: "member", onChange: () => { refreshed++; } })));
+  await click(button("Run again"));
+  assert.equal(document.querySelector(".run-again textarea").value, "");
+  await click(button("Run again"));
+  assert.deepEqual(JSON.parse(calls[2].body), { observed_cancellation_id: 44, comment: "" });
 });
 
 test("clicking Cancel on an active job posts to cancel and refreshes, or shows an error", { timeout: 30000 }, async context => {

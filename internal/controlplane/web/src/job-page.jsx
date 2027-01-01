@@ -419,7 +419,7 @@ function Linked({ text }) {
 }
 
 function History({ entries }) {
-  const shown = entries.filter(entry => entry.kind !== "request");
+  const shown = entries.filter(entry => entry.kind !== "request" && entry.kind !== "cancellation");
   if (!shown.length) return null;
   return <section className="panel history" aria-labelledby="job-history">
     <h2 id="job-history" className="label">History</h2>
@@ -451,7 +451,7 @@ export function resumableStep(state, latestRun, presetSteps = []) {
 
 // RunAgain starts the pipeline again from its first step, or resumes from a
 // failed step when a saved checkpoint is available.
-function RunAgain({ ticketID, step = "", cancelled = false, observedRunID = "", onDone, onSignedOut }) {
+function RunAgain({ ticketID, step = "", cancelled = false, observedCancellationID = 0, onDone, onSignedOut }) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [open, setOpen] = useState(false);
@@ -461,7 +461,7 @@ function RunAgain({ ticketID, step = "", cancelled = false, observedRunID = "", 
     setError("");
     try {
       const options = step ? { method: "POST", body: { from_step: step } } :
-        cancelled ? { method: "POST", body: { observed_cancelled_run_id: observedRunID, comment } } : { method: "POST" };
+        cancelled ? { method: "POST", body: { observed_cancellation_id: observedCancellationID, comment } } : { method: "POST" };
       await api(`/api/v1/tickets/${encodeURIComponent(ticketID)}/rerun`, options);
       await onDone?.();
     } catch (failure) {
@@ -791,6 +791,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
   const canRun = role !== "viewer";
   const isAdmin = role === "admin";
   const { ticket, entries = [], runs = [], figures = null, steps: presetSteps = [], waiting_for: waitingFor = [], waiting_for_labels: waitingForLabels = [], runs_on: detailRunsOn = [], parent_id: detailParentID = "", children = [] } = detail;
+  const cancellationID = [...entries].reverse().find(entry => entry.kind === "cancellation")?.id || entries[entries.length - 1]?.id || 0;
   const parentID = ticket.parent_ticket_id || detailParentID || "";
   const runsOn = detailRunsOn.length ? detailRunsOn : (ticket.runs_on || []);
   const jobInputs = Object.entries(ticket.vars || {})
@@ -833,7 +834,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       </div>
       <div className="job-actions">
         <State value={state} />
-        {canRun && finished && <RunAgain key={`${ticket.id}:${runs[runs.length - 1]?.id || ""}`} ticketID={ticket.id} step={retryStep} cancelled={ticket.state === "cancelled"} observedRunID={runs[runs.length - 1]?.id || ""} onDone={onChange} onSignedOut={onSignedOut} />}
+        {canRun && finished && <RunAgain key={`${ticket.id}:${cancellationID}`} ticketID={ticket.id} step={retryStep} cancelled={ticket.state === "cancelled"} observedCancellationID={cancellationID} onDone={onChange} onSignedOut={onSignedOut} />}
         {state === "failed" && !retryStep && <p>No safe checkpoint available for retry.</p>}
         {canRun && state === "failed" && <RetryAsNewJob ticketID={ticket.id} reason={failure} />}
         {canRun && canCancel && <CancelJob ticketID={ticket.id} onDone={onChange} onSignedOut={onSignedOut} />}

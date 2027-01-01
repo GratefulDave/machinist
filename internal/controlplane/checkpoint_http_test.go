@@ -31,7 +31,7 @@ func TestCancelledRerunCommentReachesTheNextPrompt(t *testing.T) {
 	if err != nil || next == nil {
 		t.Fatalf("next = %+v, err = %v", next, err)
 	}
-	if next.TicketID != ticket.ID || !strings.Contains(next.Prompt, comment) {
+	if next.TicketID != ticket.ID || !strings.Contains(next.Prompt, comment) || strings.Contains(next.Prompt, `kind="cancellation"`) {
 		t.Fatalf("next ticket = %q; prompt = %q", next.TicketID, next.Prompt)
 	}
 }
@@ -42,7 +42,7 @@ func TestCancelledRerunRequiresObservedAttempt(t *testing.T) {
 			f := newFixture(t)
 			first := f.queueRun(t)
 			path := "/api/v1/tickets/" + first.TicketID
-			cancelAndFinish := func(runID string) {
+			cancel := func() int64 {
 				t.Helper()
 				if resp, body := f.call(t, http.MethodPost, path+"/cancel", f.token, nil); resp.StatusCode != http.StatusOK {
 					t.Fatalf("cancel = %d: %s", resp.StatusCode, body)
@@ -51,9 +51,15 @@ func TestCancelledRerunRequiresObservedAttempt(t *testing.T) {
 				if resp, body := f.call(t, http.MethodPost, "/api/v1/runs/"+runID+"/complete", f.token, completion); resp.StatusCode != http.StatusNoContent {
 					t.Fatalf("complete = %d: %s", resp.StatusCode, body)
 				}
+				t.Fatal("missing cancellation marker")
+				return 0
 			}
-			cancelAndFinish(first.RunID)
-			if resp, body := f.call(t, http.MethodPost, path+"/rerun", f.token, map[string]string{"observed_cancelled_run_id": first.RunID}); resp.StatusCode != http.StatusOK {
+			firstID := cancel()
+			completion := protocol.Completion{State: tickets.RunSucceeded, Report: &protocol.Report{Outcome: "no_change"}}
+			if resp, body := f.call(t, http.MethodPost, "/api/v1/runs/"+first.RunID+"/complete", f.token, completion); resp.StatusCode != http.StatusNoContent {
+				t.Fatalf("complete = %d: %s", resp.StatusCode, body)
+			}
+			if resp, body := f.call(t, http.MethodPost, path+"/rerun", f.token, map[string]any{"observed_cancellation_id": firstID}); resp.StatusCode != http.StatusOK {
 				t.Fatalf("first rerun = %d: %s", resp.StatusCode, body)
 			}
 			if err := f.server.engine.Tick(t.Context()); err != nil {
@@ -63,16 +69,15 @@ func TestCancelledRerunRequiresObservedAttempt(t *testing.T) {
 			if err != nil || second == nil {
 				t.Fatalf("second run = %+v, err = %v", second, err)
 			}
-			cancelAndFinish(second.RunID)
 			_, before := f.call(t, http.MethodGet, path, f.token, nil)
-			if resp, body := f.call(t, http.MethodPost, path+"/rerun", f.token, map[string]string{"observed_cancelled_run_id": first.RunID, "comment": comment}); resp.StatusCode != http.StatusConflict {
+			if resp, body := f.call(t, http.MethodPost, path+"/rerun", f.token, map[string]any{"observed_cancellation_id": firstID, "comment": comment}); resp.StatusCode != http.StatusConflict {
 				t.Fatalf("stale rerun = %d: %s", resp.StatusCode, body)
 			}
 			_, after := f.call(t, http.MethodGet, path, f.token, nil)
 			if string(before) != string(after) {
 				t.Fatalf("stale rerun changed ticket: before=%s after=%s", before, after)
 			}
-			if resp, body := f.call(t, http.MethodPost, path+"/rerun", f.token, map[string]string{"observed_cancelled_run_id": second.RunID, "comment": comment}); resp.StatusCode != http.StatusOK {
+			if resp, body := f.call(t, http.MethodPost, path+"/rerun", f.token, map[string]any{"observed_cancellation_id": secondID, "comment": comment}); resp.StatusCode != http.StatusOK {
 				t.Fatalf("fresh rerun = %d: %s", resp.StatusCode, body)
 			}
 		})
