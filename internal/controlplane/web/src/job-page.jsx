@@ -612,20 +612,30 @@ export function formatCountdown(value, now = Date.now()) {
 
 // GatePanel shows a waiting job's approval gate, its details in a safe
 // scrollable <pre> block, wait/timeout timing, and Approve/Deny controls.
-function GatePanel({ ticket, canRun, onDone, onSignedOut }) {
+function GatePanel({ ticket, canRun, rounds, onDone, onSignedOut }) {
   const gate = ticket.gate || {};
+  const revision = gate.kind === "revision";
   const now = useNow(Boolean(gate.waiting_since || gate.timeout_at));
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const [closed, setClosed] = useState(false);
+  const locked = Boolean(busy || (revision && (closed || !gate.run_id)));
 
   async function decide(action) {
+    if (locked) return;
     setBusy(action);
     setError("");
     try {
       const trimmed = reason.trim();
-      const options = trimmed ? { method: "POST", body: { reason: trimmed } } : { method: "POST" };
-      await api(`/api/v1/tickets/${encodeURIComponent(ticket.id)}/${action}`, options);
+      const body = {
+        ...(revision ? { run_id: gate.run_id } : {}),
+        ...(trimmed ? { reason: trimmed } : {}),
+      };
+      await api(`/api/v1/tickets/${encodeURIComponent(ticket.id)}/${action}`, {
+        method: "POST", ...(Object.keys(body).length ? { body } : {}),
+      });
+      if (revision) setClosed(true);
       setReason("");
       await onDone?.();
     } catch (failure) {
@@ -633,7 +643,13 @@ function GatePanel({ ticket, canRun, onDone, onSignedOut }) {
         onSignedOut?.();
         return;
       }
-      setError(failure.message);
+      if (revision && failure.status === 409) {
+        setClosed(true);
+        setError("This review decision is no longer current. Refresh the job to see the latest review.");
+        await onDone?.();
+      } else {
+        setError(failure.message);
+      }
     } finally {
       setBusy("");
     }
@@ -643,7 +659,7 @@ function GatePanel({ ticket, canRun, onDone, onSignedOut }) {
   return <section className="panel gate-panel" aria-labelledby="job-gate">
     <div className="gate-panel-head">
       <div className="gate-panel-title">
-        <h2 id="job-gate" className="label"><CirclePause className="size-3.5" aria-hidden="true" />Gate</h2>
+        <h2 id="job-gate" className="label"><CirclePause className="size-3.5" aria-hidden="true" />{revision ? "Review decision" : "Gate"}</h2>
         {gate.step && <code className="gate-panel-step">{gate.step}</code>}
       </div>
       {(gate.waiting_since || countdown) && <div className="gate-panel-timing">
@@ -652,7 +668,10 @@ function GatePanel({ ticket, canRun, onDone, onSignedOut }) {
       </div>}
     </div>
     {gate.message && <p className="prose gate-panel-message">{gate.message}</p>}
-    {gate.details && <Blocks text={gate.details} className="gate-details" />}
+    {revision ? <>
+      <ReviewRounds rounds={rounds} />
+      <p className="prose">Continue allows up to two more revision and review rounds on this job. Stop ends the job without accepting the review.</p>
+    </> : gate.details && <Blocks text={gate.details} className="gate-details" />}
     {canRun && <div className="gate-panel-controls">
       <input
         type="text"
@@ -661,21 +680,81 @@ function GatePanel({ ticket, canRun, onDone, onSignedOut }) {
         onChange={event => setReason(event.target.value)}
         placeholder="Optional reason"
         aria-label="Reason"
-        disabled={Boolean(busy)}
+        disabled={locked}
       />
       <div className="gate-panel-buttons">
-        <Button type="button" variant="default" size="sm" onClick={() => decide("approve")} disabled={Boolean(busy)} aria-busy={busy === "approve" || undefined}>
-          {busy === "approve" ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <Check className="size-3.5" aria-hidden="true" />}
-          {busy === "approve" ? "Approving" : "Approve"}
+        <Button type="button" variant="default" size="sm" onClick={() => decide("approve")} disabled={locked} aria-busy={busy === "approve" || undefined}>
+          {busy === "approve" ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : !revision && <Check className="size-3.5" aria-hidden="true" />}
+          {revision ? (busy === "approve" ? "Continuing…" : "Continue for two more rounds") : (busy === "approve" ? "Approving" : "Approve")}
         </Button>
-        <Button type="button" variant="destructive" size="sm" onClick={() => decide("deny")} disabled={Boolean(busy)} aria-busy={busy === "deny" || undefined}>
+        <Button type="button" variant="destructive" size="sm" onClick={() => decide("deny")} disabled={locked} aria-busy={busy === "deny" || undefined}>
           {busy === "deny" ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <X className="size-3.5" aria-hidden="true" />}
-          {busy === "deny" ? "Denying" : "Deny"}
+          {revision ? (busy === "deny" ? "Stopping…" : "Stop") : (busy === "deny" ? "Denying" : "Deny")}
         </Button>
       </div>
     </div>}
     {error && <p className="form-error" role="alert">{error}</p>}
   </section>;
+}
+
+function gateRounds(gate) {
+  if (gate?.kind !== "revision") return [];
+  try {
+    return JSON.parse(gate.details)?.rounds;
+  } catch {
+    return [];
+  }
+}
+
+function reviewRounds(runs, gate) {
+  const rounds = new Map();
+  function add(batch) {
+    if (!Array.isArray(batch)) return;
+    for (const review of batch) {
+      if (Number.isSafeInteger(review?.round) && review.round > 0) rounds.set(review.round, review);
+    }
+  }
+  for (const { report } of runs) {
+    add(gateRounds(report?.gate));
+    add(report?.review_rounds);
+  }
+  add(gateRounds(gate));
+  return [...rounds.values()].sort((a, b) => a.round - b.round);
+}
+
+const reviewVerdicts = {
+  accepted: "Accepted",
+  revision_needed: "Revision requested",
+  human_decision_needed: "Needs a human decision",
+};
+
+function ReviewRounds({ rounds }) {
+  if (!rounds.length) return null;
+  return <div className="review-rounds">
+    <p className="prose">Counts reflect what each review reported. A finding missing from a later review is not proof that it was resolved.</p>
+    {rounds.map(review => {
+      const findings = review.findings || [];
+      return <section key={review.round} className="review-round">
+        <h3>Round {review.round} · {findings.length} {findings.length === 1 ? "finding" : "findings"}</h3>
+        <p className="review-round-meta">
+          {reviewVerdicts[review.verdict] || "Verdict unavailable"}
+          {review.head && <> · Reviewed <code title={review.head}>{review.head.slice(0, 12)}</code></>}
+        </p>
+        {review.summary && <RunText text={review.summary} className="prose" />}
+        <ReviewFindings findings={findings} label={`Findings from round ${review.round}`} />
+      </section>;
+    })}
+  </div>;
+}
+
+function ReviewFindings({ findings, label }) {
+  if (!findings.length) return null;
+  return <ol role="list" aria-label={label}>
+    {findings.map((finding, index) => <li key={index}>
+      {finding.file && <code>{finding.file}{finding.line > 0 && `:${finding.line}`}</code>}
+      <Blocks text={finding.text || ""} className="prose" />
+    </li>)}
+  </ol>;
 }
 
 function ReviewFeedback({ review }) {
@@ -687,12 +766,7 @@ function ReviewFeedback({ review }) {
       {needsDecision ? "Review needs your decision" : "Review requested changes"}
     </h2>
     {review.summary && <RunText text={review.summary} className="prose" />}
-    {findings.length > 0 && <ol role="list" aria-label="Open findings">
-      {findings.map((finding, index) => <li key={index}>
-        {finding.file && <code>{finding.file}{finding.line > 0 && `:${finding.line}`}</code>}
-        <Blocks text={finding.text || ""} className="prose" />
-      </li>)}
-    </ol>}
+    <ReviewFindings findings={findings} label="Open findings" />
     {!review.summary && !findings.length && <p className="prose">The reviewer left no further details.</p>}
   </section>;
 }
@@ -834,7 +908,8 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
     .sort(([a], [b]) => a.localeCompare(b));
   const state = jobState(ticket, runs.some(run => run.status === "running"));
   const finished = isFinished(state);
-  const canCancel = !finished || state === "needs_you";
+  const revisionGate = ticket.state === "waiting" && ticket.gate?.kind === "revision";
+  const canCancel = !revisionGate && (!finished || state === "needs_you");
   const pr = prLink(ticket);
   const original = sourceLink(ticket);
   const prompt = entries.find(entry => entry.kind === "request")?.body || "";
@@ -847,6 +922,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
     .map((group, idx) => ({
       ...group,
       nextExecutionStartedAt: grouped[idx + 1]?.runs[0]?.started_at || "",
+      rounds: reviewRounds(group.runs, idx === grouped.length - 1 && revisionGate ? ticket.gate : null),
     }))
     .reverse();
   const retryStep = resumableStep(state, runs[runs.length - 1], presetSteps);
@@ -894,7 +970,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
     <a className="back-link" href="#/jobs"><ArrowLeft className="size-3.5" aria-hidden="true" />Jobs</a>
     {error && <ErrorBanner message={error} onRetry={onRetry} retrying={retrying} />}
     {/* What the owner has to answer stands above everything else. */}
-    {gated && <GatePanel key={`${ticket.id}:${ticket.gate?.step || ""}`} ticket={ticket} canRun={canRun} onDone={onChange} onSignedOut={onSignedOut} />}
+    {gated && <GatePanel key={`${ticket.id}:${ticket.gate?.step || ""}:${ticket.gate?.run_id || ""}`} ticket={ticket} canRun={canRun} rounds={executions[0]?.rounds || reviewRounds([], ticket.gate)} onDone={onChange} onSignedOut={onSignedOut} />}
     {asks && panel}
     <header className="job-head">
       <div className="job-head-title">
@@ -938,8 +1014,12 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       {state === "waiting_for_ci" && <p className="page-note" role="status">Merge handoff complete. Awaiting CI and GitHub merge confirmation.</p>}
       {resultText && !failure && isFinished(state) && <section className="panel" aria-labelledby="job-result"><h2 id="job-result" className="label">Result</h2><Result text={resultText} /></section>}
       {prompt && <Prompt text={prompt} />}
-      {executions.length ? executions.map(({ runs: execRuns, number, nextExecutionStartedAt }, index) => (
+      {executions.length ? executions.map(({ runs: execRuns, number, nextExecutionStartedAt, rounds }, index) => (
         <Fragment key={execRuns[0].id}>
+          {rounds.length > 0 && !(revisionGate && index === 0) && <section className="panel" aria-labelledby={`review-history-${number}`}>
+            <h2 id={`review-history-${number}`} className="label">Review history · Attempt {number}</h2>
+            <ReviewRounds rounds={rounds} />
+          </section>}
           <Run
             runs={execRuns}
             number={number}

@@ -330,10 +330,14 @@ span.retry-as-new { display: inline-flex; }
 .job-actions .pill { margin-top: 0; }
 .review-feedback { border-color: color-mix(in srgb, var(--warning) 42%, var(--border)); }
 .review-feedback .label { display: flex; align-items: center; gap: 7px; color: var(--warning); }
-.review-feedback ol { margin-top: 10px; }
-.review-feedback li { padding: 10px 0; border-top: 1px solid var(--border-subtle); }
-.review-feedback li:last-child { padding-bottom: 0; }
-.review-feedback code { display: block; margin-bottom: 4px; font-size: 12px; color: var(--muted-foreground); overflow-wrap: anywhere; }
+:is(.review-feedback, .review-round) ol { margin-top: 10px; }
+:is(.review-feedback, .review-round) li { padding: 10px 0; border-top: 1px solid var(--border-subtle); }
+:is(.review-feedback, .review-round) li:last-child { padding-bottom: 0; }
+:is(.review-feedback, .review-round) li code { display: block; margin-bottom: 4px; font-size: 12px; color: var(--muted-foreground); overflow-wrap: anywhere; }
+.review-rounds { display: grid; gap: 8px; overflow-wrap: anywhere; }
+.review-round { padding: 12px 14px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--background); }
+.review-round h3 { font-size: 14px; font-weight: 600; }
+.review-round-meta { margin-bottom: 8px; color: var(--muted-foreground); font-size: 12px; }
 .job-failure { border-color: color-mix(in srgb, var(--danger) 38%, var(--border)); background: var(--danger-soft); }
 .job-failure .label { display: flex; align-items: center; gap: 6px; color: var(--danger); }
 .gate-panel { display: flex; flex-direction: column; gap: 12px; border-color: color-mix(in srgb, var(--warning) 44%, var(--border)); background: linear-gradient(180deg, color-mix(in srgb, var(--warning) 7%, var(--surface)), var(--surface) 55%); }

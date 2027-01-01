@@ -787,6 +787,95 @@ test("GatePanel submits Approve and Deny with optional reason and refreshes, or 
   assert.match(document.querySelector('.gate-panel [role="alert"]').textContent, /ticket is not waiting at a gate/);
 });
 
+test("revision decision preserves round findings and cannot submit a stale pause", { timeout: 30000 }, async context => {
+  const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/#/jobs/t_1" });
+  const previous = new Map();
+  for (const name of ["window", "document", "navigator", "HTMLElement", "MouseEvent", "fetch", "IS_REACT_ACT_ENVIRONMENT"]) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    if (name in dom.window) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: dom.window[name] });
+  }
+  const calls = [];
+  globalThis.fetch = async (url, init = {}) => {
+    if (init.method === "POST") {
+      calls.push([url, JSON.parse(init.body)]);
+      return url.endsWith("/approve")
+        ? { ok: false, status: 409, json: async () => ({ error: "stale generation" }) }
+        : { ok: true, status: 200, json: async () => ({}) };
+    }
+    return { ok: true, status: 200, json: async () => ({ events: [], cursor: 0 }) };
+  };
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  context.after(async () => {
+    await act(async () => root.unmount());
+    await server.close();
+    dom.window.close();
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  });
+  const { JobView } = await server.ssrLoadModule("/src/job-page.jsx");
+  const finding = text => ({ file: "src/handler.js", line: 3, text });
+  const round = (number, findings) => ({
+    round: number, head: `${number}`.repeat(40), verdict: "revision_needed", findings: findings.map(finding),
+  });
+  const gate = (run_id, rounds) => ({ kind: "revision", run_id, step: "revise", details: JSON.stringify({ rounds }) });
+  const first = gate("run_1", [round(1, ["First reported defect", "Second defect"]), round(2, ["New report"])]);
+  const second = gate("run_2", [round(3, ["Another defect"]), round(4, ["Fourth review", "Still reported"])]);
+  const paused = [
+    { id: "run_1", status: "waiting", report: { gate: first } },
+    { id: "run_2", status: "waiting", resume_from_step: "revise", report: { gate: second } },
+  ];
+  let refreshed = 0;
+  const render = (state, gate, runs, role = "member") => act(async () => root.render(React.createElement(JobView, {
+    detail: { ticket: { ...ticket, state, gate }, runs },
+    role, onChange: () => { refreshed++; },
+  })));
+  const button = label => [...document.querySelectorAll(".gate-panel button")].find(node => node.textContent.trim() === label);
+  const countLabels = () => [...document.querySelectorAll(".review-round h3")].map(node => node.textContent);
+  const click = node => act(async () => node.click());
+  await render("waiting", first, paused.slice(0, 1));
+  assert.match(document.querySelector('[aria-label="Findings from round 1"]').textContent, /First reported defect/);
+  assert.doesNotMatch(document.querySelector('[aria-label="Findings from round 2"]').textContent, /First reported defect/);
+  assert.match(document.querySelector(".review-rounds").textContent, /not proof that it was resolved/);
+  assert.deepEqual(countLabels(), ["Round 1 · 2 findings", "Round 2 · 1 finding"]);
+
+  await click(button("Continue for two more rounds"));
+  assert.deepEqual(calls, [["/api/v1/tickets/t_1/approve", { run_id: "run_1" }]]);
+  assert.match(document.querySelector('.gate-panel [role="alert"]').textContent, /no longer current/);
+  assert.ok(button("Continue for two more rounds").disabled);
+  assert.ok(button("Stop").disabled);
+  await click(button("Stop"));
+  assert.equal(calls.length, 1);
+
+  await render("waiting", second, paused);
+  assert.deepEqual(countLabels(), ["Round 1 · 2 findings", "Round 2 · 1 finding", "Round 3 · 1 finding", "Round 4 · 2 findings"]);
+  assert.equal(button("Stop").disabled, false, "a new pause gets its own decision");
+  await render("waiting", second, paused, "viewer");
+  assert.equal(button("Continue for two more rounds"), undefined);
+  assert.equal(button("Stop"), undefined);
+
+  await render("waiting", second, paused);
+  await click(button("Stop"));
+  assert.deepEqual(calls[1], ["/api/v1/tickets/t_1/deny", { run_id: "run_2" }]);
+  assert.equal(refreshed, 2);
+  assert.ok(button("Continue for two more rounds").disabled, "Stop cannot be followed by Continue for the same pause");
+
+  await render("cancelled", second, paused);
+  assert.equal(document.querySelector(".gate-panel"), null);
+  assert.equal(countLabels().length, 4, "stopping keeps all recorded findings");
+
+  await render("done", null, [...paused, {
+    id: "run_3", status: "succeeded", resume_from_step: "revise",
+    report: { review_rounds: [{ ...round(5, []), verdict: "accepted" }] },
+  }]);
+  assert.equal(countLabels().at(-1), "Round 5 · 0 findings");
+  assert.match(document.querySelector(".review-round:last-child").textContent, /Accepted/);
+});
+
 test("JobView renders parent job link and inline chained pipeline cards below the parent pipeline with child-aware polling", { timeout: 30000 }, async context => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
   context.after(() => server.close());
