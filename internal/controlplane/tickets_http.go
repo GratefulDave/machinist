@@ -597,7 +597,7 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 		// Comment is what the person tells the next run.
 		Comment string `json:"comment"`
 		// PRNumber, when sent, is the pull request the comment was written about.
-		PRNumber int `json:"pr_number"`
+		PRNumber               int     `json:"pr_number"`
 		ObservedCancelledRunID *string `json:"observed_cancelled_run_id"`
 	}
 	if r.Body != nil {
