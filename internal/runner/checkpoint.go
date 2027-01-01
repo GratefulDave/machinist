@@ -138,6 +138,15 @@ func restoreCheckpoint(ctx context.Context, workspace Workspace, checkpoint *pro
 		return errors.New("workspace is not a git repository")
 	}
 
+	if checkpoint.Revision {
+		if err := restoreRevisionHead(cmdCtx, workspace, checkpoint, env); err != nil {
+			return err
+		}
+		if log != nil {
+			_ = log.append("checkpoint.restored", "", fmt.Sprintf("head=%s files=%d", checkpoint.HeadSHA, restoredFiles))
+		}
+		return nil
+	}
 	appliedCommits := false
 	currentHead, err := gitStdout(cmdCtx, workspace.Directory, env, "rev-parse", "--verify", "HEAD")
 	if err != nil {

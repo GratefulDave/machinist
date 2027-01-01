@@ -1026,6 +1026,7 @@ type rawStep struct {
 	after             string
 	run               string
 	hasCommand        bool
+	revisionGate      bool
 	gate              *rawGate
 	trigger           *rawTrigger
 	timeoutMillis     int64
@@ -1060,6 +1061,7 @@ type presetStepYAML struct {
 	Run         string         `yaml:"run"`
 	Agent       string         `yaml:"agent"`
 	Gate        rawGateYAML    `yaml:"gate"`
+	RevisionGate bool         `yaml:"revision_gate"`
 	Trigger     rawTriggerYAML `yaml:"trigger"`
 	Timeout     string         `yaml:"timeout"`
 	IdleTimeout string         `yaml:"idle_timeout"`
@@ -1229,6 +1231,9 @@ func buildRawPreset(name string, settings presetYAML, agents map[string]harness.
 		hasCommand := false
 		var gate *rawGate
 		var trigger *rawTrigger
+		if step.RevisionGate && (step.Gate.set || step.Trigger.set || strings.TrimSpace(step.Run) == "" || len(settings.RouteTargets) != 0) {
+			return rawPreset{}, fmt.Errorf("step %s: revision_gate requires a non-routing command step", step.Name)
+		}
 		if step.Gate.set && step.Trigger.set {
 			return rawPreset{}, fmt.Errorf("step %s: gate cannot be combined with trigger", step.Name)
 		}
@@ -1303,6 +1308,7 @@ func buildRawPreset(name string, settings presetYAML, agents map[string]harness.
 			after:             step.After,
 			run:               run,
 			hasCommand:        hasCommand,
+			revisionGate:      step.RevisionGate,
 			gate:              gate,
 			trigger:           trigger,
 			timeoutMillis:     stepTimeout.Milliseconds(),
@@ -1463,6 +1469,7 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 						existing.trigger = nil
 						existing.run = ""
 						existing.hasCommand = false
+						existing.revisionGate = false
 						existing.timeoutMillis = 0
 						existing.idleTimeoutMillis = 0
 						existing.harness = ""
@@ -1496,6 +1503,7 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 						existing.gate = nil
 						existing.run = ""
 						existing.hasCommand = false
+						existing.revisionGate = false
 						existing.timeoutMillis = 0
 						existing.idleTimeoutMillis = 0
 						existing.harness = ""
@@ -1506,6 +1514,7 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 					existing.trigger = nil
 					existing.run = override.run
 					existing.hasCommand = true
+					existing.revisionGate = override.revisionGate
 					if override.timeoutMillis > 0 {
 						existing.timeoutMillis = override.timeoutMillis
 					}
@@ -1663,6 +1672,7 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 			steps[i] = runner.Step{
 				Name:              step.name,
 				Run:               step.run,
+				RevisionGate:      step.revisionGate,
 				TimeoutMillis:     step.timeoutMillis,
 				IdleTimeoutMillis: idleTimeoutMillis,
 				Harness:           effHarness,

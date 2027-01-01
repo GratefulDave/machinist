@@ -766,37 +766,41 @@ func normalizeGateReason(reason string) string {
 	return strings.TrimSpace(truncateUTF8(reason, maxGateReasonBytes))
 }
 
-func decodeGateReason(w http.ResponseWriter, r *http.Request) (string, bool) {
+type gateDecisionRequest struct {
+	Reason string `json:"reason"`
+	RunID  string `json:"run_id"`
+}
+
+func decodeGateReason(w http.ResponseWriter, r *http.Request) (gateDecisionRequest, bool) {
 	if r.Body == nil {
-		return "", true
+		return gateDecisionRequest{}, true
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
-		return "", false
+		return gateDecisionRequest{}, false
 	}
 	if len(bytes.TrimSpace(body)) == 0 {
-		return "", true
+		return gateDecisionRequest{}, true
 	}
 	if !hasBearerHeader(r) {
 		mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		if err != nil || mediaType != "application/json" {
 			writeError(w, http.StatusUnsupportedMediaType, errors.New("Content-Type must be application/json"))
-			return "", false
+			return gateDecisionRequest{}, false
 		}
 	}
-	var request struct {
-		Reason string `json:"reason"`
-	}
+	var request gateDecisionRequest
 	if err := json.Unmarshal(body, &request); err != nil {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
-		return "", false
+		return gateDecisionRequest{}, false
 	}
-	return normalizeGateReason(request.Reason), true
+	request.Reason = normalizeGateReason(request.Reason)
+	return request, true
 }
 
-func (s *Server) approveGate(ctx context.Context, id, by, reason string) (tickets.Ticket, error) {
+func (s *Server) approveGate(ctx context.Context, id, by, reason string, expectedRun ...string) (tickets.Ticket, error) {
 	existing, err := s.store.Ticket(ctx, id)
 	if err != nil {
 		return tickets.Ticket{}, err
@@ -823,14 +827,21 @@ func (s *Server) approveGate(ctx context.Context, id, by, reason string) (ticket
 	if gateIdx < 0 {
 		return tickets.Ticket{}, fmt.Errorf("%w: gate step %q is no longer in pipeline %q; cancel this job instead", errGateUnresumable, gateStep, existing.Agent)
 	}
-	if preset.Steps[gateIdx].Gate == nil {
-		return tickets.Ticket{}, fmt.Errorf("%w: step %q in pipeline %q is no longer a gate; cancel this job instead", errGateUnresumable, gateStep, existing.Agent)
+	nextStep := gateStep
+	if existing.Gate.RunID != "" {
+		if !preset.Steps[gateIdx].RevisionGate {
+			return tickets.Ticket{}, fmt.Errorf("%w: step %q in pipeline %q is no longer a revision gate; cancel this job instead", errGateUnresumable, gateStep, existing.Agent)
+		}
+	} else {
+		if preset.Steps[gateIdx].Gate == nil {
+			return tickets.Ticket{}, fmt.Errorf("%w: step %q in pipeline %q is no longer a gate; cancel this job instead", errGateUnresumable, gateStep, existing.Agent)
+		}
+		if gateIdx+1 >= len(preset.Steps) {
+			return tickets.Ticket{}, fmt.Errorf("%w: gate step %q has no following step in pipeline %q; cancel this job instead", errGateUnresumable, gateStep, existing.Agent)
+		}
+		nextStep = preset.Steps[gateIdx+1].Name
 	}
-	if gateIdx+1 >= len(preset.Steps) {
-		return tickets.Ticket{}, fmt.Errorf("%w: gate step %q has no following step in pipeline %q; cancel this job instead", errGateUnresumable, gateStep, existing.Agent)
-	}
-	nextStep := preset.Steps[gateIdx+1].Name
-	ticket, err := s.store.ApproveGate(ctx, id, by, reason, nextStep)
+	ticket, err := s.store.ApproveGate(ctx, id, by, reason, nextStep, expectedRun...)
 	if err != nil {
 		return tickets.Ticket{}, err
 	}
@@ -840,8 +851,8 @@ func (s *Server) approveGate(ctx context.Context, id, by, reason string) (ticket
 	return ticket, nil
 }
 
-func (s *Server) denyGate(ctx context.Context, id, by, reason string) (tickets.Ticket, error) {
-	ticket, err := s.store.DenyGate(ctx, id, by, reason)
+func (s *Server) denyGate(ctx context.Context, id, by, reason string, expectedRun ...string) (tickets.Ticket, error) {
+	ticket, err := s.store.DenyGate(ctx, id, by, reason, expectedRun...)
 	if err != nil {
 		return tickets.Ticket{}, err
 	}
@@ -852,11 +863,11 @@ func (s *Server) denyGate(ctx context.Context, id, by, reason string) (tickets.T
 }
 
 func (s *Server) approveTicket(w http.ResponseWriter, r *http.Request, tokenName string) {
-	reason, ok := decodeGateReason(w, r)
+	request, ok := decodeGateReason(w, r)
 	if !ok {
 		return
 	}
-	ticket, err := s.approveGate(r.Context(), r.PathValue("id"), tokenName, reason)
+	ticket, err := s.approveGate(r.Context(), r.PathValue("id"), tokenName, request.Reason, request.RunID)
 	if err != nil {
 		writeTicketError(w, err)
 		return
@@ -867,11 +878,11 @@ func (s *Server) approveTicket(w http.ResponseWriter, r *http.Request, tokenName
 }
 
 func (s *Server) denyTicket(w http.ResponseWriter, r *http.Request, tokenName string) {
-	reason, ok := decodeGateReason(w, r)
+	request, ok := decodeGateReason(w, r)
 	if !ok {
 		return
 	}
-	ticket, err := s.denyGate(r.Context(), r.PathValue("id"), tokenName, reason)
+	ticket, err := s.denyGate(r.Context(), r.PathValue("id"), tokenName, request.Reason, request.RunID)
 	if err != nil {
 		writeTicketError(w, err)
 		return

@@ -230,7 +230,7 @@ func stepEnvironment(options WorkspaceOptions, workspace Workspace) ([]string, e
 
 func reservedStepIdentifier(name string) bool {
 	switch name {
-	case "MACHINIST_AGENT", "MACHINIST_JOB_ID", "MACHINIST_RUN_ID", "MACHINIST_PROCESS_OWNER", CloudLauncherEnv, CloudLeaseEnv:
+	case "MACHINIST_AGENT", "MACHINIST_JOB_ID", "MACHINIST_RUN_ID", "MACHINIST_PROCESS_OWNER", CloudLauncherEnv, CloudLeaseEnv, revisionContinuationEnv:
 		return true
 	default:
 		return false
@@ -282,6 +282,7 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 		checkoutIdx = stepIndex(request.Steps, "checkout")
 	}
 	restored := false
+	var executedRevision bool
 	deadline := time.Now().Add(time.Duration(request.TimeoutMillis) * time.Millisecond)
 	var cloudUnavailableMarker string
 	if slices.ContainsFunc(workspace.Environment, func(entry string) bool { return strings.HasPrefix(entry, CloudLauncherEnv+"=") }) {
@@ -399,6 +400,7 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 		stderr := &lastLine{}
 		stopWatching := watchAgents(workspace.Control, log)
 		result, err := runStep(ctx, request, step, workspace, dataDirectory, log, time.Until(deadline), stderr)
+		executedRevision = executedRevision || step.RevisionGate
 		stopReplacing()
 		stopWatching()
 		if result.State == "" {
@@ -421,6 +423,31 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 		entry.State = string(result.State)
 		entry.DurationMillis = result.DurationMillis
 		stepUsage(workspace.Control, entry)
+		if step.RevisionGate && result.State == StateFailed && result.ExitCode == revisionGateExitCode && ctx.Err() == nil {
+			checkpoint, pauseErr := captureRevisionCheckpoint(ctx, workspace, request, step.Name)
+			if pauseErr == nil {
+				details := checkpoint.ControlFiles[protocol.ReviewRoundsFile]
+				var rounds []json.RawMessage
+				var previous *protocol.Checkpoint
+				if request.ResumeFromStep == step.Name && request.Checkpoint != nil && request.Checkpoint.Revision {
+					previous = request.Checkpoint
+				}
+				rounds, pauseErr = ValidateRevisionCheckpoint(checkpoint, previous, step.Name, details)
+				if pauseErr == nil {
+					entry.State = protocol.StageWaiting
+					output.State = StateWaiting
+					output.GateStep = step.Name
+					output.GateDetails = details
+					output.Checkpoint = checkpoint
+					output.Report = &protocol.Report{
+						Outcome: protocol.OutcomeNoChange, Summary: protocol.RevisionGateMessage, ReviewRounds: rounds,
+						Gate: &protocol.RevisionGateReport{Kind: protocol.RevisionGateKind, RunID: request.RunID, Step: step.Name, Message: protocol.RevisionGateMessage, Details: details},
+					}
+					break
+				}
+			}
+			err = fmt.Errorf("cannot pause for more review rounds: %w", pauseErr)
+		}
 		if result.State != StateSucceeded {
 			output.State = result.State
 			output.FailedStep = step.Name
@@ -461,6 +488,16 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 		output.Report, err = finalReport(workspace.Control)
 		if err != nil {
 			output.State, output.Error = StateFailed, err.Error()
+		}
+	}
+	if executedRevision && output.State != StateWaiting {
+		if rounds, roundsErr := readRevisionRounds(workspace.Control); roundsErr == nil {
+			if output.Report == nil && output.State == StateSucceeded {
+				output.Report = &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Review completed."}
+			}
+			if output.Report != nil {
+				output.Report.ReviewRounds = rounds
+			}
 		}
 	}
 	if err := log.close(); err != nil && output.Error == "" {
@@ -724,8 +761,12 @@ func runStep(ctx context.Context, request RunRequest, step Step, workspace Works
 	if err := log.append("step.started", "", "name="+step.Name); err != nil {
 		return Result{}, err
 	}
+	environment := stepOverrideEnvironment(workspace.Environment, step)
+	if step.RevisionGate && request.ResumeFromStep == step.Name && request.Checkpoint != nil && request.Checkpoint.Revision {
+		environment = append(environment, revisionContinuationEnv+"=1")
+	}
 	return Execute(ctx, Options{
-		Environment:   stepOverrideEnvironment(workspace.Environment, step),
+		Environment:   environment,
 		Prompt:        request.Prompt,
 		RunID:         request.RunID,
 		Command:       Command{Name: step.Name, Args: []string{"sh", "-e", "-c", step.Run}, Timeout: timeout, IdleTimeout: idle, ActivityFile: filepath.Join(workspace.Control, harness.ActivityFile)},

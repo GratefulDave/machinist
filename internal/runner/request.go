@@ -33,6 +33,7 @@ type Step struct {
 	Run               string   `json:"run,omitempty"`
 	Gate              *Gate    `json:"gate,omitempty"`
 	Trigger           *Trigger `json:"trigger,omitempty"`
+	RevisionGate      bool     `json:"revision_gate,omitempty"`
 	TimeoutMillis     int64    `json:"timeout_millis,omitempty"`
 	IdleTimeoutMillis int64    `json:"idle_timeout_millis,omitempty"`
 	Harness           string   `json:"harness,omitempty"`

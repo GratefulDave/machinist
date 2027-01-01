@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -20,7 +21,24 @@ type Report struct {
 	Outcome    string `json:"outcome"`
 	Summary    string `json:"summary"`
 	FailedStep string `json:"failed_step,omitempty"`
+	Gate         *RevisionGateReport `json:"gate,omitempty"`
+	ReviewRounds []json.RawMessage   `json:"review_rounds,omitempty"`
 }
+
+// RevisionGateReport preserves a paused revision decision with its originating run.
+type RevisionGateReport struct {
+	Kind    string `json:"kind"`
+	RunID   string `json:"run_id"`
+	Step    string `json:"step"`
+	Message string `json:"message"`
+	Details string `json:"details"`
+}
+
+const (
+	RevisionGateKind = "revision"
+	RevisionGateMessage = "Review findings remain after two rounds."
+	ReviewRoundsFile = "review-rounds.json"
+)
 
 func (r Report) Validate() error {
 	switch r.Outcome {

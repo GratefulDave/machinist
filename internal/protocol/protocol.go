@@ -94,6 +94,7 @@ var CheckpointControlFiles = []string{
 // pauses at a gate, bounded to MaxPatchBytes in total payload size.
 type Checkpoint struct {
 	FailedStep   string            `json:"failed_step"`
+	Revision     bool              `json:"revision,omitempty"` // Patch is an exact Git bundle, not a mail patch.
 	HeadSHA      string            `json:"head_sha,omitempty"`
 	BaseRef      string            `json:"base_ref,omitempty"`
 	BaseSHA      string            `json:"base_sha,omitempty"`

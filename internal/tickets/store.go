@@ -355,6 +355,8 @@ type Ticket struct {
 
 // Gate is the persisted approval-gate state and decision history on a ticket.
 type Gate struct {
+	Kind         string     `json:"kind,omitempty"`
+	RunID        string     `json:"run_id,omitempty"`
 	Step         string     `json:"step,omitempty"`
 	Message      string     `json:"message,omitempty"`
 	Details      string     `json:"details,omitempty"`
@@ -682,7 +684,7 @@ func openSQLite(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	if err = addColumns(db, "run_checkpoints", "base_ref TEXT NOT NULL DEFAULT ''", "base_sha TEXT NOT NULL DEFAULT ''"); err != nil {
+	if err = addColumns(db, "run_checkpoints", "base_ref TEXT NOT NULL DEFAULT ''", "base_sha TEXT NOT NULL DEFAULT ''", "revision BOOLEAN NOT NULL DEFAULT FALSE"); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -700,6 +702,7 @@ func openSQLite(path string) (*Store, error) {
 	}
 	if err = addColumns(db, "tickets",
 		"gate_step TEXT NOT NULL DEFAULT ''",
+		"gate_run_id TEXT NOT NULL DEFAULT ''",
 		"gate_message TEXT NOT NULL DEFAULT ''",
 		"gate_details TEXT NOT NULL DEFAULT ''",
 		"gate_waiting_since TEXT",
@@ -879,9 +882,9 @@ func decodeVars(raw string) (map[string]string, error) {
 	return vars, nil
 }
 
-const ticketColumns = `id,source,origin,source_url,repo,COALESCE(base_branch,''),issue_number,title,state,agent,COALESCE(harness,''),COALESCE(model,''),COALESCE(runs_on,''),COALESCE(vars,''),pr_number,COALESCE(previous_pr_number,0),created_by,human_commits,merged_at,created_at,updated_at,COALESCE(pr_state,''),pr_state_at,COALESCE(shipping,''),COALESCE(merge_gate_decision,''),COALESCE(merge_gate_risk,''),COALESCE(merge_gate_reason,''),COALESCE(steward_retries,0),COALESCE(gate_step,''),COALESCE(gate_message,''),COALESCE(gate_details,''),gate_waiting_since,gate_timeout_at,COALESCE(gate_decided_by,''),gate_decided_at,COALESCE(gate_decision,''),COALESCE(gate_reason,''),remaining_timeout_ms,COALESCE(parent_ticket_id,''),COALESCE(merge_sha,''),COALESCE(merge_hold,''),COALESCE(ci,''),COALESCE(merged_in,0)`
+const ticketColumns = `id,source,origin,source_url,repo,COALESCE(base_branch,''),issue_number,title,state,agent,COALESCE(harness,''),COALESCE(model,''),COALESCE(runs_on,''),COALESCE(vars,''),pr_number,COALESCE(previous_pr_number,0),created_by,human_commits,merged_at,created_at,updated_at,COALESCE(pr_state,''),pr_state_at,COALESCE(shipping,''),COALESCE(merge_gate_decision,''),COALESCE(merge_gate_risk,''),COALESCE(merge_gate_reason,''),COALESCE(steward_retries,0),COALESCE(gate_step,''),COALESCE(gate_message,''),COALESCE(gate_details,''),gate_waiting_since,gate_timeout_at,COALESCE(gate_decided_by,''),gate_decided_at,COALESCE(gate_decision,''),COALESCE(gate_reason,''),remaining_timeout_ms,COALESCE(parent_ticket_id,''),COALESCE(merge_sha,''),COALESCE(merge_hold,''),COALESCE(ci,''),COALESCE(merged_in,0),gate_run_id`
 
-const ticketColumnsT = `t.id,t.source,t.origin,t.source_url,t.repo,COALESCE(t.base_branch,''),t.issue_number,t.title,t.state,t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),COALESCE(t.runs_on,''),COALESCE(t.vars,''),t.pr_number,COALESCE(t.previous_pr_number,0),t.created_by,t.human_commits,t.merged_at,t.created_at,t.updated_at,COALESCE(t.pr_state,''),t.pr_state_at,COALESCE(t.shipping,''),COALESCE(t.merge_gate_decision,''),COALESCE(t.merge_gate_risk,''),COALESCE(t.merge_gate_reason,''),COALESCE(t.steward_retries,0),COALESCE(t.gate_step,''),COALESCE(t.gate_message,''),COALESCE(t.gate_details,''),t.gate_waiting_since,t.gate_timeout_at,COALESCE(t.gate_decided_by,''),t.gate_decided_at,COALESCE(t.gate_decision,''),COALESCE(t.gate_reason,''),t.remaining_timeout_ms,COALESCE(t.parent_ticket_id,''),COALESCE(t.merge_sha,''),COALESCE(t.merge_hold,''),COALESCE(t.ci,''),COALESCE(t.merged_in,0)`
+const ticketColumnsT = `t.id,t.source,t.origin,t.source_url,t.repo,COALESCE(t.base_branch,''),t.issue_number,t.title,t.state,t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),COALESCE(t.runs_on,''),COALESCE(t.vars,''),t.pr_number,COALESCE(t.previous_pr_number,0),t.created_by,t.human_commits,t.merged_at,t.created_at,t.updated_at,COALESCE(t.pr_state,''),t.pr_state_at,COALESCE(t.shipping,''),COALESCE(t.merge_gate_decision,''),COALESCE(t.merge_gate_risk,''),COALESCE(t.merge_gate_reason,''),COALESCE(t.steward_retries,0),COALESCE(t.gate_step,''),COALESCE(t.gate_message,''),COALESCE(t.gate_details,''),t.gate_waiting_since,t.gate_timeout_at,COALESCE(t.gate_decided_by,''),t.gate_decided_at,COALESCE(t.gate_decision,''),COALESCE(t.gate_reason,''),t.remaining_timeout_ms,COALESCE(t.parent_ticket_id,''),COALESCE(t.merge_sha,''),COALESCE(t.merge_hold,''),COALESCE(t.ci,''),COALESCE(t.merged_in,0),t.gate_run_id`
 
 type scanner interface{ Scan(...any) error }
 
@@ -891,9 +894,9 @@ func scanTicketWithPrefix(row scanner, prefix ...any) (Ticket, error) {
 	var merged, prStateAt, gateWaitingSince, gateTimeoutAt, gateDecidedAt sql.NullString
 	var runsOn, rawVars, created, updated, mergeHold, ci string
 	var gate Gate
-	dest := make([]any, 0, len(prefix)+43)
+	dest := make([]any, 0, len(prefix)+44)
 	dest = append(dest, prefix...)
-	dest = append(dest, &ticket.ID, &ticket.Source, &ticket.Origin, &ticket.SourceURL, &ticket.Repo, &ticket.BaseBranch, &issue, &ticket.Title, &ticket.State, &ticket.Agent, &ticket.Harness, &ticket.Model, &runsOn, &rawVars, &pr, &ticket.PreviousPRNumber, &ticket.CreatedBy, &commits, &merged, &created, &updated, &ticket.PRState, &prStateAt, &ticket.Shipping, &ticket.MergeGateDecision, &ticket.MergeGateRisk, &ticket.MergeGateReason, &ticket.StewardRetries, &gate.Step, &gate.Message, &gate.Details, &gateWaitingSince, &gateTimeoutAt, &gate.DecidedBy, &gateDecidedAt, &gate.Decision, &gate.Reason, &remainingTimeout, &ticket.ParentTicketID, &ticket.MergeSHA, &mergeHold, &ci, &ticket.MergedIn)
+	dest = append(dest, &ticket.ID, &ticket.Source, &ticket.Origin, &ticket.SourceURL, &ticket.Repo, &ticket.BaseBranch, &issue, &ticket.Title, &ticket.State, &ticket.Agent, &ticket.Harness, &ticket.Model, &runsOn, &rawVars, &pr, &ticket.PreviousPRNumber, &ticket.CreatedBy, &commits, &merged, &created, &updated, &ticket.PRState, &prStateAt, &ticket.Shipping, &ticket.MergeGateDecision, &ticket.MergeGateRisk, &ticket.MergeGateReason, &ticket.StewardRetries, &gate.Step, &gate.Message, &gate.Details, &gateWaitingSince, &gateTimeoutAt, &gate.DecidedBy, &gateDecidedAt, &gate.Decision, &gate.Reason, &remainingTimeout, &ticket.ParentTicketID, &ticket.MergeSHA, &mergeHold, &ci, &ticket.MergedIn, &gate.RunID)
 	if err := row.Scan(dest...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Ticket{}, ErrNotFound
@@ -917,6 +920,9 @@ func scanTicketWithPrefix(row scanner, prefix ...any) (Ticket, error) {
 	gate.WaitingSince = parseTime(gateWaitingSince)
 	gate.TimeoutAt = parseTime(gateTimeoutAt)
 	gate.DecidedAt = parseTime(gateDecidedAt)
+	if gate.RunID != "" {
+		gate.Kind = protocol.RevisionGateKind
+	}
 	if !gate.isEmpty() {
 		ticket.Gate = &gate
 	}
@@ -1054,8 +1060,8 @@ func (s *Store) RunPatch(ctx context.Context, runID string) ([]byte, error) {
 func loadRunCheckpoint(ctx context.Context, q querier, runID string) (*protocol.Checkpoint, error) {
 	var cp protocol.Checkpoint
 	var controlJSON string
-	err := q.QueryRowContext(ctx, `SELECT COALESCE(failed_step,''),COALESCE(head_sha,''),COALESCE(base_ref,''),COALESCE(base_sha,''),patch,worktree,COALESCE(control_files,'') FROM run_checkpoints WHERE run=?`, runID).
-		Scan(&cp.FailedStep, &cp.HeadSHA, &cp.BaseRef, &cp.BaseSHA, &cp.Patch, &cp.Worktree, &controlJSON)
+	err := q.QueryRowContext(ctx, `SELECT COALESCE(failed_step,''),COALESCE(head_sha,''),COALESCE(base_ref,''),COALESCE(base_sha,''),patch,worktree,COALESCE(control_files,''),revision FROM run_checkpoints WHERE run=?`, runID).
+		Scan(&cp.FailedStep, &cp.HeadSHA, &cp.BaseRef, &cp.BaseSHA, &cp.Patch, &cp.Worktree, &controlJSON, &cp.Revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -1856,7 +1862,7 @@ func activeState(state string) bool {
 // checkpoint. It returns ErrNotWaiting when the ticket is not waiting,
 // ErrInvalidResumeStep when nextStep is empty, or ErrNoCheckpoint when no
 // resumable checkpoint exists.
-func (s *Store) ApproveGate(ctx context.Context, ticketID, by, reason, nextStep string) (Ticket, error) {
+func (s *Store) ApproveGate(ctx context.Context, ticketID, by, reason, nextStep string, expectedRun ...string) (Ticket, error) {
 	nextStep = strings.TrimSpace(nextStep)
 	if nextStep == "" {
 		return Ticket{}, ErrInvalidResumeStep
@@ -1870,12 +1876,16 @@ func (s *Store) ApproveGate(ctx context.Context, ticketID, by, reason, nextStep 
 		if err != nil {
 			return err
 		}
-		if ticket.State != StateWaiting {
+		if !matchesWaitingGate(ticket, expectedRun) {
 			return ErrNotWaiting
 		}
-		checkpointRunID, _, err := latestCheckpoint(ctx, tx, ticketID)
+		checkpointRunID, checkpoint, err := latestCheckpoint(ctx, tx, ticketID)
 		if err != nil {
 			return err
+		}
+		if ticket.Gate != nil && ticket.Gate.RunID != "" &&
+			(!checkpoint.Revision || checkpointRunID != ticket.Gate.RunID || checkpoint.FailedStep != ticket.Gate.Step || nextStep != ticket.Gate.Step) {
+			return ErrNotWaiting
 		}
 		now := s.now()
 		comment := "Approved gate."
@@ -1894,7 +1904,7 @@ func (s *Store) ApproveGate(ctx context.Context, ticketID, by, reason, nextStep 
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE tickets SET
 			state=?,resume_from_step=?,resume_checkpoint_run=?,
-			gate_step='',gate_message='',gate_details='',gate_waiting_since=NULL,gate_timeout_at=NULL,
+			gate_step='',gate_run_id='',gate_message='',gate_details='',gate_waiting_since=NULL,gate_timeout_at=NULL,
 			gate_decided_by=?,gate_decided_at=?,gate_decision=?,gate_reason=?,
 			updated_at=? WHERE id=?`,
 			StateWorking, nextStep, checkpointRunID,
@@ -1911,9 +1921,23 @@ func (s *Store) ApproveGate(ctx context.Context, ticketID, by, reason, nextStep 
 	return updated, err
 }
 
+func matchesWaitingGate(ticket Ticket, expectedRun []string) bool {
+	if ticket.State != StateWaiting {
+		return false
+	}
+	current := ""
+	if ticket.Gate != nil {
+		current = ticket.Gate.RunID
+	}
+	if len(expectedRun) == 0 {
+		return current == ""
+	}
+	return len(expectedRun) == 1 && expectedRun[0] == current
+}
+
 // DenyGate denies a ticket waiting at a human approval gate, recording the
 // decision and transitioning the ticket to StateCancelled.
-func (s *Store) DenyGate(ctx context.Context, ticketID, by, reason string) (Ticket, error) {
+func (s *Store) DenyGate(ctx context.Context, ticketID, by, reason string, expectedRun ...string) (Ticket, error) {
 	by = strings.TrimSpace(by)
 	reason = strings.TrimSpace(reason)
 
@@ -1923,7 +1947,7 @@ func (s *Store) DenyGate(ctx context.Context, ticketID, by, reason string) (Tick
 		if err != nil {
 			return err
 		}
-		if ticket.State != StateWaiting {
+		if !matchesWaitingGate(ticket, expectedRun) {
 			return ErrNotWaiting
 		}
 		now := s.now()
@@ -2334,11 +2358,12 @@ func applyTransition(ctx context.Context, q querier, ticket Ticket, transition T
 		}
 	}
 	if transition.State == StateWaiting {
-		var step, message, details string
+		var step, message, details, gateRunID string
 		waitingSince := stamp(now)
 		var timeoutAt any
 		if transition.Gate != nil {
 			step = transition.Gate.Step
+			gateRunID = transition.Gate.RunID
 			message = transition.Gate.Message
 			details = transition.Gate.Details
 			if transition.Gate.WaitingSince != nil {
@@ -2348,13 +2373,13 @@ func applyTransition(ctx context.Context, q querier, ticket Ticket, transition T
 				timeoutAt = stamp(*transition.Gate.TimeoutAt)
 			}
 		}
-		if _, err := q.ExecContext(ctx, `UPDATE tickets SET gate_step=?,gate_message=?,gate_details=?,gate_waiting_since=?,gate_timeout_at=?,gate_decided_by='',gate_decided_at=NULL,gate_decision='',gate_reason=? WHERE id=?`,
-			step, message, details, waitingSince, timeoutAt, "", ticket.ID); err != nil {
+		if _, err := q.ExecContext(ctx, `UPDATE tickets SET gate_step=?,gate_run_id=?,gate_message=?,gate_details=?,gate_waiting_since=?,gate_timeout_at=?,gate_decided_by='',gate_decided_at=NULL,gate_decision='',gate_reason=? WHERE id=?`,
+			step, gateRunID, message, details, waitingSince, timeoutAt, "", ticket.ID); err != nil {
 			return err
 		}
 	} else {
 		if ticket.State == StateWaiting {
-			if _, err := q.ExecContext(ctx, `UPDATE tickets SET gate_step='',gate_message='',gate_details='',gate_waiting_since=NULL,gate_timeout_at=NULL WHERE id=?`, ticket.ID); err != nil {
+			if _, err := q.ExecContext(ctx, `UPDATE tickets SET gate_step='',gate_run_id='',gate_message='',gate_details='',gate_waiting_since=NULL,gate_timeout_at=NULL WHERE id=?`, ticket.ID); err != nil {
 				return err
 			}
 		}
@@ -2820,8 +2845,8 @@ func (s *Store) CompleteRun(ctx context.Context, completion RunCompletion, decid
 				}
 				controlJSON = string(body)
 			}
-			if _, err = tx.ExecContext(ctx, `INSERT INTO run_checkpoints(run,failed_step,head_sha,base_ref,base_sha,patch,worktree,control_files) VALUES(?,?,?,?,?,?,?,?)`,
-				run.ID, completion.Checkpoint.FailedStep, completion.Checkpoint.HeadSHA, completion.Checkpoint.BaseRef, completion.Checkpoint.BaseSHA, completion.Checkpoint.Patch, completion.Checkpoint.Worktree, controlJSON); err != nil {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO run_checkpoints(run,failed_step,head_sha,base_ref,base_sha,patch,worktree,control_files,revision) VALUES(?,?,?,?,?,?,?,?,?)`,
+				run.ID, completion.Checkpoint.FailedStep, completion.Checkpoint.HeadSHA, completion.Checkpoint.BaseRef, completion.Checkpoint.BaseSHA, completion.Checkpoint.Patch, completion.Checkpoint.Worktree, controlJSON, completion.Checkpoint.Revision); err != nil {
 				return err
 			}
 		}

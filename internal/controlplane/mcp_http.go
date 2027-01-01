@@ -189,11 +189,12 @@ var mcpTools = []mcpTool{
 	},
 	{
 		Name:        "approve_job",
-		Description: "Approve a job waiting at a human approval gate so it resumes from the next step.",
+		Description: "Approve a job waiting at a human approval gate. A revision gate authorizes two more review rounds.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"id":     map[string]any{"type": "string", "description": "Job ID waiting at a gate (e.g. t_...)."},
+				"run_id": map[string]any{"type": "string", "description": "Exact paused run ID, required for a revision gate."},
 				"reason": map[string]any{"type": "string", "description": "Optional approval note (trimmed and capped to 1024 bytes)."},
 			},
 			"required":             []string{"id"},
@@ -209,6 +210,7 @@ var mcpTools = []mcpTool{
 			"type": "object",
 			"properties": map[string]any{
 				"id":     map[string]any{"type": "string", "description": "Job ID waiting at a gate (e.g. t_...)."},
+				"run_id": map[string]any{"type": "string", "description": "Exact paused run ID, required for a revision gate."},
 				"reason": map[string]any{"type": "string", "description": "Optional denial reason (trimmed and capped to 1024 bytes)."},
 			},
 			"required":             []string{"id"},
@@ -997,10 +999,10 @@ func (s *Server) mcpDenyJob(r *http.Request, auth tickets.TokenAuth, raw []byte)
 	return s.mcpDecideGate(r, auth, raw, "gate.denied", s.denyGate)
 }
 
-func (s *Server) mcpDecideGate(r *http.Request, auth tickets.TokenAuth, raw []byte, auditEvent string, decide func(context.Context, string, string, string) (tickets.Ticket, error)) (any, error) {
+func (s *Server) mcpDecideGate(r *http.Request, auth tickets.TokenAuth, raw []byte, auditEvent string, decide func(context.Context, string, string, string, ...string) (tickets.Ticket, error)) (any, error) {
 	var args struct {
-		ID     string `json:"id"`
-		Reason string `json:"reason"`
+		ID string `json:"id"`
+		gateDecisionRequest
 	}
 	if err := decodeMCPArgs(raw, &args); err != nil {
 		return nil, err
@@ -1011,7 +1013,7 @@ func (s *Server) mcpDecideGate(r *http.Request, auth tickets.TokenAuth, raw []by
 	}
 	reason := normalizeGateReason(args.Reason)
 	ctx := r.Context()
-	ticket, err := decide(ctx, id, auth.Name, reason)
+	ticket, err := decide(ctx, id, auth.Name, reason, args.RunID)
 	if errors.Is(err, tickets.ErrNotFound) {
 		return nil, fmt.Errorf("job %q not found", id)
 	}

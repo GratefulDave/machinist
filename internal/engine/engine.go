@@ -627,6 +627,9 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 	var checkpoint *protocol.Checkpoint
 	if claim.Run.ResumeFromStep != "" {
 		checkpoint, err = e.Store.RunCheckpoint(ctx, claim.Run.CheckpointRunID)
+		if err == nil && checkpoint.Revision && !isRevisionStep(cfg.factory, preset.Name, claim.Run.ResumeFromStep) {
+			err = errors.New("approved revision step is no longer configured")
+		}
 		if err != nil {
 			message := "Machinist could not load the saved checkpoint for this run."
 			return nil, e.completeRun(ctx, tickets.RunCompletion{RunID: claim.Run.ID, Status: tickets.RunFailed}, func(tickets.Ticket, string) tickets.Transition {
@@ -794,10 +797,20 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 	}
 	runStatus := completion.State
 	checkpoint := completion.Checkpoint
+	if checkpoint != nil && checkpoint.Revision && runStatus != tickets.RunWaiting {
+		checkpoint = nil
+	}
+	if report != nil && report.Gate != nil {
+		copied := *report
+		copied.Gate = nil
+		report = &copied
+	}
 	var remainingTimeoutMillis *int64
 	var gateStepName string
 	var gate *runner.Gate
 	var automationNoTimeout bool
+	var revisionGate bool
+	var invalidRevision error
 	if completion.State == tickets.RunWaiting {
 		gateStepName = completion.GateStep
 		if gateStepName == "" && completion.Checkpoint != nil {
@@ -815,11 +828,38 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 			return err
 		}
 		gate = lookupGateIn(runFac, loadedTicket.Agent, gateStepName)
-		if loadedTicket.Automation() && (gate == nil || gate.TimeoutMillis <= 0) {
+		revisionGate = isRevisionStep(runFac, loadedTicket.Agent, gateStepName)
+		if revisionGate {
+			var prior *protocol.Checkpoint
+			if loadedRun.ResumeFromStep == gateStepName {
+				prior, err = e.Store.RunCheckpoint(ctx, loadedRun.CheckpointRunID)
+				if err != nil {
+					return err
+				}
+				if !prior.Revision {
+					prior = nil
+				}
+			}
+			rounds, validationErr := runner.ValidateRevisionCheckpoint(checkpoint, prior, gateStepName, completion.GateDetails)
+			invalidRevision = validationErr
+			if invalidRevision == nil {
+				report = &protocol.Report{
+					Outcome: protocol.OutcomeNoChange, Summary: protocol.RevisionGateMessage, ReviewRounds: rounds,
+					Gate: &protocol.RevisionGateReport{Kind: protocol.RevisionGateKind, RunID: runID, Step: gateStepName, Message: protocol.RevisionGateMessage, Details: completion.GateDetails},
+				}
+			}
+		} else if checkpoint != nil && checkpoint.Revision {
+			invalidRevision = errors.New("the configured pipeline has no such revision gate")
+		}
+		if invalidRevision != nil {
+			runStatus, checkpoint = tickets.RunFailed, nil
+			reason = "Cannot pause for more review rounds: " + invalidRevision.Error()
+			report = &protocol.Report{Outcome: protocol.OutcomeFailed, Summary: reason, FailedStep: gateStepName}
+		} else if !revisionGate && loadedTicket.Automation() && (gate == nil || gate.TimeoutMillis <= 0) {
 			automationNoTimeout = true
 			runStatus = tickets.RunFailed
 			checkpoint = nil
-		} else {
+		} else if !revisionGate {
 			remainingTimeoutMillis = e.remainingBudgetMillisFor(loadedRun, loadedTicket)
 		}
 	}
@@ -851,7 +891,7 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 		runReport = reached(report, pr)
 	}
 	failedStep := completion.FailedStep
-	if automationNoTimeout {
+	if automationNoTimeout || invalidRevision != nil {
 		failedStep = gateStepName
 	} else if runStatus == tickets.RunFailed || runStatus == tickets.RunTimedOut {
 		if failedStep == "" && completion.Checkpoint != nil {
@@ -904,7 +944,11 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 				Details:      completion.GateDetails,
 				WaitingSince: &waitingSince,
 			}
-			if gate != nil {
+			if revisionGate {
+				gateInfo.Kind = protocol.RevisionGateKind
+				gateInfo.RunID = runID
+				gateInfo.Message = protocol.RevisionGateMessage
+			} else if gate != nil {
 				gateInfo.Message = gate.Message
 				if gate.TimeoutMillis > 0 {
 					timeoutAt := now.Add(time.Duration(gate.TimeoutMillis) * time.Millisecond)
@@ -1207,6 +1251,16 @@ func buildChildVars(parentVars map[string]string, targetPreset factory.Preset, o
 		return nil
 	}
 	return childVars
+}
+
+func isRevisionStep(fac *factory.Factory, presetName, stepName string) bool {
+	if stepName == "" || fac == nil {
+		return false
+	}
+	preset, ok := fac.Preset(presetName)
+	return ok && slices.ContainsFunc(preset.Steps, func(step runner.Step) bool {
+		return step.Name == stepName && step.RevisionGate
+	})
 }
 
 func lookupGateIn(fac *factory.Factory, presetName, stepName string) *runner.Gate {
