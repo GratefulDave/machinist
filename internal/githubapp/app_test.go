@@ -133,6 +133,42 @@ func TestTokenIsScopedToTheRunsRepository(t *testing.T) {
 	}
 }
 
+func TestReadTokenHasIndependentRepositoryAndPermissionScope(t *testing.T) {
+	app, fake := newApp(t)
+	if _, err := app.CachedToken(t.Context(), "owner/repo"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := app.ReadToken(t.Context(), "owner/repo"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := app.ReadToken(t.Context(), "owner/other"); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.tokenRequests) != 4 {
+		t.Fatalf("token requests = %d, want 4", len(fake.tokenRequests))
+	}
+	for i, want := range []string{"repo", "repo", "other"} {
+		body := fake.tokenRequests[i+1]
+		repositories, _ := json.Marshal(body["repositories"])
+		if string(repositories) != `["`+want+`"]` {
+			t.Errorf("repositories = %s", repositories)
+		}
+		permissions, _ := body["permissions"].(map[string]any)
+		if len(permissions) != 1 || permissions["contents"] != "read" {
+			t.Errorf("read permissions = %v", permissions)
+		}
+	}
+	writePermissions, _ := fake.tokenRequests[0]["permissions"].(map[string]any)
+	if writePermissions["contents"] != "write" {
+		t.Fatalf("write permissions = %v", writePermissions)
+	}
+	if _, err := app.ReadToken(t.Context(), "owner/uninstalled"); err == nil || !strings.Contains(err.Error(), "owner/uninstalled") {
+		t.Fatalf("missing installation error = %v", err)
+	}
+}
+
 func TestTokenRemembersTheInstallation(t *testing.T) {
 	app, fake := newApp(t)
 	for range 3 {

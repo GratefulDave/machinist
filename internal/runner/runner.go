@@ -627,7 +627,7 @@ func SanitizedEnvironment(environ []string) []string {
 	clean := make([]string, 0, len(environ))
 	for _, entry := range environ {
 		name, _, _ := strings.Cut(entry, "=")
-		if isRepositoryGitEnvironment(name) {
+		if isRepositoryGitEnvironment(name) || strings.HasPrefix(name, "MACHINIST_GITHUB_READ_") {
 			continue
 		}
 		clean = append(clean, entry)

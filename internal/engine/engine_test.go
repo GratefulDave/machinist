@@ -150,6 +150,85 @@ func TestAssignGivesTheRunATokenForItsRepository(t *testing.T) {
 	}
 }
 
+func TestReadCredentialsRespectClaimAndReloadPolicy(t *testing.T) {
+	e := newEngine(t)
+	e.GitHubToken = func(context.Context, string) (string, error) { return "write-token", nil }
+	e.GitHubReadToken = func(_ context.Context, repo string) (string, error) { return "read-" + repo, nil }
+	e.ReadGroups = [][]string{{"owner/repo", "owner/peer"}}
+	newTicket(t, e, "api")
+	request := assignRun(t, e)
+	if request.GitHubToken != "write-token" || len(request.GitHubReadTokens) != 1 || request.GitHubReadTokens["owner/peer"] != "read-owner/peer" {
+		t.Fatal("claim did not receive the expected scoped credentials")
+	}
+	credentials, err := e.RunCredentials(t.Context(), request.RunID)
+	if err != nil || credentials.Token != "write-token" || credentials.ReadTokens["owner/peer"] != "read-owner/peer" {
+		t.Fatalf("refresh did not return expected credentials: %v", err)
+	}
+
+	e.Reload(nil, e.Factory, e.RunTimeout, e.Handle, false, 0, e.GitHubToken, nil,
+		ReadPolicy{Token: e.GitHubReadToken, Groups: [][]string{{"owner/repo", "owner/new"}}})
+	credentials, err = e.RunCredentials(t.Context(), request.RunID)
+	if err != nil || len(credentials.ReadTokens) != 0 {
+		t.Fatalf("refresh retained revoked access or added a new peer: %v", err)
+	}
+}
+
+func TestReadCredentialsRemovedBeforeClaimCannotReturn(t *testing.T) {
+	e := newEngine(t)
+	e.GitHubToken = func(context.Context, string) (string, error) { return "primary", nil }
+	e.GitHubReadToken = func(context.Context, string) (string, error) { return "read", nil }
+	groups := [][]string{{"owner/repo", "owner/peer"}}
+	e.ReadGroups = groups
+	newTicket(t, e, "api")
+	if err := e.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	e.Reload(nil, e.Factory, e.RunTimeout, e.Handle, false, 0, e.GitHubToken, nil,
+		ReadPolicy{Token: e.GitHubReadToken})
+	request := assignRun(t, e)
+	if len(request.GitHubReadTokens) != 0 {
+		t.Fatal("claim retained removed read access")
+	}
+	e.Reload(nil, e.Factory, e.RunTimeout, e.Handle, false, 0, e.GitHubToken, nil,
+		ReadPolicy{Token: e.GitHubReadToken, Groups: groups})
+	credentials, err := e.RunCredentials(t.Context(), request.RunID)
+	if err != nil || len(credentials.ReadTokens) != 0 {
+		t.Fatalf("refresh granted access absent at claim: %v", err)
+	}
+}
+
+func TestReadCredentialRefreshFailsWithoutLeakingError(t *testing.T) {
+	e := newEngine(t)
+	e.GitHubToken = func(context.Context, string) (string, error) { return "primary", nil }
+	e.GitHubReadToken = func(context.Context, string) (string, error) { return "read", nil }
+	e.ReadGroups = [][]string{{"owner/repo", "owner/peer"}}
+	newTicket(t, e, "api")
+	request := assignRun(t, e)
+	e.GitHubReadToken = func(context.Context, string) (string, error) { return "", errors.New("secret-value") }
+	credentials, err := e.RunCredentials(t.Context(), request.RunID)
+	if err == nil || !strings.Contains(err.Error(), "owner/peer") || strings.Contains(err.Error(), "secret-value") || credentials.Token != "" || credentials.ReadTokens != nil {
+		t.Fatalf("unexpected refresh failure: %v", err)
+	}
+}
+
+func TestReadCredentialMintFailureFailsClaimWithoutLeakingError(t *testing.T) {
+	e := newEngine(t)
+	e.GitHubToken = func(context.Context, string) (string, error) { return "primary", nil }
+	e.GitHubReadToken = func(context.Context, string) (string, error) { return "", errors.New("secret-value") }
+	e.ReadGroups = [][]string{{"owner/repo", "owner/peer"}}
+	ticket := newTicket(t, e, "api")
+	if err := e.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if request, err := e.Assign(t.Context(), "runner-1", []string{"steps"}, nil, false); err != nil || request != nil {
+		t.Fatalf("claim returned request or error: %v", err)
+	}
+	message := lastMessage(t, e, ticket.ID)
+	if state(t, e, ticket.ID) != tickets.StateFailed || !strings.Contains(message, "owner/peer") || strings.Contains(message, "secret-value") {
+		t.Fatalf("claim failure message = %q", message)
+	}
+}
+
 // With a GitHub App, a run commits as the app's bot account, not as the
 // configured handle, so its commits never show a person as their author.
 func TestAssignCommitsAsTheAppsBotAccount(t *testing.T) {

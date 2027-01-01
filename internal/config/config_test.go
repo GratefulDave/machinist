@@ -169,6 +169,50 @@ func TestLoadConfigRejectsInvalidValues(t *testing.T) {
 	}
 }
 
+func TestGitHubReadGroups(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	writeTestFile(t, path, "github:\n  read_groups:\n    - [' Owner/First ', owner/Second, owner/.github]\n    - [other/one, other/two]\n")
+	loaded, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		repo string
+		want string
+	}{
+		{"OWNER/FIRST", "owner/second,owner/.github"},
+		{"owner/second", "owner/first,owner/.github"},
+		{"other/one", "other/two"},
+		{"owner/unlisted", ""},
+	} {
+		got := loaded.GitHub.ReadRepositories(test.repo)
+		if strings.Join(got, ",") != test.want || (test.want == "" && got != nil) {
+			t.Errorf("ReadRepositories(%q) = %v, want %q", test.repo, got, test.want)
+		}
+	}
+}
+
+func TestGitHubReadGroupsRejectInvalidPolicy(t *testing.T) {
+	for _, groups := range []string{
+		"[[]]",
+		"[[owner/one]]",
+		"[[owner/*, owner/two]]",
+		"[[owner/one, other/two]]",
+		"[[owner/one, OWNER/ONE]]",
+		"[[owner/one, owner/two], [owner/THREE, OWNER/TWO]]",
+		"[[owner/one, owner/foo..bar]]",
+		"[[owner/one, owner/.hidden]]",
+	} {
+		t.Run(groups, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			writeTestFile(t, path, "github:\n  read_groups: "+groups+"\n")
+			if _, err := LoadConfig(path); err == nil || !strings.Contains(err.Error(), "github.read_groups") {
+				t.Fatalf("error = %v", err)
+			}
+		})
+	}
+}
+
 func TestLoadConfigAllowsDotPrefixedGitHubRepositories(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	writeTestFile(t, path, "github:\n  handle: bot\n  repositories:\n    - owner/.github\n")
@@ -178,6 +222,32 @@ func TestLoadConfigAllowsDotPrefixedGitHubRepositories(t *testing.T) {
 	}
 	if len(loaded.GitHub.Repositories) != 1 || loaded.GitHub.Repositories[0] != "owner/.github" {
 		t.Fatalf("repositories = %v, want [owner/.github]", loaded.GitHub.Repositories)
+	}
+}
+
+func TestLoadConfigReadsSeparateGitHubReadApp(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "config.yaml")
+	writeTestFile(t, path, "github:\n  read_app:\n    id: 456\n    private_key_file: keys/read.pem\n")
+	loaded, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.GitHub.App != nil {
+		t.Fatalf("primary app = %+v, want nil", loaded.GitHub.App)
+	}
+	if app := loaded.GitHub.ReadApp; app == nil || app.ID != 456 || app.PrivateKeyFile != filepath.Join(directory, "keys", "read.pem") {
+		t.Fatalf("read app = %+v", app)
+	}
+	for _, test := range []struct{ body, want string }{
+		{"github:\n  read_app:\n    private_key_file: app.pem\n", "github.read_app.id"},
+		{"github:\n  read_app:\n    id: 1\n", "github.read_app.private_key_file"},
+		{"github:\n  read_app:\n    id: 1\n    private_key: secret\n", "unknown key private_key"},
+	} {
+		writeTestFile(t, path, test.body)
+		if _, err := LoadConfig(path); err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Fatalf("%q: error = %v", test.body, err)
+		}
 	}
 }
 

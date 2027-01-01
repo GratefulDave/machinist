@@ -1,12 +1,10 @@
 # GitHub App
 
 With a GitHub App, no long-lived GitHub token sits on the control plane or the runners.
-The control plane holds the app's private key. For each run it makes a new token that
-reaches the job's repository and nothing else, and that GitHub stops accepting after one
-hour. The runner hands that token to the steps in place of its own `GH_TOKEN`.
-
-A prompt injection in one repository can then reach only that repository, and only for the
-rest of that run.
+The control plane holds the app's private key. For each run it makes a new token scoped
+to the job's repository that GitHub stops accepting after one hour. The runner hands that
+token to the steps in place of its own `GH_TOKEN`. By default, the run cannot reach other
+private repositories.
 
 ## What a run's token can do
 
@@ -24,9 +22,9 @@ and the job fails.
 | Actions | Read | Read workflow run status for `gh pr checks` |
 | Metadata | Read | Always granted by GitHub |
 
-It cannot change workflow files, settings, secrets, branch protection, or any other
-repository. A push that changes `.github/workflows/` is refused, because the app has no
-Workflows permission.
+The primary token cannot change workflow files, settings, secrets, branch protection, or
+any other repository. A push that changes `.github/workflows/` is refused, because the app
+has no Workflows permission.
 
 The control plane's own GitHub calls, such as finding a job's pull request and posting
 comments, use tokens from the same app with the same permissions. It reuses each one until
@@ -140,6 +138,38 @@ any step runs, its page says why:
 | --- | --- |
 | `the GitHub App is not installed on owner/name` | Install the app on that repository, as in step 3 |
 | `GitHub replied 422: The permissions requested are not granted to this installation` | The app or its installation is missing a permission. See below |
+
+## Read private repositories from a job
+
+To let jobs fetch private Git dependencies or clone related repositories, list the exact
+repository names in `config.yaml`:
+
+```yaml
+github:
+  read_groups:
+    - [example/app, example/library, example/data]
+```
+
+A job for `example/app` can read `example/library` and `example/data` with normal Git
+commands and Git-based package managers. Jobs for either of those repositories can also
+read the other members. Group membership does not enable jobs for a repository on its own.
+
+The main App can mint the read-only tokens when it is already installed on every group
+member. Otherwise, register a separate App granting only **Contents: Read-only**, install
+it on the group members, and configure it under `github.read_app` with its `id` and
+`private_key_file`. Do not add repositories to a write-capable App just to make them
+available for reads.
+
+The runner routes a separate short-lived token with `Contents: read` to each approved
+Git URL. The job's `GH_TOKEN` is unchanged; it cannot push to another group member.
+Do not group repositories if a job in one must not read the contents of the others.
+A missing App grant fails the job before any step runs and names the affected repository.
+
+Upgrade the control plane, runners, and their sandbox images before enabling read groups.
+Local runs refresh read credentials only for repositories allowed both at claim time and
+by the current configuration. If the control plane restarts mid-run, the original read
+policy is lost and subsequent refreshes omit read credentials. A new attempt obtains
+credentials from the current configuration.
 
 ## Change the app's permissions
 

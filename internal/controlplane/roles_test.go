@@ -115,6 +115,29 @@ func TestARunnerGetsAFreshGitHubTokenForItsOwnRun(t *testing.T) {
 	}
 }
 
+func TestReadCredentialsRefreshRequiresRunOwner(t *testing.T) {
+	f := newFixture(t)
+	f.server.engine.GitHubToken = func(context.Context, string) (string, error) { return "write-token", nil }
+	mints := 0
+	f.server.engine.GitHubReadToken = func(context.Context, string) (string, error) {
+		mints++
+		return "read-token", nil
+	}
+	f.server.engine.ReadGroups = [][]string{{"owner/repo", "owner/peer"}}
+	run := f.queueRun(t)
+	path := "/api/v1/runs/" + run.RunID + "/github-token"
+	other := f.newToken(t, "runner-2", tickets.RoleRunner)
+	before := mints
+	if response, _ := f.call(t, http.MethodPost, path, other, struct{}{}); response.StatusCode != http.StatusForbidden || mints != before {
+		t.Fatal("another runner could refresh credentials")
+	}
+	response, body := f.call(t, http.MethodPost, path, f.token, struct{}{})
+	var reply protocol.GitHubToken
+	if err := json.Unmarshal(body, &reply); err != nil || response.StatusCode != http.StatusOK || reply.Token != "write-token" || reply.ReadTokens["owner/peer"] != "read-token" || mints != before+1 {
+		t.Fatalf("owner refresh failed: status %d, error %v", response.StatusCode, err)
+	}
+}
+
 func TestScopedTokensLimitHTTPRoutes(t *testing.T) {
 	f := newFixture(t)
 	f.connect(t)

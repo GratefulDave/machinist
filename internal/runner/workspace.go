@@ -179,11 +179,11 @@ func stepEnvironment(options WorkspaceOptions, control string) ([]string, error)
 		environment = append(environment, "MACHINIST_INPUT_"+strings.ToUpper(name)+"="+value)
 	}
 	if request.Repository != "" {
-		github, err := githubauth.GitHubEnvironment(options.GitHubToken, request.Repository)
+		github, err := githubauth.GitHubEnvironmentWithReads(options.GitHubToken, request.Repository, request.GitHubReadTokens)
 		if err != nil {
 			return nil, err
 		}
-		environment = append(environment, github...)
+		environment = mergeEnv(environment, github)
 	}
 	return environment, nil
 }
@@ -495,24 +495,44 @@ func readControlFile(directory, name string) (string, error) {
 // run's token came from the control plane and it can make another. If it
 // cannot, the step keeps the token it had, which may still be valid.
 func freshToken(ctx context.Context, request RunRequest, environment []string) []string {
-	if request.GitHubToken == "" || request.RefreshToken == nil {
+	if request.GitHubToken == "" || (request.RefreshToken == nil && request.RefreshCredentials == nil) {
 		return environment
 	}
-	token, err := request.RefreshToken(ctx)
-	if err != nil || token == "" || strings.ContainsAny(token, "\r\n\x00") {
-		return environment
+	var credentials protocol.GitHubToken
+	var err error
+	if request.RefreshCredentials != nil {
+		credentials, err = request.RefreshCredentials(ctx)
+	} else {
+		credentials.Token, err = request.RefreshToken(ctx)
+		credentials.ReadTokens = request.GitHubReadTokens
 	}
-	fresh := make([]string, len(environment))
-	for index, entry := range environment {
-		switch {
-		case strings.HasPrefix(entry, "GH_TOKEN="):
-			entry = "GH_TOKEN=" + token
-		case strings.HasPrefix(entry, "GITHUB_TOKEN="):
-			entry = "GITHUB_TOKEN=" + token
+	if len(request.GitHubReadTokens) == 0 {
+		if err != nil || credentials.Token == "" || strings.ContainsAny(credentials.Token, "\r\n\x00") {
+			return environment
 		}
-		fresh[index] = entry
+		fresh := slices.Clone(environment)
+		for index, entry := range fresh {
+			switch {
+			case strings.HasPrefix(entry, "GH_TOKEN="):
+				fresh[index] = "GH_TOKEN=" + credentials.Token
+			case strings.HasPrefix(entry, "GITHUB_TOKEN="):
+				fresh[index] = "GITHUB_TOKEN=" + credentials.Token
+			}
+		}
+		return fresh
 	}
-	return fresh
+	if err != nil || credentials.Token == "" {
+		credentials.Token = lastEnvValue(environment, "GH_TOKEN")
+		credentials.ReadTokens = nil
+	}
+	github, err := githubauth.GitHubEnvironmentWithReads(credentials.Token, request.Repository, credentials.ReadTokens)
+	if err != nil {
+		github, err = githubauth.GitHubEnvironment(lastEnvValue(environment, "GH_TOKEN"), request.Repository)
+		if err != nil {
+			return SanitizedEnvironment(environment)
+		}
+	}
+	return mergeEnv(SanitizedEnvironment(environment), github)
 }
 
 // stepOverrideEnvironment builds a step's environment from the workspace base,

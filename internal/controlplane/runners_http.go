@@ -234,7 +234,7 @@ func (s *Server) runToken(w http.ResponseWriter, r *http.Request, tokenName stri
 	if !s.ownsRun(w, r, tokenName) {
 		return
 	}
-	token, err := s.engine.RunToken(r.Context(), r.PathValue("id"))
+	credentials, err := s.engine.RunCredentials(r.Context(), r.PathValue("id"))
 	if errors.Is(err, engine.ErrNoGitHubApp) {
 		writeError(w, http.StatusNotFound, err)
 		return
@@ -243,7 +243,7 @@ func (s *Server) runToken(w http.ResponseWriter, r *http.Request, tokenName stri
 		writeRunError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, protocol.GitHubToken{Token: token})
+	writeJSON(w, http.StatusOK, credentials)
 }
 
 func (s *Server) ingestEvents(w http.ResponseWriter, r *http.Request, tokenName string) {

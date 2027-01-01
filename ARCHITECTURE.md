@@ -217,8 +217,10 @@ current step, start time, and latest action line so the Jobs board can show live
 
 Steps use `gh` and `git` directly with the bot's token. With a [GitHub App](docs/github-app.md),
 the control plane holds the private key and mints a 1-hour token scoped to that run's
-repository alone. A local runner fetches a new token before each step; a Kubernetes pod keeps
-its first token for the whole run. The control plane uses cached tokens from the same app for
+repository alone. Configured read groups use separate read-only tokens for related
+repositories, routed by repository path. A local runner refreshes credentials before each
+step; Docker containers and Kubernetes pods keep initial credentials for the whole run.
+The control plane uses cached tokens from the same app for
 its own GitHub calls. Runs commit as the app's bot account (`<app-slug>[bot]`). Model and
 tracker credentials stay on runners, never on the control plane. Branch protection and token
 permissions are what limit a step.

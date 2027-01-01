@@ -144,7 +144,8 @@ const (
 // GitHubToken is a new token for a run's repository, for a runner whose run
 // outlasts the one it started with.
 type GitHubToken struct {
-	Token string `json:"token"`
+	Token      string            `json:"token"`
+	ReadTokens map[string]string `json:"read_tokens,omitempty"`
 }
 
 // StageSkipped is the state of a stage that never ran, because an earlier

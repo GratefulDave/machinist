@@ -18,7 +18,8 @@ by step, and get pull requests instead of steering interactive sessions.
   lists its assumptions in the pull request, and pauses only at explicit approval gates between
   steps.
 - **Narrow credentials.** Each run gets a short-lived GitHub token scoped to its own
-  repository. Model keys stay on runners, and branch protection remains the real enforcement
+  repository. Operators may grant separate read-only access to explicitly named related
+  repositories. Model keys stay on runners, and branch protection remains the enforcement
   boundary.
 
 ## Design rules

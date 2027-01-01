@@ -57,6 +57,22 @@ func TestSandboxRunsStepsAndWritesResultAtomic(t *testing.T) {
 	}
 }
 
+func TestSandboxDependencyCredentials(t *testing.T) {
+	t.Setenv("GH_TOKEN", "primary-secret")
+	t.Setenv(readTokensEnv, `{"owner/dependency":"read-secret"}`)
+	result := runRequest(t.Context(), runner.RunRequest{
+		RunID: fixtureRun, Repository: "owner/repo", Branch: "machinist/t_1",
+		TimeoutMillis: 10_000, GitName: "bot", GitEmail: "bot@example.test",
+		Steps: []runner.Step{{Name: "implement", Run: `
+test "$GH_TOKEN" = primary-secret && test "$GITHUB_TOKEN" = primary-secret &&
+test -z "${MACHINIST_GITHUB_READ_TOKENS+x}" &&
+test "$(printf 'protocol=https\nhost=github.com\npath=owner/dependency\n\n' | git credential fill | grep '^password=')" = 'password=read-secret'`}},
+	}, t.TempDir(), t.TempDir(), t.TempDir())
+	if result.State != runner.StateSucceeded {
+		t.Fatalf("dependency credentials unavailable: %+v", result)
+	}
+}
+
 func TestSandboxFailureModesAndStepEnvironment(t *testing.T) {
 	// Missing request.json.
 	if err := Sandbox(t.Context(), t.TempDir(), t.TempDir(), t.TempDir()); err == nil || !strings.Contains(err.Error(), "read sandbox request") {
@@ -95,10 +111,11 @@ func TestSandboxFailureModesAndStepEnvironment(t *testing.T) {
 		"HOME=/root",
 		"GH_TOKEN=secret",
 		"GITHUB_TOKEN=secret2",
+		"MACHINIST_GITHUB_READ_TOKENS=secret3",
 		"KEEP_ME=1",
 	})
 	joined := strings.Join(filtered, "\n")
-	if strings.Contains(joined, "HOME=") || strings.Contains(joined, "GH_TOKEN=") || strings.Contains(joined, "GITHUB_TOKEN=") {
+	if strings.Contains(joined, "HOME=") || strings.Contains(joined, "GH_TOKEN=") || strings.Contains(joined, "GITHUB_TOKEN=") || strings.Contains(joined, "MACHINIST_GITHUB_READ_") {
 		t.Fatalf("stepEnvironment leaked stripped env: %v", filtered)
 	}
 	if !strings.Contains(joined, "KEEP_ME=1") {

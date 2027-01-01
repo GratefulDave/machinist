@@ -103,6 +103,16 @@ func (s *Server) Reload(ctx context.Context) (ReloadResult, error) {
 	if err != nil {
 		return ReloadResult{}, invalidReload(err)
 	}
+	nextReadApp, nextReadAppKeyHash, err := loadReadAppWithHash(effectiveConfig.GitHub.ReadApp)
+	if err != nil {
+		return ReloadResult{}, invalidReload(err)
+	}
+	if nextReadApp == nil {
+		nextReadApp = nextApp
+	}
+	if len(effectiveConfig.GitHub.ReadGroups) > 0 && nextApp == nil {
+		return ReloadResult{}, invalidReload(errors.New("github.read_groups requires a primary GitHub App"))
+	}
 
 	candidateIntake := &sources.Intake{Store: s.store, Repositories: effectiveConfig.GitHub.Repositories}
 	nextLinear, err := linearPoller(ctx, effectiveConfig, nextFactory, candidateIntake, s.store, s.log)
@@ -129,10 +139,14 @@ func (s *Server) Reload(ctx context.Context) (ReloadResult, error) {
 	}
 
 	changed := diffReload(prev.config, prev.appKeyHash, prev.factory, effectiveConfig, nextAppKeyHash, nextFactory)
+	if readAppDiff := diffGitHubApp(prev.config.GitHub.ReadApp, prev.readAppKeyHash, effectiveConfig.GitHub.ReadApp, nextReadAppKeyHash); readAppDiff != "" {
+		changed = append(changed, strings.Replace(readAppDiff, "github.app", "github.read_app", 1))
+	}
 	linearChanged := linearPollerChanged(prev.config, prev.linear != nil, effectiveConfig, nextLinear != nil)
 	githubIssuesChanged := githubIssuesPollerChanged(prev.config, prev.appKeyHash, prev.githubIssues != nil, effectiveConfig, nextAppKeyHash, nextGitHubIssues != nil)
 
 	var tokens engine.TokenMinter
+	var readTokens engine.TokenMinter
 	var identity engine.IdentityFinder
 	if nextApp != nil {
 		s.client.WithToken(nextApp.CachedToken)
@@ -145,6 +159,10 @@ func (s *Server) Reload(ctx context.Context) (ReloadResult, error) {
 		s.client.WithToken(nil)
 	}
 
+	if nextReadApp != nil {
+		readTokens = nextReadApp.ReadToken
+	}
+
 	s.engine.Reload(
 		queuedTickets,
 		nextFactory,
@@ -154,6 +172,7 @@ func (s *Server) Reload(ctx context.Context) (ReloadResult, error) {
 		effectiveConfig.GitHub.StewardRetryLimit(),
 		tokens,
 		identity,
+		engine.ReadPolicy{Token: readTokens, Groups: effectiveConfig.GitHub.ReadGroups},
 	)
 	s.intake.Update(
 		effectiveConfig.Server.EffectiveDefaultPipeline(),
@@ -168,6 +187,7 @@ func (s *Server) Reload(ctx context.Context) (ReloadResult, error) {
 	s.factory = nextFactory
 	s.presets = nextPresets
 	s.appKeyHash = nextAppKeyHash
+	s.readAppKeyHash = nextReadAppKeyHash
 	if nextApp != nil {
 		s.app = nextApp
 	} else {
@@ -209,6 +229,21 @@ func loadAppWithHash(machinistConfig config.Config, loaded *factory.Factory) (*g
 	body, err := os.ReadFile(machinistConfig.GitHub.App.PrivateKeyFile)
 	if err != nil {
 		return nil, [32]byte{}, fmt.Errorf("read the GitHub App private key: %w", err)
+	}
+	return app, sha256.Sum256(body), nil
+}
+
+func loadReadAppWithHash(settings *config.GitHubApp) (*githubapp.App, [32]byte, error) {
+	if settings == nil {
+		return nil, [32]byte{}, nil
+	}
+	app, err := githubapp.Load(settings.ID, settings.PrivateKeyFile)
+	if err != nil {
+		return nil, [32]byte{}, err
+	}
+	body, err := os.ReadFile(settings.PrivateKeyFile)
+	if err != nil {
+		return nil, [32]byte{}, fmt.Errorf("read the GitHub read App private key: %w", err)
 	}
 	return app, sha256.Sum256(body), nil
 }
@@ -292,6 +327,9 @@ func diffReload(prevCfg config.Config, prevKeyHash [32]byte, prevFac *factory.Fa
 	}
 	if repoDiff := diffRepositories(prevCfg.GitHub.Repositories, nextCfg.GitHub.Repositories); repoDiff != "" {
 		changed = append(changed, repoDiff)
+	}
+	if !slices.EqualFunc(prevCfg.GitHub.ReadGroups, nextCfg.GitHub.ReadGroups, func(a, b []string) bool { return slices.Equal(a, b) }) {
+		changed = append(changed, "github.read_groups")
 	}
 	if appDiff := diffGitHubApp(prevCfg.GitHub.App, prevKeyHash, nextCfg.GitHub.App, nextKeyHash); appDiff != "" {
 		changed = append(changed, appDiff)

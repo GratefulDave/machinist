@@ -377,7 +377,7 @@ func (c Connector) BuildRunArgs(containerName string, dirs RunDirs, token, user 
 	}
 	seenEnv := map[string]struct{}{"GH_TOKEN": {}, "GITHUB_TOKEN": {}}
 	for _, name := range c.Env {
-		if _, dup := seenEnv[name]; dup {
+		if _, dup := seenEnv[name]; dup || strings.HasPrefix(name, "MACHINIST_GITHUB_READ_") {
 			continue
 		}
 		seenEnv[name] = struct{}{}
@@ -388,7 +388,10 @@ func (c Connector) BuildRunArgs(containerName string, dirs RunDirs, token, user 
 	}
 
 	args = append(args, "--entrypoint", "machinist", cfg.Image, "sandbox", "docker")
-	return args, mergeEnv(c.baseEnv(), overrides)
+	base := slices.DeleteFunc(slices.Clone(c.baseEnv()), func(entry string) bool {
+		return strings.HasPrefix(entry, "GH_TOKEN=") || strings.HasPrefix(entry, "GITHUB_TOKEN=") || strings.HasPrefix(entry, "MACHINIST_GITHUB_READ_")
+	})
+	return args, mergeEnv(base, overrides)
 }
 
 func mergeEnv(base []string, overrides map[string]string) []string {
@@ -441,7 +444,7 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 	}
 	// A container cannot ask the control plane for a new GitHub App token
 	// between steps, so the token it starts with must last the whole run.
-	if request.GitHubToken != "" && timeout > githubapp.TokenLifetime {
+	if (request.GitHubToken != "" || len(request.GitHubReadTokens) != 0) && timeout > githubapp.TokenLifetime {
 		return failure(fmt.Errorf("the run timeout of %s is longer than the one GitHub App token a Docker run keeps, which lasts %s; set the preset's timeout or run_timeout to %s or less", timeout, githubapp.TokenLifetime, githubapp.TokenLifetime))
 	}
 	token, err := runner.RunToken(request, c.getEnv("GH_TOKEN"))
@@ -468,6 +471,7 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 	// Strip GitHubToken before writing request.json so tokens never touch disk.
 	storedRequest := request
 	storedRequest.GitHubToken = ""
+	storedRequest.GitHubReadTokens = nil
 	requestBody, err := json.Marshal(storedRequest)
 	if err != nil {
 		return failure(fmt.Errorf("encode run request: %w", err))
@@ -493,6 +497,14 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 		runConnector.RunnerID = RunnerID(dataDirectory)
 	}
 	args, cmdEnv := runConnector.BuildRunArgs(containerName, dirs, token, user)
+	if request.Repository != "" && len(request.GitHubReadTokens) != 0 {
+		body, err := json.Marshal(request.GitHubReadTokens)
+		if err != nil {
+			return failure(errors.New("encode GitHub read credentials"))
+		}
+		args = append(args[:len(args)-5], append([]string{"-e", readTokensEnv}, args[len(args)-5:]...)...)
+		cmdEnv = append(cmdEnv, readTokensEnv+"="+string(body))
+	}
 
 	relEvents := path.Join("runtime", "runs", request.RunID, "events.jsonl")
 	dstEvents := filepath.Join(dataDirectory, "runs", request.RunID, "events.jsonl")

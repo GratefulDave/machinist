@@ -17,6 +17,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/owainlewis/machinist/internal/githubauth"
 	"github.com/owainlewis/machinist/internal/protocol"
 )
 
@@ -171,11 +172,14 @@ func (s Server) CheckpointRetention() time.Duration {
 }
 
 type GitHub struct {
-	Handle       string   `yaml:"handle"`
-	Repositories []string `yaml:"repositories"`
+	Handle       string     `yaml:"handle"`
+	Repositories []string   `yaml:"repositories"`
+	ReadGroups   [][]string `yaml:"read_groups"`
 	// App, when set, gives each run a short-lived token for its repository
 	// alone, in place of a token on the runner.
 	App *GitHubApp `yaml:"app"`
+	// ReadApp optionally mints read-only tokens using a separate GitHub App.
+	ReadApp *GitHubApp `yaml:"read_app"`
 	// AutoMerge lets the publish step merge a pull request once its checks
 	// pass and its review is clean. It is on unless set to false.
 	AutoMerge *bool `yaml:"auto_merge"`
@@ -183,6 +187,25 @@ type GitHub struct {
 	// on the same branch when its pull request fails CI or hits a merge
 	// conflict. It defaults to DefaultStewardRetries; 0 disables PR Steward.
 	StewardRetries *int `yaml:"steward_retries"`
+}
+
+// ReadRepositories returns the approved peers of repository, excluding itself.
+func (g GitHub) ReadRepositories(repository string) []string {
+	repository = strings.ToLower(strings.TrimSpace(repository))
+	for _, group := range g.ReadGroups {
+		for _, member := range group {
+			if strings.EqualFold(member, repository) {
+				peers := make([]string, 0, len(group)-1)
+				for _, peer := range group {
+					if !strings.EqualFold(peer, repository) {
+						peers = append(peers, strings.ToLower(peer))
+					}
+				}
+				return peers
+			}
+		}
+	}
+	return nil
 }
 
 // AutoMerges reports whether jobs may merge their own pull requests.
@@ -882,29 +905,59 @@ func applyGitHubDefaults(github GitHub, base string) (GitHub, error) {
 		}
 		github.Repositories = repos
 	}
+	seen := make(map[string]bool)
+	for i, group := range github.ReadGroups {
+		if len(group) < 2 {
+			return GitHub{}, fmt.Errorf("github.read_groups: group %d must contain at least two repositories", i+1)
+		}
+		var owner string
+		for j, repo := range group {
+			repo = strings.ToLower(strings.TrimSpace(repo))
+			if !githubauth.ValidRepositoryName(repo) {
+				return GitHub{}, fmt.Errorf("github.read_groups: invalid repository %q (expected owner/name)", repo)
+			}
+			repoOwner, _, _ := strings.Cut(repo, "/")
+			if j == 0 {
+				owner = repoOwner
+			} else if owner != repoOwner {
+				return GitHub{}, fmt.Errorf("github.read_groups: group %d must contain repositories from one owner", i+1)
+			}
+			if seen[repo] {
+				return GitHub{}, fmt.Errorf("github.read_groups: repository %q occurs more than once", repo)
+			}
+			seen[repo] = true
+			github.ReadGroups[i][j] = repo
+		}
+	}
 	if github.StewardRetries != nil {
 		if *github.StewardRetries < 0 || *github.StewardRetries > MaxStewardRetries {
 			return GitHub{}, fmt.Errorf("github.steward_retries must be between 0 and %d", MaxStewardRetries)
 		}
 	}
-	if err := applyAppDefaults(github.App, base); err != nil {
+	if err := applyAppDefaults(github.App, base, "github.app"); err != nil {
+		return GitHub{}, err
+	}
+	if err := applyAppDefaults(github.ReadApp, base, "github.read_app"); err != nil {
 		return GitHub{}, err
 	}
 	return github, nil
 }
 
-func applyAppDefaults(app *GitHubApp, base string) error {
+func applyAppDefaults(app *GitHubApp, base, name string) error {
 	if app == nil {
 		return nil
 	}
 	if app.ID <= 0 {
-		return errors.New("github.app.id is required: the App ID from the app's settings page")
+		return fmt.Errorf("%s.id is required: the App ID from the app's settings page", name)
 	}
 	if app.PrivateKeyFile == "" {
-		return errors.New("github.app.private_key_file is required: the path to the app's private key")
+		return fmt.Errorf("%s.private_key_file is required: the path to the app's private key", name)
 	}
 	path, err := resolveConfigPath(app.PrivateKeyFile, base)
 	if err != nil {
+		if name == "github.read_app" {
+			return fmt.Errorf("%s.private_key_file: %w", name, err)
+		}
 		return err
 	}
 	app.PrivateKeyFile = path

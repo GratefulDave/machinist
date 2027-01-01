@@ -117,6 +117,60 @@ func (rf *reloadFixture) postReload(t *testing.T, token string) (int, ReloadResu
 	return resp.StatusCode, ReloadResult{}, failure.Error
 }
 
+func TestReadGroupsRequireEffectiveAppOnStartupAndReload(t *testing.T) {
+	cfg := testConfig()
+	cfg.GitHub.ReadGroups = [][]string{{"owner/alpha", "owner/beta"}}
+	if _, err := New(cfg, nil, testFactory(), "test", io.Discard); err == nil || !strings.Contains(err.Error(), "github.read_groups requires a primary GitHub App") {
+		t.Fatalf("startup error = %v", err)
+	}
+	cfg.GitHub.ReadApp = &config.GitHubApp{ID: 42, PrivateKeyFile: writeAppKey(t)}
+	if _, err := New(cfg, nil, testFactory(), "test", io.Discard); err == nil || !strings.Contains(err.Error(), "github.read_groups requires a primary GitHub App") {
+		t.Fatalf("startup with only a read app error = %v", err)
+	}
+
+	rf := newReloadFixture(t)
+	body, err := os.ReadFile(rf.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, rf.configPath, string(body)+"  read_groups:\n    - [owner/alpha, owner/beta]\n")
+	status, _, message := rf.postReload(t, rf.token)
+	if status != http.StatusBadRequest || !strings.Contains(message, "github.read_groups requires a primary GitHub App") {
+		t.Fatalf("reload status = %d, message = %q", status, message)
+	}
+	if len(rf.server.state().config.GitHub.ReadGroups) != 0 {
+		t.Fatal("rejected reload changed active policy")
+	}
+}
+
+func TestReloadTracksReadAppKeyRotation(t *testing.T) {
+	rf := newReloadFixture(t)
+	primaryKey, readKey := writeAppKey(t), writeAppKey(t)
+	body, err := os.ReadFile(rf.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, rf.configPath, string(body)+
+		"  app:\n    id: 7\n    private_key_file: "+primaryKey+"\n"+
+		"  read_app:\n    id: 8\n    private_key_file: "+readKey+"\n"+
+		"  read_groups:\n    - [owner/alpha, owner/beta]\n")
+	status, result, message := rf.postReload(t, rf.token)
+	if status != http.StatusOK || !slices.Contains(result.Changed, "github.read_app: enabled") || rf.server.engine.GitHubReadToken == nil {
+		t.Fatalf("read app reload = %d, %+v, %q", status, result, message)
+	}
+	rotated, err := os.ReadFile(writeAppKey(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(readKey, rotated, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	status, result, message = rf.postReload(t, rf.token)
+	if status != http.StatusOK || !slices.Contains(result.Changed, "github.read_app: updated") {
+		t.Fatalf("read app rotation = %d, %+v, %q", status, result, message)
+	}
+}
+
 func TestReloadAppliesConfigAndFactoryChanges(t *testing.T) {
 	t.Setenv(config.LinearTokenEnv, "lin_test_token")
 	rf := newReloadFixture(t)

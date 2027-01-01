@@ -30,11 +30,12 @@ in the runner's `env`. Use dedicated service accounts with narrow scopes and pro
 `GH_TOKEN` should be fine-grained, limited to connected repositories, without admin rights,
 and belong to the bot.
 
-**One token reaches many repositories.** A prompt injection in one repository can reach any
-other repository the token covers. Run one deployment per trust domain. A
-[GitHub App](docs/github-app.md) removes this: each run's token reaches its own repository
-alone, cannot change workflows or settings, and expires after an hour. The app's private key
-stays on the control plane.
+**Scope repository access.** A prompt injection can access every repository granted to a
+step. With a [GitHub App](docs/github-app.md), the job's primary token reaches its own
+repository alone, cannot change workflows or settings, and expires after an hour. Operator
+configuration can grant additional short-lived, read-only credentials for exact repositories.
+Group repositories only when jobs in every member may read the others. The app's private
+key stays on the control plane.
 
 **Machinist tokens are powerful.** A person's token can read run history and assign work that
 tells an agent to reveal its runner's credentials. Treat it as equal to the GitHub login and the

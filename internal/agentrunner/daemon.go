@@ -210,9 +210,13 @@ func (d *Daemon) handle(ctx context.Context, request runner.RunRequest) {
 	stopEvents := d.streamRunEvents(leaseContext, request.RunID)
 
 	if request.GitHubToken != "" {
-		request.RefreshToken = func(ctx context.Context) (string, error) {
+		request.RefreshCredentials = func(ctx context.Context) (protocol.GitHubToken, error) {
 			var reply protocol.GitHubToken
 			err := d.client.Post(ctx, "/api/v1/runs/"+request.RunID+"/github-token", struct{}{}, &reply)
+			return reply, err
+		}
+		request.RefreshToken = func(ctx context.Context) (string, error) {
+			reply, err := request.RefreshCredentials(ctx)
 			return reply.Token, err
 		}
 	}

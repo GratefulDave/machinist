@@ -68,6 +68,7 @@ type Server struct {
 	// app is the GitHub App, or nil when there is none.
 	app                    githubApp
 	appKeyHash             [32]byte
+	readAppKeyHash         [32]byte
 	csrf                   *http.CrossOriginProtection
 	authLimiter            *ipRateLimiter
 	auditLog               *auditLogger
@@ -83,26 +84,28 @@ type Server struct {
 }
 
 type serverState struct {
-	config       config.Config
-	factory      *factory.Factory
-	presets      []presetView
-	app          githubApp
-	appKeyHash   [32]byte
-	linear       *sources.Poller
-	githubIssues *sources.Poller
+	config         config.Config
+	factory        *factory.Factory
+	presets        []presetView
+	app            githubApp
+	appKeyHash     [32]byte
+	readAppKeyHash [32]byte
+	linear         *sources.Poller
+	githubIssues   *sources.Poller
 }
 
 func (s *Server) state() serverState {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return serverState{
-		config:       s.config,
-		factory:      s.factory,
-		presets:      s.presets,
-		app:          s.app,
-		appKeyHash:   s.appKeyHash,
-		linear:       s.linear,
-		githubIssues: s.githubIssues,
+		config:         s.config,
+		factory:        s.factory,
+		presets:        s.presets,
+		app:            s.app,
+		appKeyHash:     s.appKeyHash,
+		readAppKeyHash: s.readAppKeyHash,
+		linear:         s.linear,
+		githubIssues:   s.githubIssues,
 	}
 }
 
@@ -177,8 +180,19 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 	if err != nil {
 		return nil, err
 	}
+	readApp, readAppKeyHash, err := loadReadAppWithHash(machinistConfig.GitHub.ReadApp)
+	if err != nil {
+		return nil, err
+	}
+	if readApp == nil {
+		readApp = app
+	}
+	if len(machinistConfig.GitHub.ReadGroups) > 0 && app == nil {
+		return nil, errors.New("github.read_groups requires a primary GitHub App")
+	}
 	client := ghclient.New()
 	var tokens engine.TokenMinter
+	var readTokens engine.TokenMinter
 	var identity engine.IdentityFinder
 	if app != nil {
 		client.WithToken(app.CachedToken)
@@ -187,6 +201,9 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 			found, err := app.Identity(ctx)
 			return found.Name, found.Email, err
 		}
+	}
+	if readApp != nil {
+		readTokens = readApp.ReadToken
 	}
 	var notifier engine.Notifier
 	if machinistConfig.Notify.Webhook != "" {
@@ -231,10 +248,12 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 			}
 			return tk, created, err
 		},
-		PublicURL:   machinistConfig.Server.PublicURL,
-		GitHubToken: tokens,
-		Identity:    identity,
-		Log:         log,
+		PublicURL:       machinistConfig.Server.PublicURL,
+		GitHubToken:     tokens,
+		GitHubReadToken: readTokens,
+		ReadGroups:      machinistConfig.GitHub.ReadGroups,
+		Identity:        identity,
+		Log:             log,
 	})
 	linear, err := linearPoller(context.Background(), machinistConfig, loaded, intake, store, log)
 	if err != nil {
@@ -262,6 +281,7 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		presets:             presetViews(loaded),
 		factory:             loaded,
 		appKeyHash:          appKeyHash,
+		readAppKeyHash:      readAppKeyHash,
 		log:                 log,
 		csrf:                http.NewCrossOriginProtection(),
 		authLimiter:         newIPRateLimiter(authRateLimitMaxEntries, authRateLimitPerSec, authRateLimitBurst, time.Now),

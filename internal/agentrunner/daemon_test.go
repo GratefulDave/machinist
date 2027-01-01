@@ -59,7 +59,7 @@ func (f *fakeControlPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.queue = f.queue[1:]
 		_ = json.NewEncoder(w).Encode(runner.RunRequest{RunID: id, Preset: "default", GitHubToken: f.githubToken})
 	case strings.HasSuffix(r.URL.Path, "/github-token"):
-		_ = json.NewEncoder(w).Encode(protocol.GitHubToken{Token: "fresh-for-" + strings.Split(r.URL.Path, "/")[4]})
+		_ = json.NewEncoder(w).Encode(protocol.GitHubToken{Token: "fresh-for-" + strings.Split(r.URL.Path, "/")[4], ReadTokens: map[string]string{"owner/dependency": "read-fresh"}})
 	case strings.HasSuffix(r.URL.Path, "/heartbeat"):
 		status, body := f.heartbeat()
 		w.WriteHeader(status)
@@ -286,8 +286,12 @@ func TestDaemonLetsARunRefreshItsGitHubToken(t *testing.T) {
 	plane := newFakeControlPlane(fixtureRun)
 	plane.githubToken = "first"
 	startDaemon(t, plane, 1, executorFunc(func(ctx context.Context, request runner.RunRequest) runner.RunResult {
-		if request.RefreshToken == nil {
+		if request.RefreshToken == nil || request.RefreshCredentials == nil {
 			return runner.RunResult{State: runner.StateFailed, Error: "no refresh"}
+		}
+		credentials, err := request.RefreshCredentials(ctx)
+		if err != nil || credentials.ReadTokens["owner/dependency"] != "read-fresh" {
+			return runner.RunResult{State: runner.StateFailed, Error: "read credentials not refreshed"}
 		}
 		token, err := request.RefreshToken(ctx)
 		if err != nil {

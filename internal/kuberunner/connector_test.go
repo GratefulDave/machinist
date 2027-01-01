@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -353,6 +354,59 @@ func TestTheRunsGitHubTokenReachesOnlyTheAgentContainer(t *testing.T) {
 	}
 }
 
+func TestReadCredentialsUseAgentTokenExchange(t *testing.T) {
+	deleted := false
+	c := Connector{Config: configuration()}
+	fakeCluster(&c, &deleted, true, func(context.Context) error { return nil })
+	base := c.run
+	var prepared, sent string
+	c.run = func(ctx context.Context, input io.Reader, limit int, args ...string) ([]byte, error) {
+		line := strings.Join(args, " ")
+		switch {
+		case strings.HasSuffix(line, "-c prepare -- machinist sandbox receive"):
+			body, _ := io.ReadAll(input)
+			prepared = string(body)
+			return nil, nil
+		case strings.HasSuffix(line, "-c agent -- machinist sandbox token"):
+			body, _ := io.ReadAll(input)
+			sent = string(body)
+			return nil, nil
+		}
+		if strings.Contains(line, "read-secret") {
+			t.Fatal("credential in command arguments")
+		}
+		return base(ctx, input, limit, args...)
+	}
+	request := fixtureRequest()
+	request.GitHubToken = "primary-secret"
+	request.GitHubReadTokens = map[string]string{"owner/dependency": "read-secret"}
+	if result := c.Execute(t.Context(), request, t.TempDir()); result.State != runner.StateSucceeded {
+		t.Fatalf("result = %+v", result)
+	}
+	if strings.Contains(prepared, "primary-secret") || strings.Contains(prepared, "read-secret") {
+		t.Fatal("credentials reached init request")
+	}
+	exchange := t.TempDir()
+	if err := ReceiveToken(strings.NewReader(sent), exchange); err != nil {
+		t.Fatal(err)
+	}
+	wire, err := readToken(t.Context(), exchange)
+	if err != nil {
+		t.Fatal(err)
+	}
+	credentials, err := decodeCredentials(wire)
+	if err != nil || credentials.Token != "primary-secret" || credentials.ReadTokens["owner/dependency"] != "read-secret" {
+		t.Fatal("credentials did not survive exchange")
+	}
+	assertNoTokenPayload(t, exchange)
+	if _, err := decodeCredentials("{invalid"); err == nil {
+		t.Fatal("invalid credential envelope accepted")
+	}
+	if err := ReceiveToken(strings.NewReader(strings.Repeat("{", maxTokenExchange+1)), exchange); err == nil {
+		t.Fatal("oversized credential envelope accepted")
+	}
+}
+
 func TestTheSandboxReadsTheTokenAndRemovesIt(t *testing.T) {
 	exchange := t.TempDir()
 	if err := ReceiveToken(strings.NewReader("first"), exchange); err != nil {
@@ -365,12 +419,117 @@ func TestTheSandboxReadsTheTokenAndRemovesIt(t *testing.T) {
 	if err != nil || token != "ghs_run_token" {
 		t.Fatalf("token = %q, err = %v", token, err)
 	}
-	if entries, _ := os.ReadDir(exchange); len(entries) != 0 {
-		t.Fatalf("left in the exchange volume: %v", entries)
-	}
+	assertNoTokenPayload(t, exchange)
 	if ReceiveToken(strings.NewReader(strings.Repeat("x", 5000)), exchange) == nil {
 		t.Fatal("an oversized token was accepted")
 	}
+}
+
+func assertNoTokenPayload(t *testing.T, exchange string) {
+	t.Helper()
+	entries, err := os.ReadDir(exchange)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.Name() == tokenFile {
+			t.Fatal("token file remains in exchange")
+		}
+		body, err := os.ReadFile(filepath.Join(exchange, entry.Name()))
+		if err != nil || len(body) != 0 {
+			t.Fatalf("exchange contains token payload in %s: %v", entry.Name(), err)
+		}
+	}
+}
+
+func TestTokenRetriesAfterConsumptionLeaveNoPayload(t *testing.T) {
+	exchange := t.TempDir()
+	const secret = `{"token":"primary-secret","read_tokens":{"owner/repo":"read-secret"}}`
+	if err := ReceiveToken(strings.NewReader(secret), exchange); err != nil {
+		t.Fatal(err)
+	}
+	if token, err := readToken(t.Context(), exchange); err != nil || token != secret {
+		t.Fatalf("token = %q, err = %v", token, err)
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 32)
+	for range cap(errs) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- ReceiveToken(strings.NewReader(secret), exchange)
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := readToken(t.Context(), exchange); err == nil {
+		t.Fatal("consumed token was read again")
+	}
+	assertNoTokenPayload(t, exchange)
+}
+
+func TestTokenConcurrentDeliveryAndConsumptionLeaveNoPayload(t *testing.T) {
+	exchange := t.TempDir()
+	const secret = "run-secret"
+	if err := ReceiveToken(strings.NewReader(secret), exchange); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 32)
+	for range cap(errs) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- ReceiveToken(strings.NewReader(secret), exchange)
+		}()
+	}
+	token, err := readToken(t.Context(), exchange)
+	wg.Wait()
+	close(errs)
+	if err != nil || token != secret {
+		t.Fatalf("token = %q, err = %v", token, err)
+	}
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertNoTokenPayload(t, exchange)
+}
+
+func TestTokenReadErrorStillPreventsRetry(t *testing.T) {
+	exchange := t.TempDir()
+	if err := os.Mkdir(filepath.Join(exchange, tokenFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readToken(t.Context(), exchange); err == nil {
+		t.Fatal("expected read error")
+	}
+	if err := ReceiveToken(strings.NewReader("secret"), exchange); err != nil {
+		t.Fatal(err)
+	}
+	assertNoTokenPayload(t, exchange)
+}
+
+func TestTokenFailedDeliveryRemovesTemporaryFile(t *testing.T) {
+	exchange := t.TempDir()
+	path := filepath.Join(exchange, tokenFile)
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReceiveToken(strings.NewReader("secret"), exchange); err == nil {
+		t.Fatal("expected delivery error")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	assertNoTokenPayload(t, exchange)
 }
 
 // A pod keeps the GitHub App token it started with, so a run that could

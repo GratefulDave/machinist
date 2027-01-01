@@ -43,8 +43,8 @@ type Step struct {
 // single tool call this long, stays quiet for it.
 const DefaultIdleTimeout = 15 * time.Minute
 
-// RunRequest is everything a runner needs to start one run. It carries no
-// secrets. The steps run in order in one empty workspace.
+// RunRequest is everything a runner needs to start one run. The steps run in
+// order in one empty workspace. Credentials must not be persisted.
 type RunRequest struct {
 	RunID          string            `json:"run_id"`
 	TicketID       string            `json:"ticket_id"`
@@ -67,6 +67,10 @@ type RunRequest struct {
 	// GitHubToken is a short-lived token for Repository alone, when the
 	// control plane has a GitHub App. Without it, the runner uses GH_TOKEN.
 	GitHubToken string `json:"github_token,omitempty"`
+	// GitHubReadTokens grants read-only access to explicitly approved repositories.
+	GitHubReadTokens map[string]string `json:"github_read_tokens,omitempty"`
+	// RefreshCredentials refreshes the primary and dependency credentials together.
+	RefreshCredentials func(context.Context) (protocol.GitHubToken, error) `json:"-"`
 	// RefreshToken, when set, asks the control plane for a new GitHubToken.
 	// A local runner sets it, and each step starts with a fresh token, so no
 	// step outlives the hour a token lasts. It is never sent.

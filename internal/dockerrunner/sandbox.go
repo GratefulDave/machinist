@@ -64,6 +64,8 @@ func readRequest(exchange string) (runner.RunRequest, error) {
 	return request, nil
 }
 
+const readTokensEnv = "MACHINIST_GITHUB_READ_TOKENS"
+
 func runRequest(ctx context.Context, request runner.RunRequest, exchange, root, home string) runner.RunResult {
 	failure := func(err error) runner.RunResult {
 		state := runner.StateFailed
@@ -71,6 +73,14 @@ func runRequest(ctx context.Context, request runner.RunRequest, exchange, root, 
 			state = runner.StateCancelled
 		}
 		return runner.RunResult{State: state, Error: err.Error()}
+	}
+	request.GitHubReadTokens = nil
+	if request.Repository != "" {
+		if encoded := os.Getenv(readTokensEnv); encoded != "" {
+			if err := json.Unmarshal([]byte(encoded), &request.GitHubReadTokens); err != nil {
+				return failure(errors.New("invalid GitHub read credentials"))
+			}
+		}
 	}
 	token, err := runner.RunToken(request, os.Getenv("GH_TOKEN"))
 	if err != nil {

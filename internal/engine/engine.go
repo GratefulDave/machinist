@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
@@ -115,6 +116,9 @@ type Options struct {
 	// GitHubToken, when set, gives each run its own token for its repository.
 	// Without it, a runner uses its own GH_TOKEN.
 	GitHubToken TokenMinter
+	// GitHubReadToken mints Contents-only credentials for approved peers.
+	GitHubReadToken TokenMinter
+	ReadGroups      [][]string
 	// Identity, when set, is the git author of every run, in place of Handle.
 	// With a GitHub App it is the app's bot account, so commits show as the
 	// app's and not a person's.
@@ -139,6 +143,7 @@ type runConfig struct {
 	handle      string
 	autoMerge   bool
 	githubToken TokenMinter
+	readGroups  [][]string
 	identity    IdentityFinder
 }
 
@@ -181,6 +186,7 @@ func (e *Engine) snapshotLocked() *runConfig {
 		handle:      e.Handle,
 		autoMerge:   e.AutoMerge,
 		githubToken: e.GitHubToken,
+		readGroups:  e.ReadGroups,
 		identity:    e.Identity,
 	}
 }
@@ -348,7 +354,7 @@ func (e *Engine) pruneRunConfigs(ctx context.Context) {
 // Reload swaps the engine's factory and reloadable config atomically while
 // pinning every currently queued or awaiting-run ticket to the configuration
 // it started with, tied to that ticket's current UpdatedAt generation.
-func (e *Engine) Reload(queuedTickets []tickets.Ticket, loaded *factory.Factory, runTimeout time.Duration, handle string, autoMerge bool, stewardRetries int, tokens TokenMinter, identity IdentityFinder) {
+func (e *Engine) Reload(queuedTickets []tickets.Ticket, loaded *factory.Factory, runTimeout time.Duration, handle string, autoMerge bool, stewardRetries int, tokens TokenMinter, identity IdentityFinder, reads ...ReadPolicy) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	previous := e.snapshotLocked()
@@ -368,6 +374,43 @@ func (e *Engine) Reload(queuedTickets []tickets.Ticket, loaded *factory.Factory,
 	e.StewardRetries = stewardRetries
 	e.GitHubToken = tokens
 	e.Identity = identity
+	e.GitHubReadToken = nil
+	e.ReadGroups = nil
+	if len(reads) > 0 {
+		e.GitHubReadToken = reads[0].Token
+		e.ReadGroups = reads[0].Groups
+	}
+}
+
+// ReadPolicy is the currently approved set of repository read groups.
+type ReadPolicy struct {
+	Token  TokenMinter
+	Groups [][]string
+}
+
+func (e *Engine) readTokens(ctx context.Context, repository string, approved [][]string) (map[string]string, error) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	current, mint := e.ReadGroups, e.GitHubReadToken
+	currentPeers := (config.GitHub{ReadGroups: current}).ReadRepositories(repository)
+	var tokens map[string]string
+	for _, peer := range (config.GitHub{ReadGroups: approved}).ReadRepositories(repository) {
+		if !slices.Contains(currentPeers, peer) {
+			continue
+		}
+		if mint == nil {
+			return nil, fmt.Errorf("could not get a GitHub read token for %s", peer)
+		}
+		token, err := mint(ctx, peer)
+		if err != nil {
+			return nil, fmt.Errorf("could not get a GitHub read token for %s", peer)
+		}
+		if tokens == nil {
+			tokens = make(map[string]string)
+		}
+		tokens[peer] = token
+	}
+	return tokens, nil
 }
 
 // Run advances tickets and posts messages until ctx ends. Posting has its own
@@ -526,6 +569,13 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 			})
 		}
 	}
+	readTokens, err := e.readTokens(ctx, claim.Ticket.Repo, cfg.readGroups)
+	if err != nil {
+		message := sentence("Machinist " + err.Error())
+		return nil, e.completeRun(ctx, tickets.RunCompletion{RunID: claim.Run.ID, Status: tickets.RunFailed}, func(tickets.Ticket, string) tickets.Transition {
+			return tickets.Transition{State: tickets.StateFailed, Message: message}
+		})
+	}
 	gitName, gitEmail := cfg.handle, BotEmail(cfg.handle)
 	if cfg.identity != nil {
 		gitName, gitEmail, err = cfg.identity(ctx)
@@ -565,27 +615,35 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 		}
 	}
 	e.freezeScorerSnapshot(ctx, claim.Run.ID, claim.Ticket.ID, claim.Run.CheckpointRunID, cfg.factory, preset)
-	e.pinRunConfig(claim.Run.ID, cfg)
+	runCfg := *cfg
+	peers := make([]string, 0, len(readTokens)+1)
+	peers = append(peers, claim.Ticket.Repo)
+	for peer := range readTokens {
+		peers = append(peers, peer)
+	}
+	runCfg.readGroups = [][]string{peers}
+	e.pinRunConfig(claim.Run.ID, &runCfg)
 	return &runner.RunRequest{
-		RunID:          claim.Run.ID,
-		TicketID:       claim.Ticket.ID,
-		ParentTicketID: claim.Ticket.ParentTicketID,
-		MergeSHA:       claim.Ticket.MergeSHA,
-		Preset:         preset.Name,
-		Repository:     claim.Ticket.Repo,
-		Branch:         claim.Ticket.Branch(),
-		BaseBranch:     claim.Ticket.BaseBranch,
-		Vars:           map[string]string{"repo": claim.Ticket.Repo, "auto_merge": strconv.FormatBool(cfg.autoMerge)},
-		Inputs:         inputs,
-		Prompt:         tickets.RenderLog(claim.Entries),
-		Files:          cfg.factory.Files,
-		Steps:          steps,
-		TimeoutMillis:  timeoutMillis,
-		GitName:        gitName,
-		GitEmail:       gitEmail,
-		GitHubToken:    token,
-		ResumeFromStep: claim.Run.ResumeFromStep,
-		Checkpoint:     checkpoint,
+		RunID:            claim.Run.ID,
+		TicketID:         claim.Ticket.ID,
+		ParentTicketID:   claim.Ticket.ParentTicketID,
+		MergeSHA:         claim.Ticket.MergeSHA,
+		Preset:           preset.Name,
+		Repository:       claim.Ticket.Repo,
+		Branch:           claim.Ticket.Branch(),
+		BaseBranch:       claim.Ticket.BaseBranch,
+		Vars:             map[string]string{"repo": claim.Ticket.Repo, "auto_merge": strconv.FormatBool(cfg.autoMerge)},
+		Inputs:           inputs,
+		Prompt:           tickets.RenderLog(claim.Entries),
+		Files:            cfg.factory.Files,
+		Steps:            steps,
+		TimeoutMillis:    timeoutMillis,
+		GitName:          gitName,
+		GitEmail:         gitEmail,
+		GitHubToken:      token,
+		GitHubReadTokens: readTokens,
+		ResumeFromStep:   claim.Run.ResumeFromStep,
+		Checkpoint:       checkpoint,
 	}, nil
 }
 
@@ -595,22 +653,46 @@ var ErrNoGitHubApp = errors.New("the control plane has no GitHub App, so runs us
 // RunToken makes a new token for an active run's repository, and nothing
 // else, so a run can last longer than one token.
 func (e *Engine) RunToken(ctx context.Context, runID string) (string, error) {
+	credentials, err := e.RunCredentials(ctx, runID)
+	return credentials.Token, err
+}
+
+// RunCredentials refreshes credentials only for an active run and only within
+// both its original and the current operator-approved read policies.
+func (e *Engine) RunCredentials(ctx context.Context, runID string) (protocol.GitHubToken, error) {
 	githubToken := e.githubToken()
 	if githubToken == nil {
-		return "", ErrNoGitHubApp
+		return protocol.GitHubToken{}, ErrNoGitHubApp
 	}
 	run, err := e.Store.Run(ctx, runID)
 	if err != nil {
-		return "", err
+		return protocol.GitHubToken{}, err
 	}
 	if run.Status != tickets.RunRunning || run.CancelRequested {
-		return "", tickets.ErrRunNotActive
+		return protocol.GitHubToken{}, tickets.ErrRunNotActive
 	}
 	ticket, err := e.Store.Ticket(ctx, run.TicketID)
 	if err != nil {
-		return "", err
+		return protocol.GitHubToken{}, err
 	}
-	return githubToken(ctx, ticket.Repo)
+	token, err := githubToken(ctx, ticket.Repo)
+	if err != nil {
+		return protocol.GitHubToken{}, err
+	}
+	e.mu.RLock()
+	cfg := e.runConfigs[runID]
+	e.mu.RUnlock()
+	// A restarted control plane has no original policy snapshot for the run.
+	// In that case omit reads rather than grant newly configured repositories.
+	var groups [][]string
+	if cfg != nil {
+		groups = cfg.readGroups
+	}
+	reads, err := e.readTokens(ctx, ticket.Repo, groups)
+	if err != nil {
+		return protocol.GitHubToken{}, err
+	}
+	return protocol.GitHubToken{Token: token, ReadTokens: reads}, nil
 }
 
 // Heartbeat renews a run's lease and reports whether the runner should stop it.

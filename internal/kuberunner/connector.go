@@ -114,7 +114,7 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 	timeout := time.Duration(request.TimeoutMillis) * time.Millisecond
 	// The pod cannot ask for a new GitHub token, unlike a local runner between
 	// steps, so the token it starts with must last the whole run.
-	if request.GitHubToken != "" && timeout > githubapp.TokenLifetime {
+	if (request.GitHubToken != "" || len(request.GitHubReadTokens) != 0) && timeout > githubapp.TokenLifetime {
 		return failure(fmt.Errorf("the run timeout of %s is longer than the one GitHub App token a Kubernetes run keeps, which lasts %s; set the preset's timeout or run_timeout to %s or less", timeout, githubapp.TokenLifetime, githubapp.TokenLifetime))
 	}
 	runContext, cancel := context.WithTimeout(ctx, timeout+setupAllowance)
@@ -147,7 +147,15 @@ func (c Connector) runJob(ctx context.Context, name string, request runner.RunRe
 	// token goes to the agent container, which starts only once the init
 	// container has proved the network is locked down.
 	token := request.GitHubToken
+	if len(request.GitHubReadTokens) != 0 {
+		credentials, err := json.Marshal(tokenEnvelope{Token: token, ReadTokens: request.GitHubReadTokens})
+		if err != nil || len(credentials) > maxTokenExchange {
+			return result, errors.New("invalid sandbox credentials")
+		}
+		token = string(credentials)
+	}
 	request.GitHubToken = ""
+	request.GitHubReadTokens = nil
 	body, err := json.Marshal(request)
 	if err != nil {
 		return result, err
