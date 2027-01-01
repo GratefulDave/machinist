@@ -2258,9 +2258,19 @@ func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments [
 		}
 		checkpointRunID := ""
 		if fromStep != "" {
-			checkpointRunID, _, err = latestCheckpoint(ctx, tx, ticketID)
+			var checkpoint *protocol.Checkpoint
+			checkpointRunID, checkpoint, err = latestCheckpoint(ctx, tx, ticketID)
 			if err != nil {
 				return err
+			}
+			if checkpoint.Revision {
+				var status string
+				if err = tx.QueryRowContext(ctx, `SELECT status FROM runs WHERE id=?`, checkpointRunID).Scan(&status); err != nil {
+					return err
+				}
+				if status == RunWaiting || checkpoint.FailedStep != fromStep {
+					return ErrInvalidResumeStep
+				}
 			}
 		}
 		now := s.now()

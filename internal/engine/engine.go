@@ -625,10 +625,21 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 		steps[index] = preset.EffectiveStep(step)
 	}
 	var checkpoint *protocol.Checkpoint
+	var revisionContinuation bool
 	if claim.Run.ResumeFromStep != "" {
 		checkpoint, err = e.Store.RunCheckpoint(ctx, claim.Run.CheckpointRunID)
-		if err == nil && checkpoint.Revision && !isRevisionStep(cfg.factory, preset.Name, claim.Run.ResumeFromStep) {
-			err = errors.New("approved revision step is no longer configured")
+		if err == nil && checkpoint.Revision {
+			var previous tickets.Run
+			previous, err = e.Store.Run(ctx, claim.Run.CheckpointRunID)
+			revisionContinuation = previous.Status == tickets.RunWaiting
+			switch {
+			case checkpoint.FailedStep != claim.Run.ResumeFromStep:
+				err = errors.New("saved checkpoint belongs to a different step")
+			case revisionContinuation && !isRevisionStep(cfg.factory, preset.Name, claim.Run.ResumeFromStep):
+				err = errors.New("approved revision step is no longer configured")
+			case !revisionContinuation && !isAfterRevisionStep(preset, claim.Run.ResumeFromStep):
+				err = errors.New("reviewed checkpoint must resume after the revision step")
+			}
 		}
 		if err != nil {
 			message := "Machinist could not load the saved checkpoint for this run."
@@ -647,25 +658,26 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 	}
 	e.pinRunConfig(claim.Run.ID, cfg)
 	return &runner.RunRequest{
-		RunID:          claim.Run.ID,
-		TicketID:       claim.Ticket.ID,
-		ParentTicketID: claim.Ticket.ParentTicketID,
-		MergeSHA:       claim.Ticket.MergeSHA,
-		Preset:         preset.Name,
-		Repository:     repository,
-		Branch:         claim.Ticket.Branch(),
-		BaseBranch:     claim.Ticket.BaseBranch,
-		Vars:           vars,
-		Inputs:         inputs,
-		Prompt:         tickets.RenderLog(claim.Entries),
-		Files:          cfg.factory.Files,
-		Steps:          steps,
-		TimeoutMillis:  timeoutMillis,
-		GitName:        gitName,
-		GitEmail:       gitEmail,
-		GitHubToken:    token,
-		ResumeFromStep: claim.Run.ResumeFromStep,
-		Checkpoint:     checkpoint,
+		RunID:                claim.Run.ID,
+		TicketID:             claim.Ticket.ID,
+		ParentTicketID:       claim.Ticket.ParentTicketID,
+		MergeSHA:             claim.Ticket.MergeSHA,
+		Preset:               preset.Name,
+		Repository:           repository,
+		Branch:               claim.Ticket.Branch(),
+		BaseBranch:           claim.Ticket.BaseBranch,
+		Vars:                 vars,
+		Inputs:               inputs,
+		Prompt:               tickets.RenderLog(claim.Entries),
+		Files:                cfg.factory.Files,
+		Steps:                steps,
+		TimeoutMillis:        timeoutMillis,
+		GitName:              gitName,
+		GitEmail:             gitEmail,
+		GitHubToken:          token,
+		ResumeFromStep:       claim.Run.ResumeFromStep,
+		RevisionContinuation: revisionContinuation,
+		Checkpoint:           checkpoint,
 	}, nil
 }
 
@@ -798,7 +810,15 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 	runStatus := completion.State
 	checkpoint := completion.Checkpoint
 	if checkpoint != nil && checkpoint.Revision && runStatus != tickets.RunWaiting {
-		checkpoint = nil
+		if err := loadRunAndTicket(); err != nil {
+			return err
+		}
+		preset, _ := runFac.Preset(loadedTicket.Agent)
+		if (runStatus != tickets.RunFailed && runStatus != tickets.RunTimedOut) ||
+			checkpoint.FailedStep != completion.FailedStep || !isAfterRevisionStep(preset, checkpoint.FailedStep) ||
+			runner.ValidateAcceptedCheckpoint(checkpoint) != nil {
+			checkpoint = nil
+		}
 	}
 	if report != nil && report.Gate != nil {
 		copied := *report
@@ -1251,6 +1271,17 @@ func buildChildVars(parentVars map[string]string, targetPreset factory.Preset, o
 		return nil
 	}
 	return childVars
+}
+
+func isAfterRevisionStep(preset factory.Preset, stepName string) bool {
+	var revised bool
+	for _, step := range preset.Steps {
+		if step.Name == stepName {
+			return revised && !step.RevisionGate
+		}
+		revised = revised || step.RevisionGate
+	}
+	return false
 }
 
 func isRevisionStep(fac *factory.Factory, presetName, stepName string) bool {

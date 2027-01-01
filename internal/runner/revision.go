@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"strings"
 
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/ship"
@@ -40,7 +41,7 @@ func actionableReview(review ship.Review) bool {
 		if finding.Addressed {
 			continue
 		}
-		if !finding.Unambiguous || finding.Text == "" {
+		if !finding.Unambiguous || strings.TrimSpace(finding.Text) == "" {
 			return false
 		}
 		open = true
@@ -51,7 +52,7 @@ func actionableReview(review ship.Review) bool {
 // ValidateRevisionCheckpoint checks the pause against the saved review and the
 // previous owner-approved batch. The control plane repeats the runner's check.
 func ValidateRevisionCheckpoint(cp, previous *protocol.Checkpoint, step, details string) ([]json.RawMessage, error) {
-	if cp == nil || !cp.Revision || cp.FailedStep != step || !validGitSHA.MatchString(cp.HeadSHA) || !validGitSHA.MatchString(cp.BaseSHA) || len(cp.Worktree) != 0 || (len(cp.Patch) == 0 && cp.BaseSHA != cp.HeadSHA) {
+	if !hasExactRevisionCheckpoint(cp) || cp.FailedStep != step {
 		return nil, errors.New("revision pause has no exact workspace checkpoint")
 	}
 	if details != cp.ControlFiles[protocol.ReviewRoundsFile] || len(details) > protocol.MaxControlFileBytes {
@@ -103,6 +104,34 @@ func ValidateRevisionCheckpoint(cp, previous *protocol.Checkpoint, step, details
 		return nil, errors.New("latest review round does not match review.json")
 	}
 	return rounds, nil
+}
+
+func hasExactRevisionCheckpoint(cp *protocol.Checkpoint) bool {
+	return cp != nil && cp.Revision && validGitSHA.MatchString(cp.HeadSHA) && validGitSHA.MatchString(cp.BaseSHA) &&
+		len(cp.Worktree) == 0 && (len(cp.Patch) != 0 || cp.BaseSHA == cp.HeadSHA)
+}
+
+// ValidateAcceptedCheckpoint prevents a failed downstream step from providing
+// a retry checkpoint on unapplied or unreviewed work.
+func ValidateAcceptedCheckpoint(cp *protocol.Checkpoint) error {
+	if !hasExactRevisionCheckpoint(cp) || len(cp.ControlFiles[protocol.ReviewRoundsFile]) > protocol.MaxControlFileBytes {
+		return errors.New("accepted review has no exact workspace checkpoint")
+	}
+	rounds, err := revisionRounds(cp.ControlFiles[protocol.ReviewRoundsFile])
+	if err != nil {
+		return err
+	}
+	var latest, current revisionRound
+	body := []byte(cp.ControlFiles[ship.ReviewFile])
+	review, err := ship.ParseReview(body)
+	if err != nil {
+		return err
+	}
+	if json.Unmarshal(rounds[len(rounds)-1], &latest) != nil || json.Unmarshal(body, &current) != nil ||
+		review.Verdict != ship.Accepted || current.Head != cp.HeadSHA || latest.Head != cp.HeadSHA || !reflect.DeepEqual(review, latest.Review) {
+		return errors.New("checkpoint HEAD does not have a matching accepted review")
+	}
+	return nil
 }
 
 func captureRevisionCheckpoint(ctx context.Context, workspace Workspace, request RunRequest, step string) (*protocol.Checkpoint, error) {

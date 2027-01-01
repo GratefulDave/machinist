@@ -76,8 +76,9 @@ type RunRequest struct {
 	RefreshToken func(ctx context.Context) (string, error) `json:"-"`
 	// ResumeFromStep, when set, runs checkout (if present), restores
 	// Checkpoint, skips earlier steps, and executes from this step onward.
-	ResumeFromStep string               `json:"resume_from_step,omitempty"`
-	Checkpoint     *protocol.Checkpoint `json:"checkpoint,omitempty"`
+	ResumeFromStep       string               `json:"resume_from_step,omitempty"`
+	RevisionContinuation bool                 `json:"revision_continuation,omitempty"`
+	Checkpoint           *protocol.Checkpoint `json:"checkpoint,omitempty"`
 }
 
 // RunResult is what one run produced, on either runner type.

@@ -35,6 +35,11 @@ type revisionRoundView struct {
 
 func startRevisionGate(t *testing.T, acceptAt int, staleReview bool) (*system, tickets.Ticket) {
 	t.Helper()
+	return startRevisionGateFixture(t, acceptAt, staleReview, "", "")
+}
+
+func startRevisionGateFixture(t *testing.T, acceptAt int, staleReview bool, publishAfterAccepted, reviewAfterReport string) (*system, tickets.Ticket) {
+	t.Helper()
 	s := startWith(t, options{manualRunner: true, factory: func(t *testing.T, dir string) {
 		setPipeline(t, dir, "review-pair", `description: Two independent reviews before asking to continue.
 steps:
@@ -48,8 +53,14 @@ steps:
     run: pair-revise.sh
     revision_gate: true
   - name: publish
-    run: test "$(machinist verdict)" = accepted && printf 'Acceptance reached\n' > "$MACHINIST_DIR/result.md"
+    run: pair-publish.sh
 `)
+		writeFile(t, filepath.Join(dir, "scripts", "pair-publish.sh"), `#!/bin/sh
+set -eu
+test "$(machinist verdict)" = accepted
+`+publishAfterAccepted+`
+printf 'Acceptance reached\n' > "$MACHINIST_DIR/result.md"
+`, 0o700)
 		// Fake the reviewer only; its reports describe the actual checked-out commit.
 		writeFile(t, filepath.Join(dir, "scripts", "pair-review.sh"), fmt.Sprintf(`#!/bin/sh
 set -eu
@@ -66,7 +77,7 @@ if [ -f "$MACHINIST_DIR/review-rounds.json" ]; then
   history=$(sed 's/]}$//' "$MACHINIST_DIR/review-rounds.json"),
 fi
 printf '%%s{"round":%%s,%%s]}\n' "$history" "$round" "${review#?}" > "$MACHINIST_DIR/review-rounds.json"
-`, staleReview, acceptAt), 0o700)
+`, staleReview, acceptAt)+reviewAfterReport, 0o700)
 		writeFile(t, filepath.Join(dir, "scripts", "pair-revise.sh"), `#!/bin/sh
 set -eu
 round=$(cat revision.txt)
@@ -248,6 +259,10 @@ func TestRevisionGateRepeatsAndStopsOnSameJob(t *testing.T) {
 		t.Fatalf("stop recorded something other than a denial: %+v", final.Gate)
 	}
 	decideRevisionGate(t, s, job.ID, "approve", third.RunID, http.StatusConflict)
+	status, body := s.call(t, http.MethodPost, "/machinist/jobs/"+job.ID+"/rerun", map[string]string{"from_step": "revise"})
+	if status != http.StatusBadRequest {
+		t.Fatalf("a denied review checkpoint must not authorize rerun: HTTP %d: %s", status, body)
+	}
 	pollRevisionRunner(t, s, http.StatusNoContent)
 
 	runs, err := s.store.Runs(t.Context(), job.ID)
@@ -284,6 +299,51 @@ func TestRevisionGateRepeatsAndStopsOnSameJob(t *testing.T) {
 		if report.Rounds[1].Head != want.Checkpoint.HeadSHA || report.Rounds[0].Head == report.Rounds[1].Head {
 			t.Fatalf("run %d did not retain the two reviewed heads: %+v", i+1, report.Rounds)
 		}
+	}
+}
+
+func TestRevisionGateAcceptedPublishRetryRestoresReviewedHead(t *testing.T) {
+	// Fail the first publish then require the precise accepted review and
+	// history on retry, without authorizing any further revision.
+	firstPublish := filepath.Join(t.TempDir(), "publish-attempted")
+	checkPublish := fmt.Sprintf(`
+if [ ! -e %q ]; then touch %q; exit 1; fi
+test -z "${MACHINIST_REVISION_CONTINUATION:-}"
+grep -F "\"head\":\"$(git rev-parse HEAD)\"" "$MACHINIST_DIR/review.json" > /dev/null
+grep -F "\"round\":3" "$MACHINIST_DIR/review-rounds.json" > /dev/null
+`, firstPublish, firstPublish)
+	s, job := startRevisionGateFixture(t, 3, false, checkPublish, "")
+	first, two := runRevisionPair(t, s, job, nil)
+	assertRevisionPause(t, s, job, first, two, 2)
+	decideRevisionGate(t, s, job.ID, "approve", first.RunID, http.StatusOK)
+	_, failed := runRevisionPair(t, s, job, two.Checkpoint)
+	s.waitForState(t, job.ID, tickets.StateFailed)
+	if failed.FailedStep != "publish" || failed.Checkpoint == nil || failed.Checkpoint.HeadSHA == two.Checkpoint.HeadSHA {
+		t.Fatalf("publish failure did not save the accepted commit: state=%s step=%s checkpoint=%+v", failed.State, failed.FailedStep, failed.Checkpoint)
+	}
+	status, body := s.call(t, http.MethodPost, "/machinist/jobs/"+job.ID+"/rerun", map[string]string{"from_step": "publish"})
+	if status != http.StatusOK {
+		t.Fatalf("rerun publish: HTTP %d: %s", status, body)
+	}
+	retry, completed := runRevisionPair(t, s, job, nil)
+	if retry.ResumeFromStep != "publish" || retry.RevisionContinuation || completed.State != tickets.RunSucceeded {
+		t.Fatalf("publish retry: resume=%q continuation=%t state=%s error=%s", retry.ResumeFromStep, retry.RevisionContinuation, completed.State, completed.Error)
+	}
+}
+
+func TestRevisionGateFailedReviewRetainsHistoryWithoutResult(t *testing.T) {
+	afterReport := `
+if [ "$round" -eq 2 ]; then
+  echo 'The unresolved finding requires a human decision' >&2
+  exit 1
+fi
+`
+	s, job := startRevisionGateFixture(t, 0, false, "", afterReport)
+	_, failed := runRevisionPair(t, s, job, nil)
+	s.waitForState(t, job.ID, tickets.StateFailed)
+	if failed.Report == nil || failed.Report.Outcome != protocol.OutcomeFailed ||
+		!strings.Contains(failed.Report.Summary, "requires a human decision") || len(failed.Report.ReviewRounds) != 2 {
+		t.Fatalf("review failure without result.md lost its diagnosis or reviewed rounds: %+v", failed.Report)
 	}
 }
 

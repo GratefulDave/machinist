@@ -282,7 +282,8 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 		checkoutIdx = stepIndex(request.Steps, "checkout")
 	}
 	restored := false
-	var executedRevision bool
+	hasRevision := slices.ContainsFunc(request.Steps, func(step Step) bool { return step.RevisionGate })
+	reviewCompleted := resumeIdx >= 0 && request.Checkpoint != nil && request.Checkpoint.Revision && !request.RevisionContinuation
 	deadline := time.Now().Add(time.Duration(request.TimeoutMillis) * time.Millisecond)
 	var cloudUnavailableMarker string
 	if slices.ContainsFunc(workspace.Environment, func(entry string) bool { return strings.HasPrefix(entry, CloudLauncherEnv+"=") }) {
@@ -400,7 +401,6 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 		stderr := &lastLine{}
 		stopWatching := watchAgents(workspace.Control, log)
 		result, err := runStep(ctx, request, step, workspace, dataDirectory, log, time.Until(deadline), stderr)
-		executedRevision = executedRevision || step.RevisionGate
 		stopReplacing()
 		stopWatching()
 		if result.State == "" {
@@ -429,7 +429,7 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 				details := checkpoint.ControlFiles[protocol.ReviewRoundsFile]
 				var rounds []json.RawMessage
 				var previous *protocol.Checkpoint
-				if request.ResumeFromStep == step.Name && request.Checkpoint != nil && request.Checkpoint.Revision {
+				if request.RevisionContinuation && request.ResumeFromStep == step.Name {
 					previous = request.Checkpoint
 				}
 				rounds, pauseErr = ValidateRevisionCheckpoint(checkpoint, previous, step.Name, details)
@@ -467,13 +467,20 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 			}
 			if result.State == StateFailed || result.State == StateTimedOut || cloudUnavailable {
 				if canCheckpointStep(request.Steps, index) {
-					if cp, cpErr := captureCheckpoint(workspace, request.Branch, request.BaseBranch, step.Name); cpErr == nil {
-						output.Checkpoint = cp
+					if reviewCompleted {
+						if cp, cpErr := captureRevisionCheckpoint(ctx, workspace, request, step.Name); cpErr == nil && ValidateAcceptedCheckpoint(cp) == nil {
+							output.Checkpoint = cp
+						}
+					} else if !step.RevisionGate {
+						if cp, cpErr := captureCheckpoint(workspace, request.Branch, request.BaseBranch, step.Name); cpErr == nil {
+							output.Checkpoint = cp
+						}
 					}
 				}
 			}
 			break
 		}
+		reviewCompleted = reviewCompleted || step.RevisionGate
 		if resumeIdx >= 0 && index == checkoutIdx && index < resumeIdx && !restored {
 			if restoreErr := restoreCheckpoint(ctx, workspace, request.Checkpoint, log); restoreErr != nil {
 				output.State = StateFailed
@@ -490,10 +497,15 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 			output.State, output.Error = StateFailed, err.Error()
 		}
 	}
-	if executedRevision && output.State != StateWaiting {
+	if hasRevision && output.State != StateWaiting {
 		if rounds, roundsErr := readRevisionRounds(workspace.Control); roundsErr == nil {
-			if output.Report == nil && output.State == StateSucceeded {
-				output.Report = &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Review completed."}
+			if output.Report == nil {
+				switch output.State {
+				case StateSucceeded:
+					output.Report = &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Review completed."}
+				case StateFailed, StateTimedOut:
+					output.Report = &protocol.Report{Outcome: protocol.OutcomeFailed, Summary: output.Error, FailedStep: output.FailedStep}
+				}
 			}
 			if output.Report != nil {
 				output.Report.ReviewRounds = rounds
@@ -762,7 +774,7 @@ func runStep(ctx context.Context, request RunRequest, step Step, workspace Works
 		return Result{}, err
 	}
 	environment := stepOverrideEnvironment(workspace.Environment, step)
-	if step.RevisionGate && request.ResumeFromStep == step.Name && request.Checkpoint != nil && request.Checkpoint.Revision {
+	if step.RevisionGate && request.RevisionContinuation && request.ResumeFromStep == step.Name {
 		environment = append(environment, revisionContinuationEnv+"=1")
 	}
 	return Execute(ctx, Options{
