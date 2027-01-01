@@ -207,9 +207,24 @@ func TestRerunFromStepHTTP(t *testing.T) {
 		{"nonexistent", "is not in pipeline"},
 		{"publish", "after failed step"},
 	} {
-		resp, body := f.call(t, http.MethodPost, rerunPath, f.token, map[string]string{"from_step": tc.step, "comment": "Must not be recorded"})
+		resp, body := f.call(t, http.MethodPost, rerunPath, f.token, map[string]string{"from_step": tc.step, "comment": "Must not be recorded", "observed_checkpoint_run_id": run1.RunID})
 		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), tc.want) {
 			t.Fatalf("from_step=%q: status=%d body=%s", tc.step, resp.StatusCode, body)
+		}
+	}
+
+	for _, payload := range []map[string]string{
+		{"from_step": "review", "comment": "Must not be recorded"},
+		{"observed_checkpoint_run_id": run1.RunID, "comment": "Must not be recorded"},
+		{"observed_checkpoint_run_id": "", "comment": "Must not be recorded"},
+	} {
+		resp, body := f.call(t, http.MethodPost, rerunPath, f.token, payload)
+		want := http.StatusBadRequest
+		if payload["from_step"] != "" {
+			want = http.StatusConflict
+		}
+		if resp.StatusCode != want {
+			t.Fatalf("rerun %v: status=%d want=%d body=%s", payload, resp.StatusCode, want, body)
 		}
 	}
 

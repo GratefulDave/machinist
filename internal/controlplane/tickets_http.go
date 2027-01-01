@@ -588,7 +588,7 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 		FromStep                string `json:"from_step"`
 		Comment                 string `json:"comment"`
 		CancellationID          *int64 `json:"observed_cancellation_id"`
-		ObservedCheckpointRunID string `json:"observed_checkpoint_run_id"`
+		ObservedCheckpointRunID *string `json:"observed_checkpoint_run_id"`
 		PRNumber                *int   `json:"pr_number"`
 	}
 	if r.Body != nil {
@@ -600,6 +600,10 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 		}
 	}
 	fromStep := strings.TrimSpace(request.FromStep)
+	if fromStep == "" && request.ObservedCheckpointRunID != nil {
+		writeError(w, http.StatusBadRequest, errors.New("checkpoint run ID requires a checkpoint retry"))
+		return tickets.Ticket{}, false
+	}
 	if fromStep != "" && request.PRNumber != nil {
 		writeError(w, http.StatusBadRequest, errors.New("PR number cannot be combined with a checkpoint retry"))
 		return tickets.Ticket{}, false
@@ -658,7 +662,11 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 			}
 		}
 	}
-	ticket, err := s.store.RerunFromStep(r.Context(), id, tokenName, fromStep, request.Comment, request.ObservedCheckpointRunID)
+	observedCheckpointRunID := ""
+	if request.ObservedCheckpointRunID != nil {
+		observedCheckpointRunID = *request.ObservedCheckpointRunID
+	}
+	ticket, err := s.store.RerunFromStep(r.Context(), id, tokenName, fromStep, request.Comment, observedCheckpointRunID)
 	if err != nil {
 		writeTicketError(w, err)
 		return tickets.Ticket{}, false

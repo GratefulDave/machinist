@@ -83,6 +83,11 @@ func TestCheckpointPersistAndRerunFromStep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, observedID := range []string{"", "outdated-run"} {
+		if _, err := store.RerunFromStep(t.Context(), ticket.ID, "alice", "review", "Must not be recorded", observedID); !errors.Is(err, ErrStaleCheckpoint) {
+			t.Fatalf("RerunFromStep with observed ID %q = %v, want ErrStaleCheckpoint", observedID, err)
+		}
+	}
 	for _, step := range []string{"implement", "publish"} {
 		if _, err := store.RerunFromStep(t.Context(), ticket.ID, "alice", step, "", ""); !errors.Is(err, ErrInvalidResumeStep) {
 			t.Fatalf("RerunFromStep(%q) = %v, want ErrInvalidResumeStep", step, err)

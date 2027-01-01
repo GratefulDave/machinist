@@ -2079,7 +2079,7 @@ func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments [
 			if err != nil {
 				return err
 			}
-			if observedCheckpointRunID != "" && observedCheckpointRunID != checkpointRunID {
+			if (len(comments) > 1 && observedCheckpointRunID == "") || (observedCheckpointRunID != "" && observedCheckpointRunID != checkpointRunID) {
 				return ErrStaleCheckpoint
 			}
 			if fromStep != checkpoint.FailedStep {
