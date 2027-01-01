@@ -490,16 +490,41 @@ export function resumableStep(state, latestRun, presetSteps = []) {
   return step;
 }
 
+// Only offer earlier points that the latest run explicitly records as completed.
+export function retryPoints(state, latestRun, presetSteps = []) {
+  const failed = resumableStep(state, latestRun, presetSteps);
+  if (!failed) return [];
+  const stages = latestRun.stages || [];
+  const ordered = presetSteps.length
+    ? presetSteps.map(entry => typeof entry === "string" ? entry : entry.name)
+    : stages.map(stage => stage.name);
+  const checkout = ordered.indexOf("checkout");
+  const end = ordered.indexOf(failed);
+  if (checkout < 0 || end <= checkout) return [];
+  // Checkpoint revision metadata is not exposed by the API. A revise stage
+  // may indicate a revision checkpoint, which permits only its exact step.
+  if (failed === "revise" || stages.some(stage => stage.name === "revise")) return [failed];
+  const earlier = ordered.slice(checkout + 1, end).filter(name =>
+    stages.some(stage => stage.name === name &&
+      (stage.state === "succeeded" || (stage.state === "skipped" && stage.outcome === "resumed")))
+  );
+  return [...earlier, failed];
+}
+
 // RunAgain starts the pipeline again from its first step, or resumes from a
 // failed step when a saved checkpoint is available.
-function RunAgain({ ticketID, fromStep = "", onDone, onSignedOut }) {
+function RunAgain({ ticketID, retrySteps = [], cancelled = false, onDone, onSignedOut }) {
+  const [step, setStep] = useState(retrySteps[retrySteps.length - 1] || "");
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const [open, setOpen] = useState(false);
+  const [comment, setComment] = useState("");
   async function rerun(step = "") {
     setBusy(step ? "resume" : "full");
     setError("");
     try {
-      const options = step ? { method: "POST", body: { from_step: step } } : { method: "POST" };
+      const options = step ? { method: "POST", body: { from_step: step } } :
+        cancelled && comment.trim() ? { method: "POST", body: { comment } } : { method: "POST" };
       await api(`/api/v1/tickets/${encodeURIComponent(ticketID)}/rerun`, options);
       await onDone?.();
     } catch (failure) {
@@ -514,15 +539,32 @@ function RunAgain({ ticketID, fromStep = "", onDone, onSignedOut }) {
   }
   return <div className="run-again">
     <div className="run-again-buttons">
-      {fromStep && <Button variant="default" size="sm" onClick={() => rerun(fromStep)} disabled={Boolean(busy)} aria-busy={busy === "resume" || undefined}>
+      {retrySteps.length > 1 && <label>Retry point
+        <select className="field-control" value={step} onChange={event => setStep(event.target.value)} disabled={Boolean(busy)}>
+          {retrySteps.map(name => <option key={name} value={name}>{name}</option>)}
+        </select>
+      </label>}
+      {step && <Button variant="default" size="sm" onClick={() => rerun(step)} disabled={Boolean(busy)} aria-busy={busy === "resume" || undefined}>
         {busy === "resume" ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <Play className="size-3.5" aria-hidden="true" />}
-        {busy === "resume" ? "Starting" : `Retry from ${fromStep}`}
+        {busy === "resume" ? "Starting" : `Retry from ${step}`}
       </Button>}
-      <Button variant="outline" size="sm" onClick={() => rerun("")} disabled={Boolean(busy)} aria-busy={busy === "full" || undefined}>
+      {!open && <Button type="button" variant="outline" size="sm" onClick={() => cancelled ? setOpen(true) : rerun("")} disabled={Boolean(busy)} aria-busy={busy === "full" || undefined}>
         {busy === "full" ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <RotateCcw className="size-3.5" aria-hidden="true" />}
         {busy === "full" ? "Starting" : "Run again"}
-      </Button>
+      </Button>}
     </div>
+    {open && <form className="run-again-form" onSubmit={event => { event.preventDefault(); rerun(""); }}>
+      <label className="gate-instructions">
+        <span>Instructions (optional)</span>
+        <textarea className="field-control" rows={4} value={comment} onChange={event => setComment(event.target.value)} disabled={Boolean(busy)} />
+      </label>
+      <div className="run-again-buttons">
+        <Button type="submit" variant="default" size="sm" disabled={Boolean(busy)} aria-busy={busy === "full" || undefined}>
+          {busy === "full" ? "Starting" : "Run again"}
+        </Button>
+        <Button type="button" variant="outline" size="sm" disabled={Boolean(busy)} onClick={() => { setOpen(false); setComment(""); setError(""); }}>Dismiss</Button>
+      </div>
+    </form>}
     {error && <p className="form-error" role="alert">{error}</p>}
   </div>;
 }
@@ -677,10 +719,19 @@ function GatePanel({ ticket, canRun, rounds, onDone, onSignedOut }) {
     {gate.message && <p className="prose gate-panel-message">{gate.message}</p>}
     {revision ? <>
       <ReviewRounds rounds={rounds} />
-      <p className="prose">Continue allows up to two more revision and review rounds on this job. Stop ends the job without accepting the review.</p>
+      <p className="prose">Click Continue to resume this job for up to two more revision and review rounds. Instructions are sent to the next revision. Stop ends the job without accepting the review.</p>
     </> : gate.details && <Blocks text={gate.details} className="gate-details" />}
     {canRun && <div className="gate-panel-controls">
-      <input
+      {revision ? <label className="gate-instructions">
+        <span>Instructions (optional)</span>
+        <textarea
+          className="field-control"
+          rows={4}
+          value={reason}
+          onChange={event => setReason(event.target.value)}
+          disabled={locked}
+        />
+      </label> : <input
         type="text"
         className="field-control gate-reason-input"
         value={reason}
@@ -688,7 +739,7 @@ function GatePanel({ ticket, canRun, rounds, onDone, onSignedOut }) {
         placeholder="Optional reason"
         aria-label="Reason"
         disabled={locked}
-      />
+      />}
       <div className="gate-panel-buttons">
         <Button type="button" variant="default" size="sm" onClick={() => decide("approve")} disabled={locked || continueBlocked} aria-busy={busy === "approve" || undefined}>
           {busy === "approve" ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : !revision && <Check className="size-3.5" aria-hidden="true" />}
@@ -932,7 +983,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       rounds: reviewRounds(group.runs, idx === grouped.length - 1 && revisionGate ? ticket.gate : null),
     }))
     .reverse();
-  const retryStep = resumableStep(state, runs[runs.length - 1], presetSteps);
+  const retrySteps = retryPoints(state, runs[runs.length - 1], presetSteps);
   const elapsedMillis = typeof figures?.elapsed === "number" && figures.elapsed > 0 ? figures.elapsed / 1e6 : 0;
   const totalElapsed = elapsedMillis > 0 ? formatDuration(elapsedMillis) : "";
   // The tokens and reported cost are the server's totals; the rest adds up here.
@@ -986,7 +1037,8 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       </div>
       <div className="job-actions">
         <State value={state} />
-        {canRun && finished && <RunAgain ticketID={ticket.id} fromStep={retryStep} onDone={onChange} onSignedOut={onSignedOut} />}
+        {canRun && finished && <RunAgain key={`${ticket.id}:${runs[runs.length - 1]?.id || ""}`} ticketID={ticket.id} retrySteps={retrySteps} cancelled={ticket.state === "cancelled"} onDone={onChange} onSignedOut={onSignedOut} />}
+        {state === "failed" && !retrySteps.length && <p>No safe checkpoint available for retry.</p>}
         {canRun && state === "failed" && <RetryAsNewJob ticketID={ticket.id} reason={failure} />}
         {canRun && canCancel && <CancelJob ticketID={ticket.id} onDone={onChange} onSignedOut={onSignedOut} />}
         {isAdmin && finished && <DeleteJob ticketID={ticket.id} onSignedOut={onSignedOut} />}
