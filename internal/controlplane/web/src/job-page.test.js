@@ -589,13 +589,15 @@ test("clicking Retry from <step> posts from_step to /rerun and refreshes", { tim
   await act(async () => document.querySelector(".run-again-form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
   const rerunCall = calls.find(call => call.url === "/api/v1/tickets/t_1/rerun" && call.method === "POST");
   assert.ok(rerunCall, `calls = ${JSON.stringify(calls)}`);
-  assert.deepEqual(JSON.parse(rerunCall.body), { from_step: "review", comment: "" });
+  assert.deepEqual(JSON.parse(rerunCall.body), { from_step: "review", observed_checkpoint_run_id: "run_1", comment: "" });
   assert.equal(refreshed, 1);
 
   assert.equal(document.querySelector(".job-actions select"), null, "no earlier retry point is offered");
   assert.ok(![...document.querySelectorAll(".job-actions button")].some(button => button.textContent.includes("Retry from implement")));
 
-  await act(async () => [...document.querySelectorAll(".run-again-form button")].find(button => button.textContent === "Dismiss").click());
+  const replacement = { ...detail, runs: [{ ...detail.runs[0], id: "run_2" }] };
+  await act(async () => root.render(React.createElement(JobView, { detail: replacement, onChange: () => { refreshed++; } })));
+  assert.equal(document.querySelector(".run-again-form"), null, "replacing the checkpoint closes the old form");
   const fullButton = [...document.querySelectorAll(".job-actions button")].find(button => button.textContent.includes("Run again"));
   assert.ok(fullButton, "expected Run again button");
   await act(async () => fullButton.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));

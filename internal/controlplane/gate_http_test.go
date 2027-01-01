@@ -21,6 +21,16 @@ import (
 	"github.com/owainlewis/machinist/internal/tickets"
 )
 
+func TestRevisionInstructionsRejectOversizeOnBothGateRoutes(t *testing.T) {
+	f := newFixture(t)
+	for _, path := range []string{"/api/v1/tickets/missing/approve", "/api/v1/tickets/missing/deny", "/machinist/jobs/missing/approve", "/machinist/jobs/missing/deny"} {
+		resp, body := f.call(t, http.MethodPost, path, f.token, map[string]string{"run_id": "observed-run", "reason": strings.Repeat("é", maxGateReasonBytes/2+1)})
+		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "revision instructions exceed") {
+			t.Fatalf("%s: status=%d body=%s", path, resp.StatusCode, body)
+		}
+	}
+}
+
 func gatedFactory() *factory.Factory {
 	return &factory.Factory{
 		Presets: map[string]factory.Preset{

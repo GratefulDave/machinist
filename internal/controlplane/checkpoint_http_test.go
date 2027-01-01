@@ -132,8 +132,14 @@ func TestRerunFromStepHTTP(t *testing.T) {
 		}
 	}
 
+	// A PR reference cannot bypass its validation by requesting a checkpoint.
+	resp, body = f.call(t, http.MethodPost, rerunPath, f.token, map[string]any{"from_step": "review", "pr_number": 123, "comment": "must not be added"})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("checkpoint with PR reference = %d: %s", resp.StatusCode, body)
+	}
+
 	// Valid from_step="review" succeeds and queues a resumed run carrying the checkpoint.
-	resp, body = f.call(t, http.MethodPost, rerunPath, f.token, map[string]string{"from_step": "review", "comment": "Check the tests.\nKeep the checkpoint."})
+	resp, body = f.call(t, http.MethodPost, rerunPath, f.token, map[string]string{"from_step": "review", "observed_checkpoint_run_id": run1.RunID, "comment": "Check the tests.\nKeep the checkpoint."})
 	if resp.StatusCode != http.StatusOK || decodeTicket(t, body).State != tickets.StateWorking {
 		t.Fatalf("rerun from_step status = %d: %s", resp.StatusCode, body)
 	}
@@ -153,6 +159,30 @@ func TestRerunFromStepHTTP(t *testing.T) {
 	}
 	if !strings.Contains(run2.Prompt, "Check the tests.\nKeep the checkpoint.") || strings.Contains(run2.Prompt, "must not be added") {
 		t.Fatalf("unexpected resumed prompt: %s", run2.Prompt)
+	}
+
+	// A replacement checkpoint at the same step must not accept the old page's instructions.
+	if resp, body := f.call(t, http.MethodPost, "/api/v1/runs/"+run2.RunID+"/complete", f.token, completion); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("complete replacement checkpoint = %d: %s", resp.StatusCode, body)
+	}
+	resp, body = f.call(t, http.MethodPost, rerunPath, f.token, map[string]string{"from_step": "review", "observed_checkpoint_run_id": run1.RunID, "comment": "stale instruction"})
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("stale checkpoint = %d: %s", resp.StatusCode, body)
+	}
+	_, fresh = f.call(t, http.MethodGet, "/api/v1/tickets/"+ticket.ID, f.token, nil)
+	if strings.Contains(string(fresh), "stale instruction") {
+		t.Fatal("stale instruction was recorded")
+	}
+	resp, body = f.call(t, http.MethodPost, rerunPath, f.token, map[string]string{"from_step": "review", "observed_checkpoint_run_id": run2.RunID})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("replacement checkpoint retry = %d: %s", resp.StatusCode, body)
+	}
+	if err := f.server.engine.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	run2, err = f.server.engine.Assign(t.Context(), "runner-1", []string{protocol.StepsHarness}, nil, false)
+	if err != nil || run2 == nil {
+		t.Fatalf("replacement assignment = %+v, err = %v", run2, err)
 	}
 
 	// Complete run2 as failed WITHOUT a checkpoint (e.g. checkout failed).

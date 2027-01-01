@@ -2176,7 +2176,7 @@ func (s *Store) RerunFromStep(ctx context.Context, ticketID, by, fromStep string
 }
 
 // RerunFromStepWithInstructions adds optional instructions atomically with the checkpoint retry.
-func (s *Store) RerunFromStepWithInstructions(ctx context.Context, ticketID, by, fromStep, instructions string) (Ticket, error) {
+func (s *Store) RerunFromStepWithInstructions(ctx context.Context, ticketID, by, fromStep, instructions string, observedCheckpointRunID ...string) (Ticket, error) {
 	fromStep = strings.TrimSpace(fromStep)
 	if fromStep == "" {
 		return Ticket{}, ErrInvalidResumeStep
@@ -2185,7 +2185,7 @@ func (s *Store) RerunFromStepWithInstructions(ctx context.Context, ticketID, by,
 	if instructions = strings.TrimSpace(instructions); instructions != "" {
 		comments = append(comments, Comment{Body: instructions})
 	}
-	return s.reply(ctx, ticketID, by, TouchRerun, comments, fromStep, nil)
+	return s.reply(ctx, ticketID, by, TouchRerun, comments, fromStep, nil, observedCheckpointRunID...)
 }
 
 // Comment is one comment to add to a ticket's log. Key, when set, is unique:
@@ -2239,6 +2239,7 @@ func (s *Store) Reply(ctx context.Context, ticketID, by string, comments []Comme
 
 // ErrStaleCancelledRun means the cancelled attempt shown to the user has changed.
 var ErrStaleCancelledRun = errors.New("the cancelled run has changed; reload the job")
+var ErrStaleCheckpoint = errors.New("the checkpoint run has changed; reload the job")
 
 // RerunCancelled starts the observed cancelled attempt again, optionally with instructions.
 func (s *Store) RerunCancelled(ctx context.Context, ticketID, by string, observedCancellationID int64, comment string) (Ticket, error) {
@@ -2253,7 +2254,7 @@ func (s *Store) RerunCancelled(ctx context.Context, ticketID, by string, observe
 // reply runs a ticket again and records it as one human touch of kind. When
 // fromStep is non-empty, the next run resumes from the latest failed run's
 // saved checkpoint starting at fromStep.
-func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments []Comment, fromStep string, observedCancellationID *int64) (Ticket, error) {
+func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments []Comment, fromStep string, observedCancellationID *int64, observedCheckpointRunID ...string) (Ticket, error) {
 	var ticket Ticket
 	err := s.inTx(ctx, func(tx querier) error {
 		var err error
@@ -2299,6 +2300,9 @@ func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments [
 			checkpointRunID, checkpoint, err = latestCheckpoint(ctx, tx, ticketID)
 			if err != nil {
 				return err
+			}
+			if len(observedCheckpointRunID) > 0 && checkpointRunID != observedCheckpointRunID[0] {
+				return ErrStaleCheckpoint
 			}
 			// A checkpoint captures the workspace at failure, not at earlier
 			// steps. Only its saved step can be retried from that workspace.

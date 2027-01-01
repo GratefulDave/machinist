@@ -492,7 +492,7 @@ export function resumableStep(state, latestRun, presetSteps = []) {
 
 // RunAgain starts the pipeline again from its first step, or resumes from a
 // failed step when a saved checkpoint is available.
-function RunAgain({ ticketID, step = "", cancelled = false, observedCancellationID = 0, onDone, onSignedOut }) {
+function RunAgain({ ticketID, step = "", observedCheckpointRunID = "", cancelled = false, observedCancellationID = 0, onDone, onSignedOut }) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [open, setOpen] = useState(null);
@@ -501,7 +501,7 @@ function RunAgain({ ticketID, step = "", cancelled = false, observedCancellation
     setBusy(step ? "resume" : "full");
     setError("");
     try {
-      const options = { method: "POST", body: { comment, ...(step ? { from_step: step } : {}), ...(cancelled ? { observed_cancellation_id: observedCancellationID } : {}) } };
+      const options = { method: "POST", body: { comment, ...(step ? { from_step: step, observed_checkpoint_run_id: observedCheckpointRunID } : {}), ...(cancelled ? { observed_cancellation_id: observedCancellationID } : {}) } };
       await api(`/api/v1/tickets/${encodeURIComponent(ticketID)}/rerun`, options);
       await onDone?.();
     } catch (failure) {
@@ -955,7 +955,8 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       rounds: reviewRounds(group.runs, idx === grouped.length - 1 && revisionGate ? ticket.gate : null),
     }))
     .reverse();
-  const retryStep = resumableStep(state, runs[runs.length - 1], presetSteps);
+  const latestRun = runs[runs.length - 1];
+  const retryStep = resumableStep(state, latestRun, presetSteps);
   const elapsedMillis = typeof figures?.elapsed === "number" && figures.elapsed > 0 ? figures.elapsed / 1e6 : 0;
   const totalElapsed = elapsedMillis > 0 ? formatDuration(elapsedMillis) : "";
   // The tokens and reported cost are the server's totals; the rest adds up here.
@@ -1009,7 +1010,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       </div>
       <div className="job-actions">
         <State value={state} />
-        {canRun && finished && <RunAgain key={`${ticket.id}:${entries.findLast(entry => entry.kind === "cancellation")?.id || entries[entries.length - 1]?.id || 0}`} ticketID={ticket.id} step={retryStep} cancelled={ticket.state === "cancelled"} observedCancellationID={entries.findLast(entry => entry.kind === "cancellation")?.id || entries[entries.length - 1]?.id || 0} onDone={onChange} onSignedOut={onSignedOut} />}
+        {canRun && finished && <RunAgain key={`${ticket.id}:${latestRun?.id || ""}:${entries.findLast(entry => entry.kind === "cancellation")?.id || entries[entries.length - 1]?.id || 0}`} ticketID={ticket.id} step={retryStep} observedCheckpointRunID={latestRun?.id || ""} cancelled={ticket.state === "cancelled"} observedCancellationID={entries.findLast(entry => entry.kind === "cancellation")?.id || entries[entries.length - 1]?.id || 0} onDone={onChange} onSignedOut={onSignedOut} />}
         {state === "failed" && !retryStep && <p>No safe checkpoint available for retry.</p>}
         {canRun && state === "failed" && <RetryAsNewJob ticketID={ticket.id} reason={failure} />}
         {canRun && canCancel && <CancelJob ticketID={ticket.id} onDone={onChange} onSignedOut={onSignedOut} />}

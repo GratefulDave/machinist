@@ -1012,6 +1012,9 @@ func (s *Server) mcpDecideGate(r *http.Request, auth tickets.TokenAuth, raw []by
 	if id == "" {
 		return nil, errors.New("id is required")
 	}
+	if args.RunID != "" && len(strings.TrimSpace(args.Reason)) > maxGateReasonBytes {
+		return nil, errRevisionInstructionsTooLong
+	}
 	reason := normalizeGateReason(args.Reason)
 	ctx := r.Context()
 	ticket, err := decide(ctx, id, auth.Name, reason, args.RunID)

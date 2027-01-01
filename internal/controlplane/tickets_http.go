@@ -32,6 +32,7 @@ import (
 const maxGateReasonBytes = 1024
 
 var errGateUnresumable = errors.New("gate cannot be resumed")
+var errRevisionInstructionsTooLong = fmt.Errorf("revision instructions exceed %d bytes", maxGateReasonBytes)
 
 func (s *Server) writeTicket(w http.ResponseWriter, _ *http.Request, status int, ticket tickets.Ticket) {
 	writeJSON(w, status, ticket)
@@ -39,11 +40,11 @@ func (s *Server) writeTicket(w http.ResponseWriter, _ *http.Request, status int,
 
 func writeTicketError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, sources.ErrInvalidRequest), errors.Is(err, tickets.ErrNoCheckpoint), errors.Is(err, tickets.ErrInvalidResumeStep):
+	case errors.Is(err, sources.ErrInvalidRequest), errors.Is(err, tickets.ErrNoCheckpoint), errors.Is(err, tickets.ErrInvalidResumeStep), errors.Is(err, errRevisionInstructionsTooLong):
 		writeError(w, http.StatusBadRequest, err)
 	case errors.Is(err, tickets.ErrNotFound):
 		writeError(w, http.StatusNotFound, err)
-	case errors.Is(err, tickets.ErrTicketEnded), errors.Is(err, tickets.ErrStillWorking), errors.Is(err, tickets.ErrStaleCancelledRun), errors.Is(err, tickets.ErrNotWaiting), errors.Is(err, errGateUnresumable):
+	case errors.Is(err, tickets.ErrTicketEnded), errors.Is(err, tickets.ErrStillWorking), errors.Is(err, tickets.ErrStaleCancelledRun), errors.Is(err, tickets.ErrStaleCheckpoint), errors.Is(err, tickets.ErrNotWaiting), errors.Is(err, errGateUnresumable):
 		writeError(w, http.StatusConflict, err)
 	default:
 		writeError(w, http.StatusInternalServerError, err)
@@ -597,8 +598,9 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 		// Comment is what the person tells the next run.
 		Comment string `json:"comment"`
 		// PRNumber, when sent, is the pull request the comment was written about.
-		PRNumber               int    `json:"pr_number"`
-		ObservedCancellationID *int64 `json:"observed_cancellation_id"`
+		PRNumber                int     `json:"pr_number"`
+		ObservedCancellationID  *int64  `json:"observed_cancellation_id"`
+		ObservedCheckpointRunID *string `json:"observed_checkpoint_run_id"`
 	}
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
@@ -609,6 +611,10 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 		}
 	}
 	fromStep := strings.TrimSpace(request.FromStep)
+	if (fromStep != "" && request.PRNumber != 0) || (request.ObservedCheckpointRunID != nil && (fromStep == "" || *request.ObservedCheckpointRunID == "")) {
+		writeError(w, http.StatusBadRequest, errors.New("checkpoint retry requires from_step and cannot include pr_number"))
+		return tickets.Ticket{}, false
+	}
 	if request.ObservedCancellationID != nil {
 		if fromStep != "" || request.PRNumber != 0 {
 			writeError(w, http.StatusBadRequest, errors.New("cancelled rerun cannot include from_step or pr_number"))
@@ -683,7 +689,11 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 			}
 		}
 	}
-	ticket, err := s.store.RerunFromStepWithInstructions(r.Context(), id, tokenName, fromStep, request.Comment)
+	var observed []string
+	if request.ObservedCheckpointRunID != nil {
+		observed = append(observed, *request.ObservedCheckpointRunID)
+	}
+	ticket, err := s.store.RerunFromStepWithInstructions(r.Context(), id, tokenName, fromStep, request.Comment, observed...)
 	if err != nil {
 		writeTicketError(w, err)
 		return tickets.Ticket{}, false
@@ -803,6 +813,10 @@ func decodeGateReason(w http.ResponseWriter, r *http.Request) (gateDecisionReque
 	var request gateDecisionRequest
 	if err := json.Unmarshal(body, &request); err != nil {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
+		return gateDecisionRequest{}, false
+	}
+	if request.RunID != "" && len(strings.TrimSpace(request.Reason)) > maxGateReasonBytes {
+		writeTicketError(w, errRevisionInstructionsTooLong)
 		return gateDecisionRequest{}, false
 	}
 	request.Reason = normalizeGateReason(request.Reason)
