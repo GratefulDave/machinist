@@ -94,10 +94,13 @@ var claudeEvents = map[string]bool{
 }
 
 type event struct {
-	Type    string `json:"type"`
-	Subtype string `json:"subtype"`
-	Model   string `json:"model"`
-	Message struct {
+	Type          string `json:"type"`
+	Subtype       string `json:"subtype"`
+	Model         string `json:"model"`
+	Effort        string `json:"effort"`
+	ParentToolUse string `json:"parent_tool_use_id"`
+	Message       struct {
+		Model   string  `json:"model"`
 		Content []block `json:"content"`
 	} `json:"message"`
 	IsError    bool     `json:"is_error"`
@@ -137,13 +140,24 @@ func Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usage, e
 	var usage *Usage
 	// next is the minute at which each subagent is next reported.
 	next := map[string]int{}
+	var initialModel, resolvedModel, effort string
 	err := eachLine(r, w, cwd, func(line string) ([]string, bool) {
 		var parsed event
 		if !decodeEvent([]byte(line), &parsed) || !claudeEvents[parsed.Type] {
 			return nil, false
 		}
-		if parsed.Type == "system" && parsed.Subtype == "init" && parsed.Model != "" {
-			report(parsed.Model, protocol.ModelReported)
+		if parsed.Type == "system" && parsed.Subtype == "init" {
+			initialModel = parsed.Model
+			effort = parsed.Effort
+			if initialModel != "" {
+				report(initialModel, protocol.ModelReported)
+			}
+		}
+		if parsed.Type == "assistant" && parsed.ParentToolUse == "" {
+			if model := parsed.Message.Model; model != "" && model != "<synthetic>" {
+				resolvedModel = model
+				report(model, protocol.ModelReported)
+			}
 		}
 		if parsed.Type == "result" {
 			u := parsed.Usage
@@ -159,7 +173,10 @@ func Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usage, e
 		}
 		return describe(parsed, cwd), true
 	})
-	return usage, err
+	if resolvedModel == "" {
+		resolvedModel = initialModel
+	}
+	return withExecution(usage, resolvedModel, effort), err
 }
 
 func describe(e event, cwd string) []string {

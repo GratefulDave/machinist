@@ -15,6 +15,208 @@ import (
 	"github.com/owainlewis/machinist/internal/protocol"
 )
 
+func TestAutoRouteStoreTransition(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status string
+		late   bool
+		want   string
+	}{
+		{"clean", RunSucceeded, false, "simple"},
+		{"fresh input", RunSucceeded, true, "auto"},
+		{"interrupted", RunInterrupted, false, "auto"},
+		{"cancelled", RunSucceeded, false, "auto"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := openStore(t)
+			ctx := t.Context()
+			input := request("route:" + tc.name)
+			input.Agent = "auto"
+			ticket, _, err := store.CreateTicket(ctx, input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			claim := claimRun(t, store, ticket)
+			if tc.late {
+				if _, added, err := store.AddInput(ctx, ticket.ID, Input{Kind: EntryComment, Author: "bob", Body: "Change the other icon", SourceKey: "late"}); err != nil || !added {
+					t.Fatalf("late input added=%v err=%v", added, err)
+				}
+			}
+			if tc.name == "cancelled" {
+				if _, err := store.Cancel(ctx, ticket.ID, "alice"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			transition := Transition{State: StateWorking, NextPreset: "simple", NextVars: map[string]string{"region": "us-east-1"}}
+			decide := func(Ticket, string) Transition { return transition }
+			completion := RunCompletion{RunID: claim.Run.ID, Status: tc.status}
+			if _, _, err := store.CompleteRun(ctx, completion, decide); err != nil {
+				t.Fatal(err)
+			}
+			got := reload(t, store, ticket.ID)
+			wantState := StateWorking
+			if tc.name == "cancelled" {
+				wantState = StateCancelled
+			}
+			if got.Agent != tc.want || got.State != wantState || got.Branch() != ticket.Branch() || got.ID != ticket.ID {
+				t.Errorf("route changed ticket identity/state or chose the wrong preset: %+v; want %q", got, tc.want)
+			}
+			if tc.want == "simple" {
+				if len(got.Vars) != 1 || got.Vars["region"] != "us-east-1" {
+					t.Errorf("destination vars = %v, want region=us-east-1", got.Vars)
+				}
+			} else if len(got.Vars) != 0 {
+				t.Errorf("routing wrote variables without switching presets: %v", got.Vars)
+			}
+			entries, err := store.Entries(ctx, ticket.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range entries {
+				if (tc.status == RunSucceeded && wantState != StateCancelled && entry.Body == input.Body || entry.Body == "Change the other icon") && entry.ConsumedByRun != "" {
+					t.Errorf("next run cannot claim input %q, consumed by %q", entry.Body, entry.ConsumedByRun)
+				}
+			}
+			if _, _, err := store.CompleteRun(ctx, completion, decide); !errors.Is(err, ErrRunNotActive) {
+				t.Errorf("completion replay: %v", err)
+			}
+		})
+	}
+}
+
+func TestAutoRouteNotReadyWithPendingInput(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		pending bool
+		cancel  bool
+		state   string
+	}{
+		{name: "no answer", state: StateFailed},
+		{name: "answer arrived during triage", pending: true, state: StateWorking},
+		{name: "cancelled despite answer", pending: true, cancel: true, state: StateCancelled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := openStore(t)
+			ctx := t.Context()
+			input := request("route-not-ready")
+			input.Agent = "auto"
+			ticket, _, err := store.CreateTicket(ctx, input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			claim := claimRun(t, store, ticket)
+			const answer = "Use the accessible icon"
+			if tc.pending {
+				if _, added, err := store.AddInput(ctx, ticket.ID, Input{Kind: EntryComment, Author: "alice", Body: answer, SourceKey: "route-answer"}); err != nil || !added {
+					t.Fatalf("AddInput: added=%v err=%v", added, err)
+				}
+			}
+			if tc.cancel {
+				if _, err := store.Cancel(ctx, ticket.ID, "alice"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const question = "Which icon should be used?"
+			if _, _, err := store.CompleteRun(ctx, RunCompletion{RunID: claim.Run.ID, Status: RunFailed}, func(Ticket, string) Transition {
+				return Transition{State: StateFailed, Message: question, ReclassifyOnInput: true}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if got := reload(t, store, ticket.ID); got.State != tc.state || got.Agent != "auto" {
+				t.Fatalf("ticket is %s with preset %s; want %s with auto", got.State, got.Agent, tc.state)
+			}
+			entries, err := store.Entries(ctx, ticket.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range entries {
+				if entry.Body == question && tc.pending {
+					t.Error("stale question was sent despite the pending answer")
+				}
+				if entry.Kind == EntryRequest && tc.cancel && entry.ConsumedByRun != claim.Run.ID {
+					t.Error("cancelled completion changed the original request's claim")
+				}
+			}
+			if tc.state == StateFailed {
+				if !strings.Contains(entries[len(entries)-1].Body, question) {
+					t.Error("the unanswered question was not reported")
+				}
+			}
+			if tc.state == StateWorking {
+				next := claimRun(t, store, ticket)
+				var requestClaim, answerClaim string
+				for _, entry := range next.Entries {
+					switch entry.Body {
+					case input.Body:
+						requestClaim = entry.ConsumedByRun
+					case answer:
+						answerClaim = entry.ConsumedByRun
+					}
+				}
+				if requestClaim != next.Run.ID || answerClaim != next.Run.ID {
+					t.Errorf("reclassification did not claim both inputs: request=%q answer=%q want %q", requestClaim, answerClaim, next.Run.ID)
+				}
+			}
+		})
+	}
+}
+
+func TestAutoRouteResetsRetryBudgetAfterLostTriageRuns(t *testing.T) {
+	store := openStore(t)
+	ctx := t.Context()
+	input := request("route-retry-budget")
+	input.Agent = "auto"
+	ticket, _, err := store.CreateTicket(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertTurns := func(want int) {
+		t.Helper()
+		if got, err := store.TurnsSinceHuman(ctx, ticket.ID); err != nil || got != want {
+			t.Fatalf("turns = %d, want %d, err = %v", got, want, err)
+		}
+	}
+
+	var firstClaim string
+	for attempt := 1; attempt <= 2; attempt++ {
+		claim := claimRun(t, store, ticket)
+		if attempt == 1 {
+			firstClaim = claim.Run.ID
+		}
+		if _, _, err := store.CompleteRun(ctx, RunCompletion{RunID: claim.Run.ID, Status: RunInterrupted}, completeTo(StateWorking)); err != nil {
+			t.Fatal(err)
+		}
+		assertTurns(attempt)
+	}
+	triage := claimRun(t, store, ticket)
+	assertTurns(3)
+	if _, _, err := store.CompleteRun(ctx, RunCompletion{RunID: triage.Run.ID, Status: RunSucceeded}, func(Ticket, string) Transition {
+		return Transition{State: StateWorking, NextPreset: "simple", Message: "Auto → simple"}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := reload(t, store, ticket.ID); got.State != StateWorking || got.Agent != "simple" {
+		t.Fatalf("ticket did not route to implementation: %+v", got)
+	}
+	assertTurns(0)
+	implementation := claimRun(t, store, ticket)
+	assertTurns(1)
+	var requestClaim string
+	for _, entry := range implementation.Entries {
+		if entry.Kind == EntryRequest {
+			requestClaim = entry.ConsumedByRun
+		}
+	}
+	if requestClaim != firstClaim {
+		t.Errorf("original request's claim changed: got %q, want %q", requestClaim, firstClaim)
+	}
+	if _, _, err := store.CompleteRun(ctx, RunCompletion{RunID: implementation.Run.ID, Status: RunInterrupted}, completeTo(StateWorking)); err != nil {
+		t.Fatal(err)
+	}
+	claimRun(t, store, ticket)
+	assertTurns(2)
+}
+
 func openStore(t *testing.T) *Store {
 	t.Helper()
 	if pgURL := strings.TrimSpace(os.Getenv("TEST_POSTGRES_URL")); pgURL != "" {

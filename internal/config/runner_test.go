@@ -84,6 +84,31 @@ func TestLoadRunnerNamesOldKeys(t *testing.T) {
 	}
 }
 
+func TestLabelProbeConfiguration(t *testing.T) {
+	for _, test := range []struct{ name, body, want string }{
+		{"undeclared", "label_probes: {other: [/bin/true]}\n", "not declared"},
+		{"empty", "label_probes: {cloud: []}\n", "absolute executable"},
+		{"relative", "label_probes: {cloud: [launcher, --probe]}\n", "absolute executable"},
+		{"duplicate", "label_probes: {cloud: [/bin/true], CLOUD: [/bin/false]}\n", "duplicate probe"},
+		{"docker", "label_probes: {cloud: [/bin/true]}\ndocker: {}\n", "only local runners"},
+		{"kubernetes", "label_probes: {cloud: [/bin/true]}\nkubernetes: {}\n", "only local runners"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, _, err := loadRunnerBody(t, runnerBase+"labels: [cloud, local]\n"+test.body)
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("load error = %v, want %q", err, test.want)
+			}
+		})
+	}
+	runner, _, err := loadRunnerBody(t, runnerBase+"labels: [cloud, local]\nlabel_probes: {' CLOUD ': [/bin/true, '$HOME']}\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(runner.LabelProbes["cloud"], " "); got != "/bin/true $HOME" {
+		t.Fatalf("probe argv = %q", got)
+	}
+}
+
 func TestLoadRunnerRejectsInvalidConfiguration(t *testing.T) {
 	for _, test := range []struct{ body, want string }{
 		{"token_file: t\n", "control_plane"},

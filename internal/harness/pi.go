@@ -26,10 +26,13 @@ func (Pi) Command(request Request) ([]string, string) {
 }
 
 type piEvent struct {
-	Type     string         `json:"type"`
-	ToolName string         `json:"toolName"`
-	Args     map[string]any `json:"args"`
-	IsError  bool           `json:"isError"`
+	Type          string         `json:"type"`
+	ToolName      string         `json:"toolName"`
+	Args          map[string]any `json:"args"`
+	IsError       bool           `json:"isError"`
+	Configured    string         `json:"configured"`
+	ThinkingLevel string         `json:"thinkingLevel"`
+	Resolved      string         `json:"resolved"`
 	// Message is a model's message, or the text of a notice.
 	Message json.RawMessage `json:"message"`
 	// Errors of extension_error, a failed auto_retry_end and compaction_end.
@@ -41,10 +44,13 @@ type piEvent struct {
 }
 
 type piMessage struct {
-	Role     string `json:"role"`
-	Provider string `json:"provider"`
-	Model    string `json:"model"`
-	Content  []struct {
+	Role          string `json:"role"`
+	Provider      string `json:"provider"`
+	Model         string `json:"model"`
+	UpstreamModel string `json:"upstreamModel"`
+	ResponseID    string `json:"responseId"`
+	Timestamp     int64  `json:"timestamp"`
+	Content       []struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	} `json:"content"`
@@ -54,7 +60,7 @@ type piMessage struct {
 		CacheRead  int64 `json:"cacheRead"`
 		CacheWrite int64 `json:"cacheWrite"`
 		Cost       struct {
-			Total float64 `json:"total"`
+			Total *float64 `json:"total"`
 		} `json:"cost"`
 	} `json:"usage"`
 	StopReason   string `json:"stopReason"`
@@ -71,6 +77,11 @@ var piEvents = map[string]bool{"agent_start": true, "agent_end": true, "turn_sta
 	"todo_reminder": true, "todo_updated": true, "ttsr_triggered": true, "ttsr_injection": true,
 	"extension_error": true, "extension_ui_request": true, "extension_ui_response": true}
 
+type piResponseKey struct {
+	provider, model, id string
+	timestamp           int64
+}
+
 // Format copies Pi's JSON events from r to w as readable lines.
 func (Pi) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usage, error) {
 	return formatPiEvents(r, w, cwd, report, "Pi started")
@@ -78,6 +89,8 @@ func (Pi) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usa
 
 func formatPiEvents(r io.Reader, w io.Writer, cwd string, report ModelReport, started string) (*Usage, error) {
 	var usage *Usage
+	var model, effort string
+	var seen map[piResponseKey]struct{}
 	turns := 0
 	err := eachLine(r, w, cwd, func(line string) ([]string, bool) {
 		var e piEvent
@@ -122,6 +135,12 @@ func formatPiEvents(r io.Reader, w io.Writer, cwd string, report ModelReport, st
 			return []string{fmt.Sprintf("Finished after %d turns", turns)}, true
 		case "turn_end":
 			turns++
+		case "thinking_level_changed":
+			// Configured "auto" is a selector, not the effort used.
+			effort = e.Resolved
+			if effort == "" && e.Configured != "auto" && e.ThinkingLevel != "auto" {
+				effort = e.ThinkingLevel
+			}
 		case "tool_execution_start":
 			return []string{ActionPrefix + piAction(e, cwd)}, true
 		case "tool_execution_end":
@@ -132,29 +151,56 @@ func formatPiEvents(r io.Reader, w io.Writer, cwd string, report ModelReport, st
 			if message.Role != "assistant" {
 				return nil, true
 			}
+			// Only message_end is authoritative; turn_end and agent_end replay
+			// completed messages. Replayed message_end events keep their response
+			// ID (or the request timestamp when the backend provides no ID).
+			if message.ResponseID != "" || message.Timestamp != 0 {
+				key := piResponseKey{provider: message.Provider, model: message.Model, id: message.ResponseID}
+				if key.id == "" {
+					key.timestamp = message.Timestamp
+				}
+				if _, exists := seen[key]; exists {
+					return nil, true
+				}
+				if seen == nil {
+					seen = make(map[piResponseKey]struct{})
+				}
+				seen[key] = struct{}{}
+			}
+			if message.UpstreamModel != "" {
+				model = message.UpstreamModel
+			} else if message.Model != "" {
+				model = message.Model
+			}
 			u := message.Usage
 			if usage == nil {
 				usage = &Usage{}
 			}
-			usage.Tokens += u.Input + u.Output + u.CacheRead + u.CacheWrite
-			usage.Cost += u.Cost.Total
-			usage.Split.Input += u.Input
-			usage.Split.CacheRead += u.CacheRead
-			usage.Split.CacheWrite += u.CacheWrite
-			usage.Split.Output += u.Output
-			// One call can change model, and each has its own price.
-			name := message.Model
-			if name != "" && message.Provider != "" {
-				name = message.Provider + "/" + name
+			tokens := u.Input + u.Output + u.CacheRead + u.CacheWrite
+			usage.Tokens += tokens
+			// OMP supplies zero cost when no model prices are configured.
+			if u.Cost.Total != nil && *u.Cost.Total != 0 {
+				usage.Cost += *u.Cost.Total
+			} else if tokens > 0 {
+				usage.CostUnknown = true
+				usage.Split.Input += u.Input
+				usage.Split.CacheRead += u.CacheRead
+				usage.Split.CacheWrite += u.CacheWrite
+				usage.Split.Output += u.Output
+				// One call can change model, and each has its own price.
+				name := message.Model
+				if name != "" && message.Provider != "" {
+					name = message.Provider + "/" + name
+				}
+				i := slices.IndexFunc(usage.Unpriced, func(use protocol.TokenUse) bool { return use.Model == name })
+				if i < 0 {
+					i, usage.Unpriced = len(usage.Unpriced), append(usage.Unpriced, protocol.TokenUse{Model: name})
+				}
+				usage.Unpriced[i].Input += u.Input
+				usage.Unpriced[i].CacheRead += u.CacheRead
+				usage.Unpriced[i].CacheWrite += u.CacheWrite
+				usage.Unpriced[i].Output += u.Output
 			}
-			i := slices.IndexFunc(usage.Unpriced, func(use protocol.TokenUse) bool { return use.Model == name })
-			if i < 0 {
-				i, usage.Unpriced = len(usage.Unpriced), append(usage.Unpriced, protocol.TokenUse{Model: name})
-			}
-			usage.Unpriced[i].Input += u.Input
-			usage.Unpriced[i].CacheRead += u.CacheRead
-			usage.Unpriced[i].CacheWrite += u.CacheWrite
-			usage.Unpriced[i].Output += u.Output
 			var lines []string
 			for _, block := range message.Content {
 				if text := strings.TrimSpace(block.Text); block.Type == "text" && text != "" {
@@ -168,11 +214,7 @@ func formatPiEvents(r io.Reader, w io.Writer, cwd string, report ModelReport, st
 		}
 		return nil, true
 	})
-	// A provider with no prices configured reports tokens and no cost.
-	if usage != nil && usage.Cost == 0 && usage.Tokens > 0 {
-		usage.CostUnknown = true
-	}
-	return usage, err
+	return withExecution(usage, model, effort), err
 }
 
 func piAction(e piEvent, cwd string) string {

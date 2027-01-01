@@ -157,6 +157,8 @@ git commit -m "Pushed change"
 git push -u origin HEAD
 printf '{"verdict":"accepted"}\n' > "$MACHINIST_DIR/review.json"
 printf '{"decision":"approve","risk":"low","reason":"ok"}\n' > "$MACHINIST_DIR/merge-gate.json"
+printf '{"head":"%s","axes":{}}\n' "$(git rev-parse HEAD)" > "$MACHINIST_DIR/risk.json"
+printf '{"title":"Pushed change"}\n' > "$MACHINIST_DIR/pr.json"
 `},
 		Step{Name: "merge", Run: `echo "transient github error" >&2; exit 1`},
 	)
@@ -181,6 +183,8 @@ test "$(git rev-parse HEAD)" = "` + res1.Checkpoint.HeadSHA + `"
 grep -q "pushed change" pushed.txt
 grep -q '"approve"' "$MACHINIST_DIR/merge-gate.json"
 grep -q '"accepted"' "$MACHINIST_DIR/review.json"
+grep -q "$(git rev-parse HEAD)" "$MACHINIST_DIR/risk.json"
+grep -q '"Pushed change"' "$MACHINIST_DIR/pr.json"
 printf 'Merged cleanly.\n' > "$MACHINIST_DIR/result.md"
 `},
 	)

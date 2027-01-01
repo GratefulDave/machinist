@@ -233,13 +233,13 @@ printf '{"type":"result","num_turns":1,"total_cost_usd":0.42,"usage":{"input_tok
 		t.Fatalf("result = %+v", result)
 	}
 
-	wantReview := []protocol.Agent{{Name: "review", Harness: "agy", Model: "gemini-4-neon-high", ModelSource: protocol.ModelReported}}
+	wantReview := []protocol.Agent{{Name: "review", Harness: "agy", Model: "gemini-4-neon-high", ModelSource: protocol.ModelReported, ResolvedModel: "gemini-4-neon-high"}}
 	wantRevise := []protocol.Agent{
-		{Name: "revise", Harness: "agy", Model: "gemini-4-neon-high", ModelSource: protocol.ModelReported},
-		{Name: "review", Harness: "agy", Model: "gemini-4-neon-high", ModelSource: protocol.ModelReported},
+		{Name: "revise", Harness: "agy", Model: "gemini-4-neon-high", ModelSource: protocol.ModelReported, ResolvedModel: "gemini-4-neon-high"},
+		{Name: "review", Harness: "agy", Model: "gemini-4-neon-high", ModelSource: protocol.ModelReported, ResolvedModel: "gemini-4-neon-high"},
 	}
 	// The model claude says it ran replaces the alias asked for.
-	wantPublish := []protocol.Agent{{Name: "publish", Harness: "claude", Model: "claude-opus-5-5", ModelSource: protocol.ModelReported}}
+	wantPublish := []protocol.Agent{{Name: "publish", Harness: "claude", Model: "claude-opus-5-5", ModelSource: protocol.ModelReported, ResolvedModel: "claude-opus-5-5", RequestedModel: "opus"}}
 	if !slices.Equal(result.Stages[0].Agents, wantReview) {
 		t.Fatalf("review stage agents = %+v, want %+v", result.Stages[0].Agents, wantReview)
 	}
@@ -303,6 +303,39 @@ printf '{"type":"result","num_turns":1,"total_cost_usd":0.42,"usage":{"input_tok
 	}
 	if !slices.Equal(usage.Agents, wantReview) || usage.Tokens != 120 {
 		t.Fatalf("usage.json = %+v", usage)
+	}
+}
+
+func TestCloudStageRoleAndUnavailableSignal(t *testing.T) {
+	control := t.TempDir()
+	if err := os.Mkdir(filepath.Join(control, "agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const adapter = "claude-cloud-stage.sh"
+	for name, body := range map[string]string{
+		"prompt.md":                     "Check it.",
+		"agents/review-claude-haiku.md": "---\nharness: claude\ncommand: " + adapter + "\n---\nReview.",
+		adapter: `#!/bin/sh
+test "$MACHINIST_AGENT" = review-claude-haiku || exit 43
+exit 75
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(control, name), []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", control+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("MACHINIST_DIR", control)
+	t.Setenv("MACHINIST_HARNESS", "")
+	t.Setenv("MACHINIST_MODEL", "")
+	t.Setenv("MACHINIST_AGENT", "spoof")
+	t.Setenv(runner.CloudLauncherEnv, "/test/launcher")
+	var stdout, stderr bytes.Buffer
+	if code := Execute(t.Context(), []string{"agent", "review-claude-haiku"}, strings.NewReader(""), &stdout, &stderr, "test"); code != runner.CloudUnavailableExitCode {
+		t.Fatalf("code=%d stderr=%q", code, &stderr)
+	}
+	if _, err := os.Stat(filepath.Join(control, runner.CloudUnavailableFile)); err != nil {
+		t.Fatalf("launcher failure did not signal a retry to the runner: %v", err)
 	}
 }
 

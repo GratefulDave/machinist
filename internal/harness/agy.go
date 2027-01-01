@@ -166,7 +166,7 @@ func (a Agy) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*
 	if model == "" {
 		report(agyConfiguredModel(), protocol.ModelFromSettings)
 	}
-	return usage, err
+	return withExecution(usage, model, ""), err
 }
 
 // sameFamily reports whether each word of a log label, its effort aside, is in

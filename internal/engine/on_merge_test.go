@@ -116,6 +116,17 @@ func newOnMergeTestEnv(t *testing.T) *onMergeTestEnv {
 		Files: map[string]string{},
 	}
 
+	simple := fac.Presets["feature"]
+	simple.Name = "simple"
+	simple.Steps = append(simple.Steps, runner.Step{Name: "deploy-child", Trigger: &runner.Trigger{
+		Preset: "deploy", Vars: map[string]string{"environment": "test"},
+	}})
+	fac.Presets["simple"] = simple
+	fac.Presets["auto"] = factory.Preset{
+		Name: "auto", RouteTargets: []string{"simple"},
+		Steps: []runner.Step{{Name: "triage", Run: "true"}},
+	}
+
 	intake := &sources.Intake{
 		Store:         store,
 		DefaultPreset: "feature",
@@ -196,6 +207,56 @@ func (e *onMergeTestEnv) startParent(t *testing.T, key, preset string, vars map[
 		t.Fatalf("Assign = %+v, err = %v", req, err)
 	}
 	return parent, req
+}
+
+func TestAutoRouteDefaultsReachTriggerAndOnMergeChildren(t *testing.T) {
+	env := newOnMergeTestEnv(t)
+	ctx := t.Context()
+	parent, triage := env.startParent(t, "route-defaults", "auto", nil, "Update the icon")
+	if err := env.eng.Complete(ctx, triage.RunID, protocol.Completion{
+		State: tickets.RunSucceeded,
+		Report: &protocol.Report{Outcome: protocol.OutcomeNoChange,
+			Summary: `{"tier":"simple","risk":"low","ready":true,"confidence":"high","reason":"One icon"}`},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	routed, err := env.store.Ticket(ctx, parent.ID)
+	wantParent := map[string]string{"environment": "dev", "region": "us-east-1", "parent_only": "keep-out"}
+	if err != nil || routed.Agent != "simple" || !maps.Equal(routed.Vars, wantParent) {
+		t.Fatalf("routed preset=%q vars=%v, want simple with %v (err=%v)", routed.Agent, routed.Vars, wantParent, err)
+	}
+	if err := env.eng.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	req, err := env.eng.Assign(ctx, "runner-1", []string{protocol.StepsHarness}, nil, false)
+	if err != nil || req == nil || req.TicketID != parent.ID {
+		t.Fatalf("implementation assignment=%+v (err=%v)", req, err)
+	}
+	env.pr = &engine.PR{Number: 42}
+	if err := env.eng.Complete(ctx, req.RunID, protocol.Completion{
+		State:    tickets.RunSucceeded,
+		Report:   &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Opened PR #42."},
+		Ship:     &protocol.Ship{Verdict: ship.Accepted, Head: "headsha1"},
+		Triggers: []protocol.TriggerRequest{{Step: "deploy-child", Preset: "deploy", Vars: map[string]string{"environment": "test"}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.eng.CheckPRs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	children, err := env.store.ChildTickets(ctx, parent.ID)
+	if err != nil || len(children) != 2 {
+		t.Fatalf("children=%+v (err=%v), want one trigger and one on-merge child", children, err)
+	}
+	wantEnvironments := map[string]string{"": "test", env.pull.mergeSHA: "staging"}
+	for _, child := range children {
+		environment, ok := wantEnvironments[child.MergeSHA]
+		want := map[string]string{"environment": environment, "region": "us-east-1", "tag": "latest"}
+		if !ok || !maps.Equal(child.Vars, want) {
+			t.Errorf("child merge SHA=%q vars=%v, want %v", child.MergeSHA, child.Vars, want)
+		}
+		delete(wantEnvironments, child.MergeSHA)
+	}
 }
 
 func TestOnMergeAutoMergeFiresOnceAndInjectsMergeSHA(t *testing.T) {

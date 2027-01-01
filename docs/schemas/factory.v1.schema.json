@@ -105,6 +105,15 @@
         },
         "default": {
           "type": ["string", "null"]
+        },
+        "agents": {
+          "type": ["array", "null"],
+          "description": "Optional non-empty allowlist of agent IDs from factory/agents/. The input value and any default must be on this list.",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/name"
+          }
         }
       }
     },
@@ -247,6 +256,26 @@
           "type": ["array", "null"],
           "items": {
             "$ref": "#/$defs/runnerLabel"
+          }
+        },
+        "required_labels": {
+          "type": ["array", "null"],
+          "description": "Additional runner labels, inherited by union. Ticket-level runs_on cannot remove them.",
+          "items": {
+            "$ref": "#/$defs/runnerLabel"
+          }
+        },
+        "lock_agents": {
+          "type": ["boolean", "null"],
+          "description": "When true, disallow ticket-wide harness and model overrides. An inherited lock cannot be disabled."
+        },
+        "route_targets": {
+          "type": ["array", "null"],
+          "description": "Execution tiers this standalone, single-command classifier may select. Each target must name an existing non-routing pipeline with no required inputs.",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": ["simple", "standard", "complex", "critical"]
           }
         },
         "inputs": {

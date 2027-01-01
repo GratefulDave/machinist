@@ -79,7 +79,7 @@ function NewJobNoRepos({ isAdmin }) {
 }
 
 // NewJobPage starts a job through the run API, like curl or a tracker would.
-export function NewJobPage({ role = "admin", retryID = "", onSignedOut }) {
+export function NewJobPage({ role = "admin", retryID = "", runners = [], runnersLoaded = false, runnersError = null, onSignedOut }) {
   const [options, setOptions] = useState(null);
   const [pipeline, setPipeline] = useState("");
   const [repo, setRepo] = useState("");
@@ -100,12 +100,6 @@ export function NewJobPage({ role = "admin", retryID = "", onSignedOut }) {
 
   const loadOptions = useCallback(async () => {
     const seq = ++loadSeq.current;
-    const loadRunners = api("/api/v1/runners")
-      .then(reply => ({ loaded: true, runners: Array.isArray(reply?.runners) ? reply.runners : [] }))
-      .catch(failure => {
-        if (failure instanceof SignedOutError) throw failure;
-        return { loaded: false, runners: [] };
-      });
     const loadRetry = retryID
       ? api(`/api/v1/tickets/${encodeURIComponent(retryID)}`)
         .catch(failure => {
@@ -114,7 +108,7 @@ export function NewJobPage({ role = "admin", retryID = "", onSignedOut }) {
         })
       : Promise.resolve(null);
     try {
-      const [pipelinesRes, repositories, runners, retryDetail] = await Promise.all([api("/api/v1/pipelines"), api("/api/v1/repositories"), loadRunners, loadRetry]);
+      const [pipelinesRes, repositories, retryDetail] = await Promise.all([api("/api/v1/pipelines"), api("/api/v1/repositories"), loadRetry]);
       if (!mounted.current || seq !== loadSeq.current) return;
       const pipelineList = pipelinesRes.pipelines || pipelinesRes.presets || [];
       const firstPipeline = initialPipeline(pipelineList, pipelinesRes.default);
@@ -126,8 +120,6 @@ export function NewJobPage({ role = "admin", retryID = "", onSignedOut }) {
       setOptions({
         pipelines: pipelineList,
         repositories: repositories.repositories,
-        runners: runners.runners,
-        runnersLoaded: runners.loaded,
       });
       setRepo(filled?.repo || repositories.repositories[0] || "");
       setPipeline(chosenPipelineName);
@@ -161,7 +153,8 @@ export function NewJobPage({ role = "admin", retryID = "", onSignedOut }) {
 
   const chosen = options?.pipelines.find(item => item.name === pipeline);
   const declaredInputs = pipelineInputs(chosen);
-  const onlineHarnesses = onlineHarnessSet(options?.runners);
+  const runnerStatusKnown = runnersLoaded && !runnersError;
+  const onlineHarnesses = runnerStatusKnown ? onlineHarnessSet(runners) : new Set();
 
   function changePipeline(next) {
     setPipeline(next);
@@ -214,7 +207,7 @@ export function NewJobPage({ role = "admin", retryID = "", onSignedOut }) {
         ? <>Could not load job {retryNote.id}, so the form is empty.</>
         : <>Filled in from <a href={jobHref(retryNote.id)}>job {retryNote.id}</a>. Change anything, then start it.{retryNote.unfixable ? <> {retryNote.unfixable}</> : null}</>}
     </p>}
-    {options && options.repositories.length > 0 && options.runnersLoaded && !hasOnlineRunner(options.runners) && (
+    {options && options.repositories.length > 0 && runnerStatusKnown && !hasOnlineRunner(runners) && (
       <p className="page-warning" role="status">
         No runners are online. You can still start a job, and it will wait in the queue until a runner connects.{" "}
         <a href="#/runners">View Runners</a>

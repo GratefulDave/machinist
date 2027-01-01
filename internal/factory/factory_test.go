@@ -11,6 +11,91 @@ import (
 	"github.com/owainlewis/machinist/internal/runner"
 )
 
+func TestRouteTargetsRejectInvalidPolicies(t *testing.T) {
+	const router = "description: Classify request.\nsteps:\n  - name: triage\n    run: classify.sh\n"
+	const target = "description: Execute request.\nsteps:\n  - name: work\n    run: execute.sh\n"
+	for _, tc := range []struct{ name, auto, standard string }{
+		{"unknown", "route_targets: [simple]\n", target},
+		{"empty name", "route_targets: ['']\n", target},
+		{"duplicate", "route_targets: [standard, standard]\n", target},
+		{"self", "route_targets: [auto]\n", target},
+		{"chain", "route_targets: [standard]\n", "route_targets: [simple]\n" + target},
+		{"router inherits", "extends: standard\nroute_targets: [default]\n", target},
+		{"router is inherited", "route_targets: [default]\n", "extends: auto\n" + target},
+		{"multiple steps", "route_targets: [standard]\n", target},
+		{"required target input", "route_targets: [standard]\n", "inputs:\n  audience:\n    description: Required audience.\n" + target},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := validFactory()
+			files["presets/auto.yaml"] = tc.auto + router
+			if tc.name == "multiple steps" {
+				files["presets/auto.yaml"] += "  - name: extra\n    run: execute.sh\n"
+			}
+			files["presets/standard.yaml"] = tc.standard
+			if _, err := Load(writeFiles(t, files)); err == nil {
+				t.Fatalf("accepted invalid %s policy", tc.name)
+			}
+		})
+	}
+}
+
+func TestRouteTargetsAndTriggerCycles(t *testing.T) {
+	const run = "description: Execute request.\nsteps:\n  - name: work\n    run: execute.sh\n"
+	const router = "description: Classify request.\nroute_targets: [simple]\nsteps:\n  - name: triage\n    run: classify.sh\n"
+	const trigger = "  - name: dispatch\n    trigger: "
+	const onMerge = "on_merge:\n  preset: "
+	for _, tc := range []struct {
+		name   string
+		simple string
+		next   string
+		cycle  string
+	}{
+		{"trigger", run + trigger + "auto\n", run, "auto -> simple -> auto"},
+		{"on merge", onMerge + "auto\n" + run, run, "auto -> simple -> auto"},
+		{"indirect", run + trigger + "next\n", onMerge + "auto\n" + run, "auto -> simple -> next -> auto"},
+		{"acyclic", onMerge + "next\n" + run + trigger + "next\n", run, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := validFactory()
+			files["presets/auto.yaml"] = router
+			files["presets/simple.yaml"] = tc.simple
+			files["presets/next.yaml"] = tc.next
+			_, err := Load(writeFiles(t, files))
+			if tc.cycle == "" {
+				if err != nil {
+					t.Fatalf("rejected acyclic dispatch: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "trigger cycle: "+tc.cycle) {
+				t.Fatalf("Load() error = %v, want trigger cycle %s", err, tc.cycle)
+			}
+		})
+	}
+}
+
+func TestRouteTargetsAndRequiredLabelsRejectAgentOverrides(t *testing.T) {
+	files := validFactory()
+	files["presets/auto.yaml"] = "description: Classify request.\nroute_targets: [standard]\nsteps:\n  - name: triage\n    run: classify.sh\n"
+	files["presets/standard.yaml"] = "description: Execute request.\nrequired_labels: [cloud]\nlock_agents: true\nsteps:\n  - name: work\n    run: execute.sh\n"
+	f, err := Load(writeFiles(t, files))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"auto", "standard"} {
+		t.Run(name, func(t *testing.T) {
+			p, ok := f.Pipeline(name)
+			if !ok {
+				t.Fatalf("missing %q", name)
+			}
+			if err := p.ValidateOverride("", "arbitrary-model"); err == nil {
+				t.Fatal("accepted a model override on a protected pipeline")
+			}
+			if err := p.ValidateOverride("", ""); err != nil {
+				t.Fatalf("explicit selection without override: %v", err)
+			}
+		})
+	}
+}
+
 func writeFiles(t *testing.T, files map[string]string) string {
 	t.Helper()
 	root := t.TempDir()

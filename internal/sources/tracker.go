@@ -470,8 +470,8 @@ const repliesCursor = "#replies"
 
 // replies runs a job again for each comment an allowed person left on its
 // issue after the job started, with the comment added to the job's log. All
-// of one job's new replies go into one run. A reply to a job that is still
-// running waits, with every reply after it, until the run ends.
+// of one job's new replies go into one run. Replies to executing jobs wait
+// until the run ends; replies to routing jobs invalidate a stale decision.
 func (p *Poller) replies(ctx context.Context) error {
 	name := p.Tracker.Name()
 	since, found, err := p.Store.Cursor(ctx, name, repliesCursor)
@@ -487,6 +487,13 @@ func (p *Poller) replies(ctx context.Context) error {
 	var order []string
 	batches := map[string][]tickets.Comment{}
 	first := map[string]time.Time{}
+	type routingBatch struct {
+		preset   string
+		first    time.Time
+		comments []tickets.Comment
+	}
+	var routingOrder []string
+	routing := map[string]routingBatch{}
 	// waiting holds the running jobs with a reply. Only their replies wait.
 	waiting := map[string]bool{}
 	var firstWaiting time.Time
@@ -528,6 +535,14 @@ func (p *Poller) replies(ctx context.Context) error {
 				if len(waiting) == 0 { // Otherwise it is read again.
 					fmt.Fprintf(p.log(), "machinist: %s reply on job %s ignored: user %q may not start jobs\n", name, ticket.ID, reply.Author)
 				}
+			case ticket.State == tickets.StateWorking && p.isRouting(ticket.Agent):
+				batch, ok := routing[ticket.ID]
+				if !ok {
+					routingOrder = append(routingOrder, ticket.ID)
+					batch = routingBatch{preset: ticket.Agent, first: reply.CreatedAt}
+				}
+				batch.comments = append(batch.comments, tickets.Comment{Body: strings.TrimSpace(reply.Body), Key: key})
+				routing[ticket.ID] = batch
 			case waiting[ticket.ID] || ticket.State == tickets.StateWorking || ticket.State == tickets.StateWaiting:
 				if len(waiting) == 0 {
 					firstWaiting = reply.CreatedAt
@@ -549,7 +564,34 @@ func (p *Poller) replies(ctx context.Context) error {
 	if len(waiting) > 0 {
 		cursor = minTime(cursor, firstWaiting.Add(-time.Nanosecond))
 	}
+	for _, ticketID := range routingOrder {
+		batch := routing[ticketID]
+		if !p.allow(p.clock()) {
+			cursor = minTime(cursor, batch.first.Add(-time.Nanosecond))
+			fmt.Fprintf(p.log(), "machinist: %s replies on job %s wait: %d jobs started in the last hour\n", name, ticketID, p.MaxJobsPerHour)
+			continue
+		}
+		err := p.Store.AddWorkingComments(ctx, ticketID, batch.preset, name, batch.comments)
+		if errors.Is(err, tickets.ErrStillWorking) {
+			p.unallow()
+			cursor = minTime(cursor, batch.first.Add(-time.Nanosecond))
+		} else if err != nil {
+			return err
+		}
+	}
 	return p.runReplies(ctx, order, batches, first, cursor)
+}
+
+func (p *Poller) isRouting(name string) bool {
+	if p.Intake == nil {
+		return false
+	}
+	_, presets := p.Intake.presetConfig()
+	if presets == nil {
+		return false
+	}
+	preset, ok := presets(name)
+	return ok && len(preset.RouteTargets) > 0
 }
 
 // runReplies runs each job with its replies. A job that cannot run now,

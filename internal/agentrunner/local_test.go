@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -94,6 +95,83 @@ func TestLocalStepsGetAPrivateHomeAndOnlyAllowedEnvironment(t *testing.T) {
 	}
 	if _, err := os.Stat(root); !os.IsNotExist(err) {
 		t.Fatalf("workspace and private home were not removed: %v", err)
+	}
+}
+
+func TestCloudStageFinalization(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	launcher := filepath.Join(t.TempDir(), "launcher")
+	if err := os.WriteFile(launcher, []byte(`#!/bin/sh
+test "$1" = --finish || exit 64
+test -d "$WORK_ROOT/work/$3/workspace" || exit 65
+printf '%s|%s|%s|%s' "$@" "$HOME" > "$WORK_ROOT/finished"
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, script string
+		state        runner.State
+	}{
+		{"success", `test "$MACHINIST_CLOUD_LAUNCHER" = "` + launcher + `" &&
+test -f "$MACHINIST_CLOUD_LEASE_FILE" &&
+test "$MACHINIST_AGENT" = "" &&
+test "$MACHINIST_JOB_ID" = t_0123456789abcdef &&
+test "$MACHINIST_RUN_ID" = ` + localRun, runner.StateSucceeded},
+		{"failure", "exit 75", runner.StateFailed},
+		{"lost GUI", `: > "$MACHINIST_DIR/` + runner.CloudUnavailableFile + `"; exit 75`, runner.StateCancelled},
+		{"cancelled", "exit 0", runner.StateCancelled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			local, data := newLocal(t, config.Runner{
+				LabelProbes: map[string][]string{"claude-cloud": {launcher, "--probe"}},
+			})
+			t.Setenv("WORK_ROOT", data)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.name == "cancelled" {
+				cancel()
+			}
+			request := localRequest(runner.Step{Name: "fixture", Run: tc.script})
+			result := local.Execute(ctx, request)
+			if result.State != tc.state {
+				t.Fatalf("result = %+v, want %s", result, tc.state)
+			}
+			finished := filepath.Join(data, "finished")
+			got, err := os.ReadFile(finished)
+			want := "--finish|" + request.TicketID + "|" + request.RunID + "|" + os.Getenv("HOME")
+			if err != nil || string(got) != want {
+				t.Fatalf("finish call = %q, err %v, want %q", got, err, want)
+			}
+			if err := os.Remove(finished); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(data, "work", request.RunID)); !os.IsNotExist(err) {
+				t.Fatalf("workspace still exists after finish: %v", err)
+			}
+		})
+	}
+}
+
+func TestCloudStageSupervisorLease(t *testing.T) {
+	lease, err := holdCloudLease(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Close()
+	second, err := os.OpenFile(lease.Name(), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	flock := func() error { return syscall.Flock(int(second.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) }
+	if err := flock(); err != syscall.EWOULDBLOCK {
+		t.Fatalf("independent lease claim = %v while supervisor is alive", err)
+	}
+	if err := lease.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := flock(); err != nil {
+		t.Fatalf("independent lease claim = %v after supervisor closes", err)
 	}
 }
 

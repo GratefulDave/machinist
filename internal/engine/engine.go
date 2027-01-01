@@ -483,13 +483,21 @@ func missingPresetMessage(preset string) string {
 	return fmt.Sprintf("Preset %q is not in the factory.", preset)
 }
 
-// EffectiveRunsOn returns the host labels a job requires: ticket-level runs_on
-// when set, otherwise the preset's runs_on.
+// EffectiveRunsOn combines the selected runs_on with the preset's mandatory labels.
 func EffectiveRunsOn(preset factory.Preset, ticketRunsOn []string) []string {
+	selected := preset.RunsOn
 	if len(ticketRunsOn) > 0 {
-		return ticketRunsOn
+		selected = ticketRunsOn
 	}
-	return preset.RunsOn
+	var combined []string
+	for _, labels := range [][]string{selected, preset.RequiredLabels} {
+		for _, label := range labels {
+			if !slices.Contains(combined, label) {
+				combined = append(combined, label)
+			}
+		}
+	}
+	return combined
 }
 
 // Assign gives the oldest queued run for these harnesses and labels to a runner.
@@ -524,7 +532,7 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 		if !HasAll(labels, EffectiveRunsOn(preset, ticket.RunsOn)) {
 			return false
 		}
-		if !probed {
+		if !probed || preset.ValidateOverride(ticket.Harness, ticket.Model) != nil {
 			return true
 		}
 		return HasAll(harnesses, cfg.factory.Needs(preset.WithOverride(ticket.Harness, ticket.Model)))
@@ -544,6 +552,25 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 			return tickets.Transition{State: tickets.StateFailed, Message: message}
 		})
 	}
+	failAssignment := func(message string) (*runner.RunRequest, error) {
+		return nil, e.completeRun(ctx, tickets.RunCompletion{RunID: claim.Run.ID, Status: tickets.RunFailed}, func(tickets.Ticket, string) tickets.Transition {
+			return tickets.Transition{State: tickets.StateFailed, Message: message}
+		})
+	}
+	if err := preset.ValidateOverride(claim.Ticket.Harness, claim.Ticket.Model); err != nil {
+		return failAssignment(sentence(err.Error()))
+	}
+	inputs := claim.Ticket.Vars
+	if _, legacyRepo := inputs["repo"]; legacyRepo {
+		inputs = maps.Clone(inputs)
+		delete(inputs, "repo")
+	}
+	if len(preset.Inputs) > 0 {
+		inputs, err = preset.ResolveVars(inputs)
+		if err != nil {
+			return failAssignment(sentence(fmt.Sprintf("Invalid inputs for preset %q: %v", preset.Name, err)))
+		}
+	}
 	timeout := cfg.runTimeout
 	if preset.Timeout > 0 {
 		timeout = preset.Timeout
@@ -558,8 +585,23 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 		}
 		timeoutMillis = *claim.Ticket.RemainingTimeoutMillis
 	}
+	repository := claim.Ticket.Repo
+	var gitName, gitEmail string
+	policy := routePolicy(preset)
+	routing := policy != ""
+	if routing {
+		if claim.Run.ResumeFromStep != "" {
+			return failAssignment("Auto routing cannot resume a checkpoint; retry the job from the beginning.")
+		}
+		if err := e.Store.BindRoutePolicy(ctx, claim.Run.ID, policy); err != nil {
+			return nil, err
+		}
+		repository = ""
+	} else {
+		gitName, gitEmail = cfg.handle, BotEmail(cfg.handle)
+	}
 	token := ""
-	if cfg.githubToken != nil {
+	if !routing && cfg.githubToken != nil {
 		token, err = cfg.githubToken(ctx, claim.Ticket.Repo)
 		if err != nil {
 			message := sentence(fmt.Sprintf("Machinist could not get a GitHub token from the GitHub App: %v", err))
@@ -568,8 +610,7 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 			})
 		}
 	}
-	gitName, gitEmail := cfg.handle, BotEmail(cfg.handle)
-	if cfg.identity != nil {
+	if !routing && cfg.identity != nil {
 		gitName, gitEmail, err = cfg.identity(ctx)
 		if err != nil {
 			message := sentence(fmt.Sprintf("Machinist could not look up the GitHub App's bot account: %v", err))
@@ -593,20 +634,14 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 			})
 		}
 	}
-	var inputs map[string]string
-	if len(claim.Ticket.Vars) > 0 {
-		inputs = make(map[string]string, len(claim.Ticket.Vars))
-		for name, value := range claim.Ticket.Vars {
-			if name == "repo" {
-				continue
-			}
-			inputs[name] = value
+	vars := map[string]string{"repo": claim.Ticket.Repo}
+	if !routing {
+		vars["auto_merge"] = strconv.FormatBool(cfg.autoMerge)
+		if claim.Ticket.SourceURL != "" {
+			vars["source_url"] = claim.Ticket.SourceURL
 		}
-		if len(inputs) == 0 {
-			inputs = nil
-		}
+		e.freezeScorerSnapshot(ctx, claim.Run.ID, claim.Ticket.ID, claim.Run.CheckpointRunID, cfg.factory, preset)
 	}
-	e.freezeScorerSnapshot(ctx, claim.Run.ID, claim.Ticket.ID, claim.Run.CheckpointRunID, cfg.factory, preset)
 	e.pinRunConfig(claim.Run.ID, cfg)
 	return &runner.RunRequest{
 		RunID:          claim.Run.ID,
@@ -614,10 +649,10 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 		ParentTicketID: claim.Ticket.ParentTicketID,
 		MergeSHA:       claim.Ticket.MergeSHA,
 		Preset:         preset.Name,
-		Repository:     claim.Ticket.Repo,
+		Repository:     repository,
 		Branch:         claim.Ticket.Branch(),
 		BaseBranch:     claim.Ticket.BaseBranch,
-		Vars:           map[string]string{"repo": claim.Ticket.Repo, "auto_merge": strconv.FormatBool(cfg.autoMerge)},
+		Vars:           vars,
 		Inputs:         inputs,
 		Prompt:         tickets.RenderLog(claim.Entries),
 		Files:          cfg.factory.Files,
@@ -637,16 +672,16 @@ var ErrNoGitHubApp = errors.New("the control plane has no GitHub App, so runs us
 // RunToken makes a new token for an active run's repository, and nothing
 // else, so a run can last longer than one token.
 func (e *Engine) RunToken(ctx context.Context, runID string) (string, error) {
-	githubToken := e.githubToken()
-	if githubToken == nil {
-		return "", ErrNoGitHubApp
-	}
 	run, err := e.Store.Run(ctx, runID)
 	if err != nil {
 		return "", err
 	}
-	if run.Status != tickets.RunRunning || run.CancelRequested {
+	if run.Status != tickets.RunRunning || run.CancelRequested || run.RoutePolicy != "" {
 		return "", tickets.ErrRunNotActive
+	}
+	githubToken := e.githubToken()
+	if githubToken == nil {
+		return "", ErrNoGitHubApp
 	}
 	ticket, err := e.Store.Ticket(ctx, run.TicketID)
 	if err != nil {
@@ -672,13 +707,41 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 	default:
 		return fmt.Errorf("%w: unknown state %q", ErrInvalidCompletion, completion.State)
 	}
-	if _, err := e.Store.Run(ctx, runID); err != nil {
+	loadedRun, err := e.Store.Run(ctx, runID)
+	if err != nil {
 		if errors.Is(err, tickets.ErrNotFound) {
 			obs, obsErr := e.Store.ScorerObservation(ctx, runID)
 			if obsErr != nil {
 				return obsErr
 			}
 			return e.completeScorer(ctx, obs, completion)
+		}
+		return err
+	}
+	if loadedRun.Status != tickets.RunRunning {
+		e.unpinRunConfig(runID)
+		return tickets.ErrRunNotActive
+	}
+	runFac := e.factoryForRun(runID)
+	var loadedTicket tickets.Ticket
+	var runLoaded bool
+	loadRunAndTicket := func() error {
+		if runLoaded {
+			return nil
+		}
+		var loadErr error
+		loadedTicket, loadErr = e.Store.Ticket(ctx, loadedRun.TicketID)
+		runLoaded = loadErr == nil
+		return loadErr
+	}
+	if loadedRun.RoutePolicy != "" {
+		if err := loadRunAndTicket(); err != nil {
+			return err
+		}
+		preset, _ := runFac.Preset(loadedTicket.Agent)
+		err := e.completeRoute(ctx, runID, runFac, preset, routePolicy(preset) == loadedRun.RoutePolicy, completion)
+		if err == nil || errors.Is(err, tickets.ErrRunNotActive) || errors.Is(err, tickets.ErrNotFound) {
+			e.unpinRunConfig(runID)
 		}
 		return err
 	}
@@ -709,7 +772,6 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 		confidence = nil
 	}
 	var pr *PR
-	var err error
 	// The runner refuses a repository-backed run before workspace creation
 	// when no scoped GitHub token is available. That exact pre-execution
 	// failure has no work or PR claim to reconcile. Requiring the same
@@ -736,26 +798,6 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 	var gateStepName string
 	var gate *runner.Gate
 	var automationNoTimeout bool
-	var loadedRun tickets.Run
-	var loadedTicket tickets.Ticket
-	var runLoaded bool
-	loadRunAndTicket := func() error {
-		if runLoaded {
-			return nil
-		}
-		var loadErr error
-		loadedRun, loadErr = e.Store.Run(ctx, runID)
-		if loadErr != nil {
-			return loadErr
-		}
-		loadedTicket, loadErr = e.Store.Ticket(ctx, loadedRun.TicketID)
-		if loadErr != nil {
-			return loadErr
-		}
-		runLoaded = true
-		return nil
-	}
-	runFac := e.factoryForRun(runID)
 	if completion.State == tickets.RunWaiting {
 		gateStepName = completion.GateStep
 		if gateStepName == "" && completion.Checkpoint != nil {

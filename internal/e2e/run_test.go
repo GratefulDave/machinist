@@ -31,12 +31,14 @@ import (
 )
 
 type system struct {
-	store  *tickets.Store
-	remote string
-	output string
-	data   string
-	github *fakegh.GitHub
-	log    *lockedBuffer
+	factory *factory.Factory
+	store   *tickets.Store
+	remote  string
+	output  string
+	data    string
+	local   agentrunner.Executor
+	github  *fakegh.GitHub
+	log     *lockedBuffer
 	// address is where the control plane listens.
 	address string
 	// restart stops the control plane and starts a new one on the same database.
@@ -69,7 +71,11 @@ type options struct {
 	// factory, when set, adds files to the factory before it is loaded.
 	factory func(t *testing.T, directory string)
 	// github is added to the github section of config.yaml.
-	github string
+	github        string
+	defaultPreset string
+	// manualRunner exercises the same HTTP contract and local executor, with
+	// the test deciding exactly when a runner polls or posts completion.
+	manualRunner bool
 }
 
 func git(t *testing.T, directory string, args ...string) string {
@@ -265,7 +271,11 @@ func startWith(t *testing.T, chosen options) *system {
 		chosen.factory(t, factoryDirectory)
 	}
 	configPath := filepath.Join(root, "config.yaml")
-	writeFile(t, configPath, "server:\n  listen: 127.0.0.1:0\n  database: tickets.db\n  factory: factory\n\ngithub:\n  handle: machinist-bot\n  repositories: [owner/repo]\n"+chosen.github, 0o600)
+	defaultPreset := ""
+	if chosen.defaultPreset != "" {
+		defaultPreset = "  default_preset: " + chosen.defaultPreset + "\n"
+	}
+	writeFile(t, configPath, "server:\n  listen: 127.0.0.1:0\n  database: tickets.db\n  factory: factory\n"+defaultPreset+"\ngithub:\n  handle: machinist-bot\n  repositories: [owner/repo]\n"+chosen.github, 0o600)
 	machinistConfig, err := config.LoadConfig(configPath)
 	if err != nil {
 		t.Fatal(err)
@@ -307,13 +317,18 @@ func startWith(t *testing.T, chosen options) *system {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &system{}
-	daemon, err := agentrunner.NewDaemon(runnerConfig, local, io.Discard)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := &system{factory: loaded, local: local}
+	executor := s.local
 	runnerDone := make(chan error, 1)
-	go func() { runnerDone <- daemon.Run(ctx) }()
+	if chosen.manualRunner {
+		close(runnerDone)
+	} else {
+		daemon, err := agentrunner.NewDaemon(runnerConfig, executor, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() { runnerDone <- daemon.Run(ctx) }()
+	}
 	t.Cleanup(func() {
 		cancel()
 		if err := <-runnerDone; err != nil {
@@ -327,6 +342,10 @@ func startWith(t *testing.T, chosen options) *system {
 	s.store, s.remote, s.output, s.data, s.github, s.log, s.address, s.token = store, remote, output, runnerConfig.DataDirectory, github, log, address.String(), token
 	s.restart = func(t *testing.T) {
 		t.Helper()
+		reloaded, err := factory.Load(machinistConfig.Server.Factory)
+		if err != nil {
+			t.Fatal(err)
+		}
 		stopServer()
 		if err := <-serverDone; err != nil {
 			t.Fatal(err)
@@ -339,15 +358,22 @@ func startWith(t *testing.T, chosen options) *system {
 			t.Fatal(err)
 		}
 		s.store = reopened
+		s.factory = reloaded
 		machinistConfig.Server.Listen = s.address
-		next, err := controlplane.New(machinistConfig, reopened, loaded, "test", log)
+		next, err := controlplane.New(machinistConfig, reopened, reloaded, "test", log)
 		if err != nil {
 			t.Fatal(err)
 		}
 		next.SetPollInterval(20 * time.Millisecond)
 		next.SetPRInterval(20 * time.Millisecond)
 		serverContext, stopServer = context.WithCancel(ctx)
-		go func() { serverDone <- next.Serve(serverContext, nil) }()
+		go func() { serverDone <- next.Serve(serverContext, func(address net.Addr) { listening <- address }) }()
+		select {
+		case <-listening:
+		case err := <-serverDone:
+			serverDone <- nil
+			t.Fatalf("restart control plane: %v", err)
+		}
 	}
 	return s
 }

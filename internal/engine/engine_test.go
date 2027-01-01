@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,6 +15,194 @@ import (
 	"github.com/owainlewis/machinist/internal/runner"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
+
+func loadAutoRouteFactory(t *testing.T, presets map[string]string) *factory.Factory {
+	t.Helper()
+	root := t.TempDir()
+	dir := filepath.Join(root, "presets")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range presets {
+		if err := os.WriteFile(filepath.Join(dir, name+".yaml"), []byte("description: Test pipeline.\n"+body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := factory.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func TestAutoRouteEngineCompletion(t *testing.T) {
+	const valid = `{"tier":"simple","risk":"low","ready":true,"confidence":"high","reason":"One icon changes"}`
+	for _, tc := range []struct {
+		name, summary, wantAgent, wantState, wantMessage string
+		outcome                                          string
+	}{
+		{"success", valid, "simple", tickets.StateWorking, "Auto → simple", protocol.OutcomeNoChange},
+		{"confidence floor", strings.ReplaceAll(valid, `"high"`, `"low"`), "complex", tickets.StateWorking, "Auto → complex", protocol.OutcomeNoChange},
+		{"medium risk floor", strings.ReplaceAll(valid, `"low"`, `"medium"`), "standard", tickets.StateWorking, "Auto → standard", protocol.OutcomeNoChange},
+		{"risk floor", strings.ReplaceAll(valid, `"low"`, `"high"`), "critical", tickets.StateWorking, "Auto → critical", protocol.OutcomeNoChange},
+		{"not ready", strings.ReplaceAll(strings.ReplaceAll(valid, "true", "false"), "One icon changes", "Which icon?"), "auto", tickets.StateFailed, "Which icon?", protocol.OutcomeNoChange},
+		{"unlisted tier", strings.ReplaceAll(valid, "simple", "other"), "auto", tickets.StateFailed, "", protocol.OutcomeNoChange},
+		{"unknown field", strings.ReplaceAll(valid, `"tier":`, `"extra":true,"tier":`), "auto", tickets.StateFailed, "", protocol.OutcomeNoChange},
+		{"extra object", valid + " {}", "auto", tickets.StateFailed, "", protocol.OutcomeNoChange},
+		{"oversized", valid + strings.Repeat(" ", 4096), "auto", tickets.StateFailed, "", protocol.OutcomeNoChange},
+		{"shipping", valid, "auto", tickets.StateFailed, "", protocol.OutcomePRReady},
+		{"missing report", "", "auto", tickets.StateFailed, "", protocol.OutcomeNoChange},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEngine(t)
+			const target = "steps:\n  - name: work\n    run: execute.sh\n"
+			e.Factory = loadAutoRouteFactory(t, map[string]string{
+				"default": target,
+				"auto":    "route_targets: [simple, standard, complex, critical]\nsteps:\n  - name: triage\n    run: classify.sh\n",
+				"simple":  target, "standard": target, "complex": target, "critical": target,
+			})
+			ticket, _, err := e.Store.CreateTicket(t.Context(), tickets.NewTicket{
+				Source: "api", Repo: "owner/repo", Title: "Fix icon", Body: "THE REQUEST",
+				Agent: "auto", CreatedBy: "alice", SourceKey: "route:" + tc.name,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var tokens, identities, lookups int
+			e.GitHubToken = func(context.Context, string) (string, error) { tokens++; return "test-token", nil }
+			e.Identity = func(context.Context) (string, string, error) { identities++; return "bot", "bot@example.invalid", nil }
+			e.FindPR = func(context.Context, string, string) (*PR, error) { lookups++; return nil, nil }
+			run := assignRun(t, e)
+			if run.Repository != "" || run.Vars["repo"] != ticket.Repo || tokens != 0 || identities != 0 || run.GitHubToken != "" {
+				t.Errorf("triage repository=%q vars.repo=%q; token mints=%d identity lookups=%d token sent=%t", run.Repository, run.Vars["repo"], tokens, identities, run.GitHubToken != "")
+			}
+			completion := succeed(tc.outcome, tc.summary)
+			if tc.summary == "" {
+				completion.Report = nil
+			}
+			if err := e.Complete(t.Context(), run.RunID, completion); err != nil {
+				t.Fatal(err)
+			}
+			got, err := e.Store.Ticket(t.Context(), ticket.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Agent != tc.wantAgent || got.State != tc.wantState || lookups != 0 {
+				t.Errorf("pipeline=%q state=%q PR lookups=%d; want %q, %q, 0", got.Agent, got.State, lookups, tc.wantAgent, tc.wantState)
+			}
+			if message := lastMessage(t, e, ticket.ID); tc.wantMessage != "" && !strings.Contains(message, tc.wantMessage) {
+				t.Errorf("message=%q, want %q", message, tc.wantMessage)
+			}
+		})
+	}
+}
+
+func TestAutoRouteAssignmentSurvivesRestart(t *testing.T) {
+	const work = "steps:\n  - name: work\n    run: execute.sh\n"
+	const route = "route_targets: [simple]\nsteps:\n  - name: triage\n    run: classify.sh\n"
+	const changed = "route_targets: [simple, standard]\nsteps:\n  - name: triage\n    run: classify.sh\n"
+	const decision = `{"tier":"simple","risk":"low","ready":true,"confidence":"high","reason":"One icon changes"}`
+	for _, tc := range []struct {
+		name, assigned, restarted, wantAgent, wantState, wantMessage string
+	}{
+		{"same route", route, route, "simple", tickets.StateWorking, "Auto → simple"},
+		{"router removed", route, "", "auto", tickets.StateFailed, "assigned routing preset was removed or changed"},
+		{"router replaced with execution", route, work, "auto", tickets.StateFailed, "assigned routing preset was removed or changed"},
+		{"allowlist replaced", route, changed, "auto", tickets.StateFailed, "assigned routing preset was removed or changed"},
+		{"execution replaced with router", work, route, "auto", tickets.StateDone, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			buildFactory := func(auto string) *factory.Factory {
+				presets := map[string]string{"default": work, "simple": work, "standard": work}
+				if auto != "" {
+					presets["auto"] = auto
+				}
+				return loadAutoRouteFactory(t, presets)
+			}
+			db := filepath.Join(t.TempDir(), "tickets.db")
+			store, err := tickets.Open(db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			e := New(Options{Store: store, Factory: buildFactory(tc.assigned), RunTimeout: time.Hour})
+			ticket, _, err := e.Store.CreateTicket(t.Context(), tickets.NewTicket{
+				Source: "api", Repo: "owner/repo", Title: "Fix icon", Body: "THE REQUEST",
+				Agent: "auto", CreatedBy: "alice", SourceKey: "restart:" + tc.name,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := assignRun(t, e)
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			reopened, err := tickets.Open(db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = reopened.Close() })
+			var tokenMints, prLookups int
+			restarted := New(Options{Store: reopened, Factory: buildFactory(tc.restarted), RunTimeout: time.Hour})
+			restarted.GitHubToken = func(context.Context, string) (string, error) {
+				tokenMints++
+				return "test-token", nil
+			}
+			restarted.FindPR = func(context.Context, string, string) (*PR, error) {
+				prLookups++
+				return nil, nil
+			}
+			token, err := restarted.RunToken(t.Context(), req.RunID)
+			if tc.assigned == route {
+				if !errors.Is(err, tickets.ErrRunNotActive) || token != "" || tokenMints != 0 {
+					t.Fatalf("routed RunToken = (%q, %v), mints=%d; want denied without minting", token, err, tokenMints)
+				}
+			} else if err != nil || token != "test-token" || tokenMints != 1 {
+				t.Fatalf("execution RunToken = (%q, %v), mints=%d; want one mint", token, err, tokenMints)
+			}
+			if err := restarted.Complete(t.Context(), req.RunID, succeed(protocol.OutcomeNoChange, decision)); err != nil {
+				t.Fatal(err)
+			}
+			got, err := reopened.Ticket(t.Context(), ticket.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantLookups := 0
+			if tc.assigned == work {
+				wantLookups = 1
+			}
+			if got.Agent != tc.wantAgent || got.State != tc.wantState || prLookups != wantLookups {
+				t.Errorf("pipeline=%q state=%q PR lookups=%d; want %q, %q, %d", got.Agent, got.State, prLookups, tc.wantAgent, tc.wantState, wantLookups)
+			}
+			if message := lastMessage(t, restarted, ticket.ID); tc.wantMessage != "" && !strings.Contains(message, tc.wantMessage) {
+				t.Errorf("message=%q, want %q", message, tc.wantMessage)
+			}
+		})
+	}
+}
+
+func TestRequiredLabelsSurviveInheritanceAndTicketRefinement(t *testing.T) {
+	f := loadAutoRouteFactory(t, map[string]string{
+		"default": "required_labels: [cloud]\nlock_agents: true\nsteps:\n  - name: work\n    run: execute.sh\n",
+		"child":   "extends: default\nrequired_labels: [review, cloud]\nruns_on: [normal]\n",
+	})
+	p, ok := f.Pipeline("child")
+	if !ok {
+		t.Fatal("missing child preset")
+	}
+	for _, tc := range []struct{ requested, want []string }{
+		{nil, []string{"normal", "cloud", "review"}},
+		{[]string{"custom", "cloud"}, []string{"custom", "cloud", "review"}},
+	} {
+		got := EffectiveRunsOn(p, tc.requested)
+		if len(got) != len(tc.want) || !HasAll(got, tc.want) {
+			t.Errorf("labels for %v = %v, want %v", tc.requested, got, tc.want)
+		}
+	}
+	if err := p.ValidateOverride("codex", ""); err == nil {
+		t.Error("child allowed inherited agent lock to be bypassed")
+	}
+}
 
 func newEngine(t *testing.T) *Engine {
 	t.Helper()

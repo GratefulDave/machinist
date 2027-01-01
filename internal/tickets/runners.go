@@ -136,7 +136,8 @@ func (s *Store) Fleet(ctx context.Context) ([]Runner, Queue, error) {
 	for index := range runners {
 		byName[runners[index].Name] = &runners[index]
 	}
-	rows, err := s.q().QueryContext(ctx, `SELECT r.runner,r.id,r.ticket_id,t.title,t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),r.kind,r.reviewer,r.started_at,
+	rows, err := s.q().QueryContext(ctx, `SELECT r.runner,r.id,r.ticket_id,t.title,t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),r.kind,
+  CASE WHEN r.kind='agent' THEN '' ELSE r.reviewer END,r.started_at,
   COALESCE(p.step,''),p.step_started_at,COALESCE(p.action,'')
   FROM runs r JOIN tickets t ON t.id=r.ticket_id LEFT JOIN run_progress p ON p.run=r.id WHERE r.status=? ORDER BY r.started_at`, RunRunning)
 	if err != nil {

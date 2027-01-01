@@ -592,6 +592,113 @@ func TestGitHubIssuesInProgressLabelAndLifecycle(t *testing.T) {
 	}
 }
 
+func TestGitHubIssuesAutoRouteAcceptsAuthorizedCommentWhileWorking(t *testing.T) {
+	p := newGHPolling(t, "owner/repo")
+	p.poller.Rules.Preset = "auto"
+	p.poller.Intake.Update("auto", []string{"owner/repo"}, func(name string) (factory.Preset, bool) {
+		switch name {
+		case "auto":
+			return factory.Preset{Name: "auto", RouteTargets: []string{"simple"}}, true
+		case "simple":
+			return factory.Preset{Name: "simple"}, true
+		default:
+			return factory.Preset{}, false
+		}
+	})
+	p.poll(t)
+	p.now = p.now.Add(time.Minute)
+	executing := p.fake.addIssue("owner/repo", 20, "Executing", "Existing task", "machinist", "alice", p.now)
+	executing.labels = append(executing.labels, "pipeline:simple")
+	p.fake.addIssue("owner/repo", 21, "Classifying", "Original request", "machinist", "alice", p.now)
+	p.poll(t)
+
+	p.now = p.now.Add(time.Minute)
+	p.fake.addComment("owner/repo", 20, "alice", "Wait for execution", p.now)
+	p.fake.addComment("owner/repo", 21, "mallory", "Unauthorized change", p.now.Add(time.Second))
+	p.fake.addComment("owner/repo", 21, "alice", "Update the acceptance criteria", p.now.Add(2*time.Second))
+	p.now = p.now.Add(time.Minute)
+	p.poll(t)
+	p.poll(t) // The execution comment pins the cursor, so routing comments are fetched again.
+
+	jobs := p.tickets(t)
+	if len(jobs) != 2 {
+		t.Fatalf("got %d jobs, want two", len(jobs))
+	}
+	for _, ticket := range jobs {
+		entries, err := p.store.Entries(t.Context(), ticket.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		log := tickets.RenderLog(entries)
+		switch ticket.Agent {
+		case "auto":
+			if strings.Count(log, "Update the acceptance criteria") != 1 || strings.Contains(log, "Unauthorized change") {
+				t.Errorf("unexpected routing input: %s", log)
+			}
+		case "simple":
+			if strings.Contains(log, "Wait for execution") {
+				t.Errorf("execution comment bypassed the existing deferral: %s", log)
+			}
+		default:
+			t.Errorf("unexpected preset %q", ticket.Agent)
+		}
+	}
+}
+
+func TestGitHubIssuesAutoRouteDefersCommentBatchAtHourlyCap(t *testing.T) {
+	p := newGHPolling(t, "owner/repo")
+	p.poller.MaxJobsPerHour = 1
+	p.poller.Rules.Preset = "auto"
+	p.poller.Intake.Update("auto", []string{"owner/repo"}, func(name string) (factory.Preset, bool) {
+		return factory.Preset{Name: "auto", RouteTargets: []string{"simple"}}, name == "auto"
+	})
+	p.poll(t)
+
+	p.now = p.now.Add(time.Minute)
+	startedAt := p.now
+	p.fake.addIssue("owner/repo", 21, "Classifying", "Original request", "machinist", "alice", p.now)
+	p.poll(t)
+	job := p.tickets(t)[0]
+
+	inputLog := func() string {
+		t.Helper()
+		entries, err := p.store.Entries(t.Context(), job.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tickets.RenderLog(entries)
+	}
+
+	p.now = p.now.Add(time.Minute)
+	firstAt := p.now
+	p.fake.addComment("owner/repo", 21, "alice", "Clarify expected input", p.now)
+	p.now = p.now.Add(time.Second)
+	p.fake.addComment("owner/repo", 21, "alice", "Clarify expected output", p.now)
+	p.poll(t)
+	p.poll(t)
+	if log := inputLog(); strings.Contains(log, "Clarify expected") {
+		t.Fatalf("routing answers bypassed the exhausted quota: %s", log)
+	}
+	cursor, found, err := p.store.Cursor(t.Context(), p.tracker.Name(), repliesCursor)
+	if err != nil || !found || !cursor.Equal(firstAt.Add(-time.Nanosecond)) {
+		t.Fatalf("replies cursor = %v, %t, %v; want immediately before %v", cursor, found, err, firstAt)
+	}
+
+	p.now = startedAt.Add(time.Hour)
+	p.poll(t)
+	p.poll(t)
+	if log := inputLog(); strings.Count(log, "Clarify expected input") != 1 || strings.Count(log, "Clarify expected output") != 1 {
+		t.Fatalf("deferred batch did not arrive exactly once: %s", log)
+	}
+
+	p.now = p.now.Add(time.Minute)
+	p.fake.addComment("owner/repo", 21, "alice", "Clarify edge case", p.now)
+	p.poll(t)
+	if log := inputLog(); strings.Contains(log, "Clarify edge case") {
+		t.Fatalf("the previous routing batch did not consume the hourly slot: %s", log)
+	}
+}
+
 func TestGitHubIssuesFailReturnAndFollowUpReplies(t *testing.T) {
 	p := newGHPolling(t, "owner/repo")
 	p.tracker.InProgressLabel = "in-progress"
@@ -1051,16 +1158,17 @@ func TestParseNextLinkRejectsCrossHost(t *testing.T) {
 
 func TestGitHubIssuesPipelineLabelRouting(t *testing.T) {
 	p := newGHPolling(t, "owner/repo")
+	p.poller.Rules.Preset = "auto"
 	regionDefault := "eu-west-1"
 	presets := map[string]factory.Preset{
-		"default": {Name: "default"},
+		"auto": {Name: "auto"},
 		"spec-and-build": {
 			Name:   "spec-and-build",
 			Inputs: map[string]factory.Input{"region": {Default: &regionDefault}},
 		},
 		"cross-model-review": {Name: "cross-model-review"},
 	}
-	p.poller.Intake.Update("default", []string{"owner/repo"}, func(name string) (factory.Preset, bool) {
+	p.poller.Intake.Update("auto", []string{"owner/repo"}, func(name string) (factory.Preset, bool) {
 		preset, ok := presets[name]
 		return preset, ok
 	})
@@ -1093,8 +1201,8 @@ func TestGitHubIssuesPipelineLabelRouting(t *testing.T) {
 	if len(byTitle) != 4 {
 		t.Fatalf("tickets = %+v, want 4", byTitle)
 	}
-	if got := byTitle["Plain issue"].Agent; got != "default" {
-		t.Fatalf("#101 pipeline = %q, want default", got)
+	if got := byTitle["Plain issue"].Agent; got != "auto" {
+		t.Fatalf("#101 pipeline = %q, want auto", got)
 	}
 	if tk := byTitle["Spec issue"]; tk.Agent != "spec-and-build" || tk.Vars["region"] != "eu-west-1" {
 		t.Fatalf("#102 ticket = %+v, want agent=spec-and-build vars[region]=eu-west-1", tk)

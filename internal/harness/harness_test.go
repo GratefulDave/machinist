@@ -2,7 +2,10 @@ package harness
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -266,6 +269,84 @@ func TestRecordAgentListsEveryAgentInAStep(t *testing.T) {
 	}
 }
 
+// Exercise provider stdout through Run, including replays of billable events.
+// AGY and Claude report cumulative results; OMP reports each completed response.
+func TestModelUsageThroughProviderStreams(t *testing.T) {
+	const piResponse = `{"role":"assistant","provider":"openai-codex","model":"gpt-6.2-sol","responseId":"resp_1","timestamp":1795400000000,"usage":{"input":20,"output":3,"cacheRead":5,"cost":{"total":0.02}}}`
+	const piSecondResponse = `{"role":"assistant","provider":"openai-codex","model":"gpt-6.2-sol","timestamp":1795400001000,"usage":{"input":4,"output":2}}`
+	const claudeResult = `{"type":"result","subtype":"success","uuid":"u1","session_id":"s1","total_cost_usd":0.05,"usage":{"input_tokens":5,"output_tokens":7}}`
+	cases := []struct {
+		harness, requested, resolved, effort, stream string
+		tokens                                       int64
+		cost                                         float64
+		unknown                                      bool
+	}{
+		{"pi", "", "gpt-6.2-sol", "high", strings.Join([]string{
+			"Preparing agent checkout",
+			`{"type":"thinking_level_changed","configured":"auto","thinkingLevel":"high","resolved":"high"}`,
+			`{"type":"message_end","message":` + piResponse + `}`,
+			`{"type":"turn_end","message":` + piResponse + `}`,
+			`{"type":"message_end","message":` + piSecondResponse + `}`,
+			`{"type":"message_end","message":` + piResponse + `}`,
+			`{"type":"message_end","message":` + piSecondResponse + `}`,
+			`{"type":"agent_end","messages":[` + piResponse + `,` + piSecondResponse + `]}`,
+		}, "\n"), 34, 0.02, true},
+		{"claude", "sonnet", "claude-sonnet-4-6", "", strings.Join([]string{
+			`{"type":"system","subtype":"init","model":"sonnet"}`,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"role":"assistant","model":"claude-sonnet-4-6","content":[]}}`,
+			`{"type":"assistant","parent_tool_use_id":"toolu_1","message":{"role":"assistant","model":"claude-haiku-4-5","content":[]}}`,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"role":"assistant","model":"<synthetic>","content":[]}}`,
+			claudeResult,
+			claudeResult,
+		}, "\n"), 12, 0.05, false},
+		{"agy", "gemini-4-neon-high", "gemini-4-neon-high", "",
+			agyStream + `{"event":"result","result":{"conversation_id":"c1","status":"SUCCESS","num_turns":1,"usage":{"total_tokens":10933,"cache_read_tokens":6579}}}`,
+			17512, 0, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.harness, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), UsageFile)
+			RecordAgent(path, protocol.Agent{Name: "worker", Harness: tc.harness, Model: tc.requested})
+			h, ok := Find(tc.harness)
+			if !ok {
+				t.Fatalf("harness %q not available", tc.harness)
+			}
+			if code, err := Run(t.Context(), h.Format, []string{"cat"}, strings.NewReader(tc.stream), io.Discard, io.Discard, path); err != nil || code != 0 {
+				t.Fatalf("Run = %d, %v", code, err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				Tokens  int64               `json:"tokens"`
+				Cost    float64             `json:"cost"`
+				Unknown bool                `json:"cost_unknown"`
+				Agents  []map[string]string `json:"agents"`
+			}
+			if err := json.Unmarshal(data, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Tokens != tc.tokens || got.Cost != tc.cost || got.Unknown != tc.unknown || len(got.Agents) != 1 {
+				t.Fatalf("usage = %s", data)
+			}
+			agent := got.Agents[0]
+			effort, hasEffort := agent["reasoning_effort"]
+			wantModel := tc.resolved
+			if tc.harness == "pi" {
+				wantModel = "openai-codex/" + wantModel
+			}
+			wantRequested := tc.requested
+			if wantRequested == wantModel {
+				wantRequested = ""
+			}
+			if agent["model"] != wantModel || agent["requested_model"] != wantRequested || agent["resolved_model"] != tc.resolved || effort != tc.effort || hasEffort != (tc.effort != "") {
+				t.Fatalf("agent = %v", agent)
+			}
+		})
+	}
+}
+
 func TestInstalledListsTheHarnessesOnPath(t *testing.T) {
 	lookPath := func(name string) (string, error) {
 		if name == "claude" || name == "agy" {
@@ -293,11 +374,14 @@ func TestAStepShowsTheModelItsHarnessChoseAndAnUnknownCost(t *testing.T) {
 	path := filepath.Join(t.TempDir(), UsageFile)
 	RecordAgent(path, protocol.Agent{Name: "implement", Harness: "claude"})
 	recordModel(path, "claude-opus-5-5", protocol.ModelReported)
-	addUsage(path, Usage{Tokens: 10, Cost: 0.5})
+	addUsage(path, Usage{Tokens: 10, Cost: 0.5, Model: "claude-opus-5-5"})
 	RecordAgent(path, protocol.Agent{Name: "review", Harness: "agy", Model: "gemini-4-neon-high"})
-	addUsage(path, Usage{Tokens: 5, CostUnknown: true})
+	addUsage(path, Usage{Tokens: 5, CostUnknown: true, Model: "gemini-4-neon"})
 	usage := readUsage(path)
-	want := []protocol.Agent{{Name: "implement", Harness: "claude", Model: "claude-opus-5-5", ModelSource: protocol.ModelReported}, {Name: "review", Harness: "agy", Model: "gemini-4-neon-high"}}
+	want := []protocol.Agent{
+		{Name: "implement", Harness: "claude", Model: "claude-opus-5-5", ModelSource: protocol.ModelReported, ResolvedModel: "claude-opus-5-5"},
+		{Name: "review", Harness: "agy", Model: "gemini-4-neon-high", ResolvedModel: "gemini-4-neon"},
+	}
 	if !slices.Equal(usage.Agents, want) || usage.Tokens != 15 || usage.Cost != 0.5 || !usage.CostUnknown {
 		t.Fatalf("usage = %+v", usage)
 	}

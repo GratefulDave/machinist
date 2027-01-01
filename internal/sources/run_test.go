@@ -13,6 +13,36 @@ import (
 	"github.com/owainlewis/machinist/internal/tickets"
 )
 
+func TestAutoRouteOneOffDefaultAndExplicitPipeline(t *testing.T) {
+	intake, _ := newIntake(t)
+	intake.DefaultPreset = "auto"
+	intake.Presets = func(name string) (factory.Preset, bool) {
+		return factory.Preset{Name: name}, name == "auto" || name == "legacy"
+	}
+	for _, tc := range []struct{ name, pipeline, preset, want string }{
+		{"implicit", "", "", "auto"},
+		{"explicit", "legacy", "", "legacy"},
+		{"legacy alias", "", "legacy", "legacy"},
+		{"conflict", "legacy", "auto", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, created, err := intake.Run(t.Context(), RunRequest{
+				Key: tc.name, Pipeline: tc.pipeline, Preset: tc.preset,
+				Vars: map[string]string{"repo": "owner/repo"}, Prompt: "Fix the icon",
+			}, "alice")
+			if tc.want == "" {
+				if err == nil || created {
+					t.Fatalf("conflicting aliases: created=%v err=%v", created, err)
+				}
+				return
+			}
+			if err != nil || !created || got.Agent != tc.want {
+				t.Fatalf("pipeline=%q created=%v err=%v; want %q", got.Agent, created, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestTitleIsTheFirstLineCutToFit(t *testing.T) {
 	if got := title("  Fix the login  \n\nDetails"); got != "Fix the login" {
 		t.Fatalf("title = %q", got)

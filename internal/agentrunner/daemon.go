@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -148,13 +149,36 @@ func (d *Daemon) Run(ctx context.Context) error {
 	return nil
 }
 
+func (d *Daemon) availableLabels(ctx context.Context) []string {
+	labels := slices.Clone(d.config.Labels)
+	if len(d.config.LabelProbes) == 0 {
+		return labels
+	}
+	var probes sync.WaitGroup
+	for index, label := range labels {
+		argv := d.config.LabelProbes[label]
+		if len(argv) == 0 {
+			continue
+		}
+		probes.Go(func() {
+			probe, cancel := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+			if err := runHostCommand(probe, argv...); err != nil {
+				labels[index] = ""
+			}
+		})
+	}
+	probes.Wait()
+	return slices.DeleteFunc(labels, func(label string) bool { return label == "" })
+}
+
 func (d *Daemon) serveSlot(ctx context.Context) {
 	wait := d.pollInterval
 	for ctx.Err() == nil {
 		var request runner.RunRequest
 		poll := protocol.PollRequest{
 			Harnesses: append(d.config.Harnesses(), d.installed...),
-			Labels:    d.config.Labels,
+			Labels:    d.availableLabels(ctx),
 			Probed:    d.installed != nil,
 			Kind:      d.config.Kind(),
 			Slots:     d.config.Slots,

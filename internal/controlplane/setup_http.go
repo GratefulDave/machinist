@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/owainlewis/machinist/internal/config"
+	"github.com/owainlewis/machinist/internal/engine"
 	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/githubapp"
 	"github.com/owainlewis/machinist/internal/githubauth"
@@ -279,8 +280,8 @@ func (s *Server) removeProject(w http.ResponseWriter, r *http.Request, tokenName
 	s.getSetup(w, r, tokenName)
 }
 
-// harnessCheck says whether an online runner has the harnesses each preset's
-// agents need. A runner that did not report harnesses, such as a Kubernetes
+// harnessCheck says whether an online runner has the harnesses and labels each
+// preset needs. A runner that did not report harnesses, such as a Kubernetes
 // runner, may have any of them. There is no check while no runner is online.
 func (s *Server) harnessCheck(loaded *factory.Factory, runners []tickets.Runner) (SetupCheck, bool) {
 	online := s.onlineRunners(runners)
@@ -298,7 +299,8 @@ func (s *Server) harnessCheck(loaded *factory.Factory, runners []tickets.Runner)
 	for _, name := range names {
 		preset := loaded.Presets[name]
 		needs := loaded.Needs(preset)
-		missingH, missingL := missingRequirements(online, needs, preset.RunsOn)
+		labels := engine.EffectiveRunsOn(preset, nil)
+		missingH, missingL := missingRequirements(online, needs, labels)
 		if len(missingH) > 0 || len(missingL) > 0 {
 			var parts []string
 			if len(missingH) > 0 {
@@ -308,10 +310,10 @@ func (s *Server) harnessCheck(loaded *factory.Factory, runners []tickets.Runner)
 			if len(missingL) > 0 {
 				missingLabel = true
 				word := "label"
-				if len(preset.RunsOn) > 1 {
+				if len(labels) > 1 {
 					word = "labels"
 				}
-				parts = append(parts, word+" "+strings.Join(preset.RunsOn, " and "))
+				parts = append(parts, word+" "+strings.Join(labels, " and "))
 			}
 			stuck = append(stuck, fmt.Sprintf("%s needs %s", name, strings.Join(parts, " and ")))
 		}
@@ -321,9 +323,9 @@ func (s *Server) harnessCheck(loaded *factory.Factory, runners []tickets.Runner)
 		check.Detail = "No online runner can run these pipelines, so their jobs wait: " + strings.Join(stuck, "; ") + "."
 		switch {
 		case missingHarness && missingLabel:
-			check.Fix = "Install the missing harness or add the missing labels in runner.yaml and restart the runner, or update the pipelines' agents and runs_on."
+			check.Fix = "Install the missing harness or add the missing labels in runner.yaml and restart the runner, or update the pipelines' agents or label requirements (runs_on and required_labels)."
 		case missingLabel:
-			check.Fix = "Add the missing labels in runner.yaml and restart the runner, or update the pipelines' runs_on."
+			check.Fix = "Add the missing labels in runner.yaml and restart the runner, or update the pipelines' label requirements (runs_on and required_labels)."
 		default:
 			check.Fix = "Install the missing harness on a runner and restart it, or change the pipelines' agents."
 		}

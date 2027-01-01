@@ -150,6 +150,31 @@ pipelines:
 			wantValid: true,
 		},
 		{
+			name: "valid router and locked execution pipeline with approved agents",
+			yaml: `schema_version: "1"
+pipelines:
+  default:
+    description: Classify the request.
+    runs_on: [omp-luna]
+    route_targets: [standard]
+    steps:
+      - name: triage
+        run: classify.sh
+  standard:
+    description: Execute with an approved builder.
+    required_labels: [macos.arm64, claude-cloud]
+    lock_agents: true
+    inputs:
+      builder:
+        default: implement
+        agents: [implement]
+    steps:
+      - name: implement
+        run: machinist agent "$MACHINIST_INPUT_BUILDER"
+`,
+			wantValid: true,
+		},
+		{
 			name: "invalid schema_version integer",
 			yaml: `schema_version: 1
 pipelines:

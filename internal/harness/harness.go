@@ -52,6 +52,9 @@ type Usage struct {
 	Split Split `json:"-"`
 	// Unpriced is the tokens, by model, whose agent reported no cost.
 	Unpriced []protocol.TokenUse `json:"unpriced,omitempty"`
+	// Model and ReasoningEffort are execution metadata reported by the harness.
+	Model           string `json:"-"`
+	ReasoningEffort string `json:"-"`
 	// Agents are the agents the step ran, in order.
 	Agents []protocol.Agent `json:"agents,omitempty"`
 }
@@ -290,6 +293,14 @@ func addUsage(path string, usage Usage) {
 	earlier.Estimate += usage.Estimate
 	earlier.NoListPrice = earlier.NoListPrice || usage.NoListPrice
 	earlier.Unpriced = append(earlier.Unpriced, usage.Unpriced...)
+	if last := len(earlier.Agents) - 1; last >= 0 {
+		agent := &earlier.Agents[last]
+		agent.ResolvedModel = usage.Model
+		agent.ReasoningEffort = usage.ReasoningEffort
+		if agent.RequestedModel == agent.Model {
+			agent.RequestedModel = ""
+		}
+	}
 	writeUsage(path, earlier)
 }
 
@@ -322,8 +333,24 @@ func recordModel(path, model, source string) {
 	if agent.Model == model && agent.ModelSource == source {
 		return
 	}
+	if agent.ModelSource == "" {
+		agent.RequestedModel = agent.Model
+	}
 	agent.Model, agent.ModelSource = model, source
 	writeUsage(path, usage)
+}
+
+// withExecution makes execution metadata available even without reported spend.
+func withExecution(usage *Usage, model, effort string) *Usage {
+	if model == "" && effort == "" {
+		return usage
+	}
+	if usage == nil {
+		usage = &Usage{}
+	}
+	usage.Model = model
+	usage.ReasoningEffort = effort
+	return usage
 }
 
 func readUsage(path string) Usage {

@@ -29,7 +29,8 @@ const (
 	// MaxGateMessageBytes caps the UTF-8 byte length of a gate's message.
 	MaxGateMessageBytes = 1024
 	// ReservedInputRepo is the built-in repo variable, which presets cannot redeclare.
-	ReservedInputRepo = "repo"
+	ReservedInputRepo      = "repo"
+	reservedInputSourceURL = "source_url"
 )
 
 var (
@@ -63,13 +64,22 @@ func ValidateInputValue(name, value string) error {
 type Input struct {
 	Description string  `json:"description,omitempty"`
 	Default     *string `json:"default,omitempty"`
+
+	agents []string
+}
+
+func (in Input) validateAgent(name, value string) error {
+	if len(in.agents) > 0 && !slices.Contains(in.agents, value) {
+		return fmt.Errorf("var %q must name one of the allowed agents: %s", name, strings.Join(in.agents, ", "))
+	}
+	return nil
 }
 
 // Required reports whether this input must be supplied by the caller.
 func (in Input) Required() bool { return in.Default == nil }
 
 func cloneInput(in Input) Input {
-	copied := Input{Description: in.Description}
+	copied := Input{Description: in.Description, agents: slices.Clone(in.agents)}
 	if in.Default != nil {
 		value := *in.Default
 		copied.Default = &value
@@ -132,6 +142,12 @@ type Preset struct {
 	// RunsOn names the runner labels a host must advertise to claim jobs of
 	// this preset. Empty matches any runner.
 	RunsOn []string
+	// RequiredLabels adds runner labels that ticket-level runs_on cannot replace.
+	RequiredLabels []string
+	// LockAgents prevents ticket-wide harness or model overrides.
+	LockAgents bool
+	// RouteTargets lists the execution presets a classification run may select.
+	RouteTargets []string
 	// Inputs are the named parameters this preset accepts, injected into steps
 	// as MACHINIST_INPUT_<UPPER(NAME)>.
 	Inputs map[string]Input
@@ -214,6 +230,9 @@ func (p Preset) ResolveVars(provided map[string]string) (map[string]string, erro
 					emptyInherited = append(emptyInherited, emptyInheritedVar{name: name, target: target})
 					continue
 				}
+			}
+			if err := spec.validateAgent(name, value); err != nil {
+				return nil, err
 			}
 			resolved[name] = value
 			continue
@@ -316,9 +335,17 @@ func (p Preset) WithOverride(harnessName, model string) Preset {
 	return overridden
 }
 
-// ValidateOverride checks that harnessName is valid and does not switch the
-// harness of any step invoking an agent with an explicit codex_sandbox.
+// ValidateOverride checks that a ticket-wide override respects the pipeline's
+// agent policy and does not change the harness of a sandboxed Codex agent.
 func (p Preset) ValidateOverride(harnessName, model string) error {
+	if harnessName != "" || model != "" {
+		if len(p.RouteTargets) > 0 {
+			return fmt.Errorf("pipeline %q routes to another pipeline and does not allow harness or model overrides", p.Name)
+		}
+		if p.LockAgents {
+			return fmt.Errorf("pipeline %q locks its agents and does not allow harness or model overrides", p.Name)
+		}
+	}
 	if err := ValidateHarnessOverride(harnessName); err != nil {
 		return err
 	}
@@ -721,21 +748,24 @@ func parseLimit(field, value string) (time.Duration, error) {
 }
 
 type rawPreset struct {
-	name        string
-	extends     string
-	description string
-	timeout     time.Duration
-	idleTimeout time.Duration
-	harness     string
-	model       string
-	runsOn      []string
-	hasRunsOn   bool
-	inputs      map[string]Input
-	onMerge     []TriggerSpec
-	hasOnMerge  bool
-	scorers     []string
-	hasScorers  bool
-	steps       []rawStep
+	name           string
+	extends        string
+	description    string
+	timeout        time.Duration
+	idleTimeout    time.Duration
+	harness        string
+	model          string
+	runsOn         []string
+	hasRunsOn      bool
+	requiredLabels []string
+	lockAgents     bool
+	routeTargets   []string
+	inputs         map[string]Input
+	onMerge        []TriggerSpec
+	hasOnMerge     bool
+	scorers        []string
+	hasScorers     bool
+	steps          []rawStep
 }
 
 type rawGate struct {
@@ -1018,8 +1048,9 @@ func ValidateHarnessOverride(value string) error {
 func validateHarnessOverride(value string) error { return ValidateHarnessOverride(value) }
 
 type presetInputYAML struct {
-	Description string  `yaml:"description"`
-	Default     *string `yaml:"default"`
+	Description string   `yaml:"description"`
+	Default     *string  `yaml:"default"`
+	Agents      []string `yaml:"agents"`
 }
 
 type presetStepYAML struct {
@@ -1037,17 +1068,20 @@ type presetStepYAML struct {
 }
 
 type presetYAML struct {
-	Description string                     `yaml:"description"`
-	Extends     string                     `yaml:"extends"`
-	Timeout     string                     `yaml:"timeout"`
-	IdleTimeout string                     `yaml:"idle_timeout"`
-	Harness     string                     `yaml:"harness"`
-	Model       string                     `yaml:"model"`
-	RunsOn      *[]string                  `yaml:"runs_on"`
-	Inputs      map[string]presetInputYAML `yaml:"inputs"`
-	OnMerge     yaml.Node                  `yaml:"on_merge"`
-	Scorers     yaml.Node                  `yaml:"scorers"`
-	Steps       []presetStepYAML           `yaml:"steps"`
+	Description    string                     `yaml:"description"`
+	Extends        string                     `yaml:"extends"`
+	Timeout        string                     `yaml:"timeout"`
+	IdleTimeout    string                     `yaml:"idle_timeout"`
+	Harness        string                     `yaml:"harness"`
+	Model          string                     `yaml:"model"`
+	RunsOn         *[]string                  `yaml:"runs_on"`
+	RequiredLabels []string                   `yaml:"required_labels"`
+	LockAgents     bool                       `yaml:"lock_agents"`
+	RouteTargets   []string                   `yaml:"route_targets"`
+	Inputs         map[string]presetInputYAML `yaml:"inputs"`
+	OnMerge        yaml.Node                  `yaml:"on_merge"`
+	Scorers        yaml.Node                  `yaml:"scorers"`
+	Steps          []presetStepYAML           `yaml:"steps"`
 }
 
 func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset, error) {
@@ -1078,11 +1112,28 @@ func buildRawPreset(name string, settings presetYAML, agents map[string]harness.
 			return rawPreset{}, fmt.Errorf("runs_on: %w", err)
 		}
 	}
+	requiredLabels, err := config.NormalizeLabels(settings.RequiredLabels)
+	if err != nil {
+		return rawPreset{}, fmt.Errorf("required_labels: %w", err)
+	}
+	if settings.RouteTargets != nil {
+		if len(settings.RouteTargets) == 0 {
+			return rawPreset{}, errors.New("route_targets must list at least one target")
+		}
+		if settings.Extends != "" || len(settings.Inputs) > 0 || settings.Harness != "" ||
+			strings.TrimSpace(settings.Model) != "" || settings.OnMerge.Kind != 0 || settings.Scorers.Kind != 0 {
+			return rawPreset{}, errors.New("route_targets is only allowed on a standalone pipeline without extends, inputs, harness, model, on_merge, or scorers")
+		}
+		if len(settings.Steps) != 1 || settings.Steps[0].Gate.set || settings.Steps[0].Trigger.set ||
+			settings.Steps[0].Harness != "" || strings.TrimSpace(settings.Steps[0].Model) != "" {
+			return rawPreset{}, errors.New("route_targets requires a single command step without a gate, trigger, harness, or model")
+		}
+	}
 	var inputs map[string]Input
 	if len(settings.Inputs) > 0 {
 		inputs = make(map[string]Input, len(settings.Inputs))
 		for _, inputName := range slices.Sorted(maps.Keys(settings.Inputs)) {
-			if inputName == ReservedInputRepo {
+			if inputName == ReservedInputRepo || inputName == reservedInputSourceURL {
 				return rawPreset{}, fmt.Errorf("input %q is reserved", inputName)
 			}
 			if !validInputName.MatchString(inputName) {
@@ -1091,6 +1142,21 @@ func buildRawPreset(name string, settings presetYAML, agents map[string]harness.
 			rawInput := settings.Inputs[inputName]
 			in := Input{
 				Description: strings.Join(strings.Fields(rawInput.Description), " "),
+			}
+			if rawInput.Agents != nil {
+				if len(rawInput.Agents) == 0 {
+					return rawPreset{}, fmt.Errorf("input %s: agents must list at least one agent", inputName)
+				}
+				in.agents = slices.Clone(rawInput.Agents)
+				slices.Sort(in.agents)
+				for i, agent := range in.agents {
+					if _, ok := agents[agent]; !ok || !validName.MatchString(agent) {
+						return rawPreset{}, fmt.Errorf("input %s: agent %q is not in agents/", inputName, agent)
+					}
+					if i > 0 && in.agents[i-1] == agent {
+						return rawPreset{}, fmt.Errorf("input %s: agent %q is listed twice", inputName, agent)
+					}
+				}
 			}
 			if rawInput.Default != nil {
 				if err := ValidateInputValue(inputName, *rawInput.Default); err != nil {
@@ -1120,20 +1186,23 @@ func buildRawPreset(name string, settings presetYAML, agents map[string]harness.
 		}
 	}
 	preset := rawPreset{
-		name:        name,
-		extends:     settings.Extends,
-		description: strings.Join(strings.Fields(settings.Description), " "),
-		timeout:     timeout,
-		idleTimeout: idleTimeout,
-		harness:     settings.Harness,
-		model:       strings.TrimSpace(settings.Model),
-		runsOn:      runsOn,
-		hasRunsOn:   hasRunsOn,
-		inputs:      inputs,
-		onMerge:     onMerge,
-		hasOnMerge:  hasOnMerge,
-		scorers:     scorers,
-		hasScorers:  hasScorers,
+		name:           name,
+		extends:        settings.Extends,
+		description:    strings.Join(strings.Fields(settings.Description), " "),
+		timeout:        timeout,
+		idleTimeout:    idleTimeout,
+		harness:        settings.Harness,
+		model:          strings.TrimSpace(settings.Model),
+		runsOn:         runsOn,
+		hasRunsOn:      hasRunsOn,
+		requiredLabels: requiredLabels,
+		lockAgents:     settings.LockAgents,
+		routeTargets:   settings.RouteTargets,
+		inputs:         inputs,
+		onMerge:        onMerge,
+		hasOnMerge:     hasOnMerge,
+		scorers:        scorers,
+		hasScorers:     hasScorers,
 	}
 	if preset.extends == "" && len(settings.Steps) == 0 {
 		return rawPreset{}, errors.New("a pipeline needs at least one step")
@@ -1273,20 +1342,33 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 		if err != nil {
 			return rawPreset{}, err
 		}
+		if len(base.routeTargets) > 0 {
+			return rawPreset{}, fmt.Errorf("%s: cannot extend routing pipeline %q (route_targets)", name, current.extends)
+		}
+		requiredLabels := base.requiredLabels
+		if len(requiredLabels) == 0 {
+			requiredLabels = current.requiredLabels
+		} else if len(current.requiredLabels) > 0 {
+			requiredLabels = slices.Concat(requiredLabels, current.requiredLabels)
+			slices.Sort(requiredLabels)
+			requiredLabels = slices.Compact(requiredLabels)
+		}
 		merged := rawPreset{
-			name:        current.name,
-			extends:     current.extends,
-			description: base.description,
-			timeout:     base.timeout,
-			idleTimeout: base.idleTimeout,
-			runsOn:      slices.Clone(base.runsOn),
-			hasRunsOn:   base.hasRunsOn,
-			inputs:      cloneInputs(base.inputs),
-			onMerge:     cloneTriggerSpecs(base.onMerge),
-			hasOnMerge:  base.hasOnMerge,
-			scorers:     slices.Clone(base.scorers),
-			hasScorers:  base.hasScorers,
-			steps:       append([]rawStep(nil), base.steps...),
+			name:           current.name,
+			extends:        current.extends,
+			description:    base.description,
+			timeout:        base.timeout,
+			idleTimeout:    base.idleTimeout,
+			runsOn:         slices.Clone(base.runsOn),
+			hasRunsOn:      base.hasRunsOn,
+			requiredLabels: requiredLabels,
+			lockAgents:     base.lockAgents || current.lockAgents,
+			inputs:         cloneInputs(base.inputs),
+			onMerge:        cloneTriggerSpecs(base.onMerge),
+			hasOnMerge:     base.hasOnMerge,
+			scorers:        slices.Clone(base.scorers),
+			hasScorers:     base.hasScorers,
+			steps:          append([]rawStep(nil), base.steps...),
 		}
 		if current.description != "" {
 			merged.description = current.description
@@ -1321,6 +1403,9 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 					if override.Default != nil {
 						val := *override.Default
 						existing.Default = &val
+					}
+					if len(override.agents) > 0 {
+						existing.agents = slices.Clone(override.agents)
 					}
 					merged.inputs[inputName] = existing
 					continue
@@ -1502,6 +1587,14 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 		if err != nil {
 			return nil, err
 		}
+		for _, inputName := range slices.Sorted(maps.Keys(done.inputs)) {
+			input := done.inputs[inputName]
+			if input.Default != nil {
+				if err := input.validateAgent(inputName, *input.Default); err != nil {
+					return nil, fmt.Errorf("%s: input %s default: %w", name, inputName, err)
+				}
+			}
+		}
 		checkoutIdx := -1
 		for i, step := range done.steps {
 			if step.name == "checkout" {
@@ -1577,23 +1670,73 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 			}
 		}
 		presets[name] = Preset{
-			Name:        done.name,
-			Description: done.description,
-			Extends:     done.extends,
-			Timeout:     done.timeout,
-			Harness:     done.harness,
-			Model:       done.model,
-			RunsOn:      slices.Clone(done.runsOn),
-			Inputs:      cloneInputs(done.inputs),
-			OnMerge:     cloneTriggerSpecs(done.onMerge),
-			Scorers:     slices.Clone(done.scorers),
-			Steps:       steps,
+			Name:           done.name,
+			Description:    done.description,
+			Extends:        done.extends,
+			Timeout:        done.timeout,
+			Harness:        done.harness,
+			Model:          done.model,
+			RunsOn:         slices.Clone(done.runsOn),
+			RequiredLabels: slices.Clone(done.requiredLabels),
+			LockAgents:     done.lockAgents,
+			RouteTargets:   slices.Clone(done.routeTargets),
+			Inputs:         cloneInputs(done.inputs),
+			OnMerge:        cloneTriggerSpecs(done.onMerge),
+			Scorers:        slices.Clone(done.scorers),
+			Steps:          steps,
+		}
+	}
+	for _, name := range names {
+		if err := validateRouteTargets(presets[name], presets); err != nil {
+			return nil, err
 		}
 	}
 	if err := validateTriggers(presets, names); err != nil {
 		return nil, err
 	}
 	return presets, nil
+}
+
+// ValidateRouteTier checks whether the classifier can select name as a tier.
+func ValidateRouteTier(name string) error {
+	switch name {
+	case "simple", "standard", "complex", "critical":
+		return nil
+	default:
+		return fmt.Errorf("unsupported tier %q; use simple, standard, complex, or critical", name)
+	}
+}
+
+func validateRouteTargets(router Preset, presets map[string]Preset) error {
+	if len(router.RouteTargets) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(router.RouteTargets))
+	for _, name := range router.RouteTargets {
+		switch {
+		case strings.TrimSpace(name) == "":
+			return fmt.Errorf("%s: route_targets must not contain empty names", router.Name)
+		case seen[name]:
+			return fmt.Errorf("%s: route_targets lists pipeline %q twice", router.Name, name)
+		case name == router.Name:
+			return fmt.Errorf("%s: route_targets cannot reference itself", router.Name)
+		}
+		if err := ValidateRouteTier(name); err != nil {
+			return fmt.Errorf("%s: route_targets: %w", router.Name, err)
+		}
+		seen[name] = true
+		target, ok := presets[name]
+		if !ok {
+			return fmt.Errorf("%s: route_targets references unknown pipeline %q", router.Name, name)
+		}
+		if len(target.RouteTargets) > 0 {
+			return fmt.Errorf("%s: route_targets cannot reference routing pipeline %q", router.Name, name)
+		}
+		if required := target.RequiredInputs(); len(required) > 0 {
+			return fmt.Errorf("%s: route_targets pipeline %q requires inputs: %s", router.Name, name, strings.Join(required, ", "))
+		}
+	}
+	return nil
 }
 
 type triggerEdge struct {
@@ -1636,9 +1779,9 @@ func presetTriggerEdges(p Preset) []triggerEdge {
 // (without repo) and satisfy value limits, every required child input is
 // provided via non-empty trigger vars or a same-named non-empty input on the
 // parent preset (including across chained trigger/on_merge graphs), and the
-// combined trigger + on_merge graph is acyclic. It also records inherited
-// non-empty input constraints on each preset so ResolveVars rejects empty
-// overrides up front.
+// combined trigger, on_merge, and route_targets graph is acyclic. It also
+// records inherited non-empty input constraints on each preset so ResolveVars
+// rejects empty overrides up front.
 func validateTriggers(presets map[string]Preset, names []string) error {
 	for _, name := range names {
 		preset := presets[name]
@@ -1648,13 +1791,18 @@ func validateTriggers(presets map[string]Preset, names []string) error {
 				return fmt.Errorf("%s: %s references unknown pipeline %q", preset.Name, edge.label, edge.target)
 			}
 			for _, varName := range slices.Sorted(maps.Keys(edge.vars)) {
-				if varName == ReservedInputRepo {
+				if varName == ReservedInputRepo || varName == reservedInputSourceURL {
 					return fmt.Errorf("%s: %s var %q is reserved", preset.Name, edge.label, varName)
 				}
-				if _, declared := target.Inputs[varName]; !declared {
+				input, declared := target.Inputs[varName]
+				if !declared {
 					return fmt.Errorf("%s: %s var %q is not an input of pipeline %q", preset.Name, edge.label, varName, target.Name)
 				}
-				if err := ValidateInputValue(varName, edge.vars[varName]); err != nil {
+				value := edge.vars[varName]
+				if err := ValidateInputValue(varName, value); err != nil {
+					return fmt.Errorf("%s: %s %w", preset.Name, edge.label, err)
+				}
+				if err := input.validateAgent(varName, value); err != nil {
 					return fmt.Errorf("%s: %s %w", preset.Name, edge.label, err)
 				}
 			}
@@ -1677,26 +1825,32 @@ func validateTriggers(presets map[string]Preset, names []string) error {
 	}
 
 	const (
-		unvisited = 0
-		visiting  = 1
-		visited   = 2
+		visiting = 1
+		visited  = 2
 	)
 	state := make(map[string]int, len(presets))
 	postOrder := make([]string, 0, len(names))
 	var visit func(name string, path []string) error
 	visit = func(name string, path []string) error {
+		switch state[name] {
+		case visiting:
+			idx := slices.Index(path, name)
+			cycle := strings.Join(append(path[idx:], name), " -> ")
+			return fmt.Errorf("trigger cycle: %s", cycle)
+		case visited:
+			return nil
+		}
 		state[name] = visiting
-		nextPath := slices.Concat(path, []string{name})
-		for _, edge := range presetTriggerEdges(presets[name]) {
-			switch state[edge.target] {
-			case visiting:
-				idx := slices.Index(nextPath, edge.target)
-				cycle := strings.Join(append(append([]string(nil), nextPath[idx:]...), edge.target), " -> ")
-				return fmt.Errorf("trigger cycle: %s", cycle)
-			case unvisited:
-				if err := visit(edge.target, nextPath); err != nil {
-					return err
-				}
+		path = append(path, name)
+		preset := presets[name]
+		for _, target := range preset.RouteTargets {
+			if err := visit(target, path); err != nil {
+				return err
+			}
+		}
+		for _, edge := range presetTriggerEdges(preset) {
+			if err := visit(edge.target, path); err != nil {
+				return err
 			}
 		}
 		state[name] = visited
@@ -1704,10 +1858,8 @@ func validateTriggers(presets map[string]Preset, names []string) error {
 		return nil
 	}
 	for _, name := range names {
-		if state[name] == unvisited {
-			if err := visit(name, nil); err != nil {
-				return err
-			}
+		if err := visit(name, nil); err != nil {
+			return err
 		}
 	}
 

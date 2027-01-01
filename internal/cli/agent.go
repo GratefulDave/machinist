@@ -44,7 +44,7 @@ func newAgentCommand(options *commandOptions) *cobra.Command {
 			harness.RecordAgent(usagePath, protocol.Agent{Name: agent.Name, Harness: agent.Harness, Model: agent.Model, Command: agent.Program})
 			// Claude can stop background work after ten minutes and still exit
 			// successfully. Leave the deadline to the runner unless overridden.
-			var env []string
+			env := []string{"MACHINIST_AGENT=" + agent.Name}
 			const wait = "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"
 			if _, set := os.LookupEnv(wait); agent.Harness == "claude" && !set {
 				env = append(env, wait+"=0")
@@ -58,6 +58,11 @@ func newAgentCommand(options *commandOptions) *cobra.Command {
 				return fmt.Errorf("agent %s: %w", agent.Name, err)
 			}
 			if code != 0 {
+				if code == runner.CloudUnavailableExitCode && agent.Harness == "claude" && agent.Program == "claude-cloud-stage.sh" && os.Getenv(runner.CloudLauncherEnv) != "" {
+					if err := os.WriteFile(filepath.Join(control, runner.CloudUnavailableFile), nil, 0o600); err != nil {
+						return fmt.Errorf("mark Claude cloud stage unavailable: %w", err)
+					}
+				}
 				return &runner.OutcomeError{State: runner.State(fmt.Sprintf("agent %s exited with status %d", agent.Name, code)), ExitCode: code}
 			}
 			return nil

@@ -593,6 +593,60 @@ func (r *recordingTracker) States(context.Context, []string) (map[string]sources
 	return map[string]sources.IssueState{}, nil
 }
 
+func TestGitHubIssuesAutoRouteUsesConfiguredDefault(t *testing.T) {
+	t.Setenv(config.GitHubTokenEnv, "ghp_reload_token")
+	rf := newReloadFixture(t)
+	writeFile(t, filepath.Join(rf.factoryDir, "presets", "auto.yaml"), `description: Classify request.
+route_targets: [standard]
+steps:
+  - name: triage
+    run: classify.sh
+`)
+	writeFile(t, filepath.Join(rf.factoryDir, "presets", "standard.yaml"), `description: Implement standard requests.
+steps:
+  - name: implement
+    run: execute.sh
+`)
+	writeFile(t, rf.configPath, `server:
+  listen: 127.0.0.1:0
+  database: .machinist/tickets.db
+  factory: factory
+  default_preset: auto
+
+github:
+  handle: machinist-bot
+  repositories: [owner/alpha]
+
+github_issues:
+  allowed_users: [alice]
+`)
+	if status, _, message := rf.postReload(t, rf.token); status != http.StatusOK {
+		t.Fatalf("reload configured Auto default: HTTP %d: %s", status, message)
+	}
+	poller := rf.server.state().githubIssues
+	if poller == nil {
+		t.Fatal("GitHub issues poller was not enabled")
+	}
+	tracker := &recordingTracker{name: "github"}
+	poller.Tracker = tracker
+	if err := poller.Poll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Add(time.Minute)
+	tracker.assignments = []sources.Assignment{{
+		Key: "github:owner/alpha#1", Issue: "owner/alpha#1", Identifier: "owner/alpha#1",
+		Title: "Fix icon", URL: "https://github.com/owner/alpha/issues/1", Repo: "owner/alpha",
+		Labels: []string{"machinist"}, Actor: "alice", GivenAt: now, UpdatedAt: now,
+	}}
+	if err := poller.Poll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := rf.server.store.ListTickets(t.Context(), tickets.TicketFilter{})
+	if err != nil || len(got) != 1 || got[0].Agent != "auto" {
+		t.Fatalf("label-only issue produced (%+v, %v), want one Auto job", got, err)
+	}
+}
+
 func TestReloadFactoryPipelinesUpdatesTrackerLabelRoutingLive(t *testing.T) {
 	t.Setenv(config.GitHubTokenEnv, "ghp_reload_token")
 	rf := newReloadFixture(t)

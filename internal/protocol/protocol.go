@@ -80,6 +80,8 @@ type TriggerRequest struct {
 var CheckpointControlFiles = []string{
 	"review.json",
 	"first-review.json",
+	"risk.json",
+	"pr.json",
 	"assumptions.md",
 	"merge-gate.json",
 	// The pull request text says from this whether the job is held. The
@@ -242,6 +244,11 @@ type Agent struct {
 	// Command is the agent file's command, the program run instead of the
 	// harness's own.
 	Command string `json:"command,omitempty"`
+	// ResolvedModel and ReasoningEffort are set only when reported by the harness.
+	ResolvedModel   string `json:"resolved_model,omitempty"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	// RequestedModel retains any explicit choice replaced by the reported model.
+	RequestedModel string `json:"requested_model,omitempty"`
 }
 
 // EventStepAgents is the run event that names the running step's agents. Its

@@ -235,6 +235,44 @@ func TestSetupFlagsAPresetNoOnlineRunnerCanRun(t *testing.T) {
 	}
 }
 
+func TestSetupReportsMissingRequiredLabels(t *testing.T) {
+	f := newFixture(t)
+	f.server.factory = &factory.Factory{
+		Presets: map[string]factory.Preset{
+			"cloud": {Name: "cloud", RequiredLabels: []string{"claude-cloud"}},
+			"standard": {
+				Name:           "standard",
+				RunsOn:         []string{"omp-sol"},
+				RequiredLabels: []string{"omp-sol", "claude-cloud"},
+			},
+		},
+	}
+	record := func(name string, labels ...string) {
+		t.Helper()
+		if err := f.store.RecordRunner(t.Context(), name, "local", []string{"steps"}, labels, 1, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record("sol", "omp-sol")
+	_, setup := f.setup(t, http.MethodGet, "/api/v1/setup", nil)
+	if agents := check(setup, "Agents"); agents.OK ||
+		!strings.Contains(agents.Detail, "cloud needs label claude-cloud; standard needs labels omp-sol and claude-cloud.") {
+		t.Fatalf("agents (missing mandatory label) = %+v", agents)
+	}
+
+	record("cloud", "claude-cloud")
+	_, setup = f.setup(t, http.MethodGet, "/api/v1/setup", nil)
+	if agents := check(setup, "Agents"); agents.OK || strings.Contains(agents.Detail, "cloud needs") ||
+		!strings.Contains(agents.Detail, "standard needs labels omp-sol and claude-cloud.") {
+		t.Fatalf("agents (labels on separate runners) = %+v", agents)
+	}
+
+	record("cloud", "omp-sol", "claude-cloud")
+	if _, setup := f.setup(t, http.MethodGet, "/api/v1/setup", nil); !check(setup, "Agents").OK {
+		t.Fatalf("agents (one runner with both labels) = %+v", check(setup, "Agents"))
+	}
+}
+
 func TestSetupAndPresetsReportOutdatedFactoryFiles(t *testing.T) {
 	t.Setenv("GH_TOKEN", "ghp_testtoken")
 	f := newFixture(t)

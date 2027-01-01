@@ -432,6 +432,8 @@ type Run struct {
 	CancelRequested bool       `json:"cancel_requested,omitempty"`
 	StartedAt       *time.Time `json:"started_at,omitempty"`
 	EndedAt         *time.Time `json:"ended_at,omitempty"`
+	// RoutePolicy is the assigned routing preset and allowlist for an agent run.
+	RoutePolicy string `json:"-"`
 }
 
 // NewTicket is one piece of intake. SourceKey makes it idempotent.
@@ -479,6 +481,14 @@ type Transition struct {
 	Report   string
 	PRNumber int
 	FirstPR  *FirstPR
+	// NextPreset selects the next pipeline after a successful routing run.
+	// It is applied only by CompleteRun when the ticket stays working.
+	NextPreset string
+	// NextVars replaces the ticket inputs with the resolved destination inputs.
+	NextVars map[string]string
+	// ReclassifyOnInput marks a classifier's request for missing information
+	// that should not fail the ticket if newer input has already arrived.
+	ReclassifyOnInput bool
 	// MergedAt is set when the run merged its own pull request, so the job
 	// counts as merged without waiting for the pull request watcher.
 	MergedAt *time.Time
@@ -980,6 +990,9 @@ func scanRun(row scanner) (Run, error) {
 		}
 		return Run{}, err
 	}
+	if run.Kind == RunKindAgent {
+		run.RoutePolicy, run.Reviewer = run.Reviewer, ""
+	}
 	if tokens.Valid {
 		run.Tokens = &tokens.Int64
 	}
@@ -1009,6 +1022,24 @@ func (s *Store) loadRunForUpdate(ctx context.Context, q querier, id string) (Run
 }
 
 func (s *Store) Run(ctx context.Context, id string) (Run, error) { return loadRun(ctx, s.q(), id) }
+
+// BindRoutePolicy records the operator's routing policy before an assignment is
+// returned. Agent runs reuse the legacy reviewer field, which they never set.
+func (s *Store) BindRoutePolicy(ctx context.Context, runID, policy string) error {
+	result, err := s.q().ExecContext(ctx, `UPDATE runs SET reviewer=? WHERE id=? AND kind=? AND status=? AND reviewer='' AND cancel_requested_at IS NULL`,
+		policy, runID, RunKindAgent, RunRunning)
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected != 1 {
+		return ErrRunNotActive
+	}
+	return nil
+}
 
 // RunPatch is the change a run saved as a patch. ErrNotFound means it saved none.
 func (s *Store) RunPatch(ctx context.Context, runID string) ([]byte, error) {
@@ -2125,6 +2156,41 @@ type Comment struct {
 	Key  string
 }
 
+// AddWorkingComments appends comments only while the expected pipeline is
+// still working. The same ticket lock guards run completion and input claims,
+// so a comment cannot slip through to a different pipeline after routing.
+func (s *Store) AddWorkingComments(ctx context.Context, ticketID, preset, by string, comments []Comment) error {
+	return s.inTx(ctx, func(tx querier) error {
+		ticket, err := s.loadTicketForUpdate(ctx, tx, ticketID)
+		if err != nil {
+			return err
+		}
+		if ticket.State != StateWorking || ticket.Agent != preset {
+			return ErrStillWorking
+		}
+		now := s.now()
+		added := false
+		for _, comment := range comments {
+			if comment.Key != "" {
+				if _, err := ticketForSourceKey(ctx, tx, comment.Key); err == nil {
+					continue
+				} else if !errors.Is(err, ErrNotFound) {
+					return err
+				}
+			}
+			if err := insertEntry(ctx, tx, ticketID, EntryComment, by, comment.Body, nullableString(comment.Key), now); err != nil {
+				return err
+			}
+			added = true
+		}
+		if !added {
+			return nil
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE tickets SET updated_at=? WHERE id=?`, stamp(now), ticketID)
+		return err
+	})
+}
+
 // Reply adds comments to an ended ticket and runs it again on the same
 // branch. The new run's prompt is the whole log, so it sees them. It returns
 // ErrStillWorking while any run of the ticket is queued or running.
@@ -2422,9 +2488,12 @@ func (s *Store) TicketsAwaitingRun(ctx context.Context) ([]Ticket, error) {
 	return tickets, rows.Err()
 }
 
-// turnsSinceHuman counts agent runs since the last input entry (human input or
-// automatic PR Steward requeue). Input not yet given to a run means none have
-// happened since.
+// A successful routing decision's timeline entry also marks the end of the
+// classifier's retry budget. Link it to the run without releasing older claims.
+const routeMessageKeyPrefix = "machinist:route:"
+
+// turnsSinceHuman counts agent runs since the latest input or successful
+// routing decision. Input not yet given to a run means none have happened since.
 func turnsSinceHuman(ctx context.Context, q querier, ticketID string) (int, error) {
 	var consumed sql.NullString
 	err := q.QueryRowContext(ctx, `SELECT consumed_by_run FROM ticket_entries WHERE ticket_id=? AND kind IN (?,?,?,?) ORDER BY id DESC LIMIT 1`, ticketID, EntryRequest, EntryComment, EntryReview, EntryCI).Scan(&consumed)
@@ -2435,11 +2504,17 @@ func turnsSinceHuman(ctx context.Context, q querier, ticketID string) (int, erro
 		return 0, err
 	}
 	var count int
-	err = q.QueryRowContext(ctx, `SELECT COUNT(*) FROM runs WHERE ticket_id=? AND kind=? AND seq>=(SELECT seq FROM runs WHERE id=?)`, ticketID, RunKindAgent, consumed.String).Scan(&count)
+	err = q.QueryRowContext(ctx, `SELECT COUNT(*) FROM runs WHERE ticket_id=? AND kind=?
+		AND seq >= (SELECT seq FROM runs WHERE id=?)
+		AND seq > COALESCE((
+			SELECT MAX(r.seq) FROM runs r JOIN ticket_entries e
+				ON e.ticket_id=r.ticket_id AND e.source_key=(? || r.id)
+			WHERE r.ticket_id=? AND e.kind=?
+		), -1)`, ticketID, RunKindAgent, consumed.String, routeMessageKeyPrefix, ticketID, EntryMessage).Scan(&count)
 	return count, err
 }
 
-// TurnsSinceHuman counts agent runs since the last human input.
+// TurnsSinceHuman counts agent runs since the last input or successful routing decision.
 func (s *Store) TurnsSinceHuman(ctx context.Context, ticketID string) (int, error) {
 	return turnsSinceHuman(ctx, s.q(), ticketID)
 }
@@ -2777,14 +2852,45 @@ func (s *Store) CompleteRun(ctx context.Context, completion RunCompletion, decid
 			return nil
 		}
 		transition := decide(ticket, status)
-		if transition.State == StatePRReady {
-			var waiting int
-			if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM ticket_entries WHERE ticket_id=? AND consumed_by_run IS NULL AND kind IN (?,?,?,?)`, ticket.ID, EntryRequest, EntryComment, EntryReview, EntryCI).Scan(&waiting); err != nil {
+		routing := status == RunSucceeded && transition.State == StateWorking && transition.NextPreset != ""
+		notReady := status == RunFailed && transition.State == StateFailed && transition.ReclassifyOnInput
+		if routing || notReady || transition.State == StatePRReady {
+			// AddInput and ClaimRun also lock the ticket, so pending input
+			// here was not part of this run's decision.
+			var pending bool
+			if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ticket_entries WHERE ticket_id=? AND consumed_by_run IS NULL AND kind IN (?,?,?,?))`, ticket.ID, EntryRequest, EntryComment, EntryReview, EntryCI).Scan(&pending); err != nil {
 				return err
 			}
-			if waiting > 0 {
+			switch {
+			case pending && (routing || notReady):
+				// Discard a stale decision or question; reclassify on Auto.
+				transition.State = StateWorking
+				transition.Message = ""
+			case routing:
+				vars, err := encodeVars(transition.NextVars)
+				if err != nil {
+					return err
+				}
+				if _, err = tx.ExecContext(ctx, `UPDATE tickets SET agent=?,vars=? WHERE id=?`, transition.NextPreset, vars, ticket.ID); err != nil {
+					return err
+				}
+				message := transition.Message
+				if message == "" {
+					message = "Routed to " + transition.NextPreset + "."
+				}
+				if err = insertMessage(ctx, tx, ticket, message, routeMessageKeyPrefix+run.ID, now); err != nil {
+					return err
+				}
+				transition.Message = ""
+			case pending:
 				transition.State = StateWorking
 				transition.MergeGate = nil
+			}
+			if routing || (notReady && pending) {
+				// Let the next run claim this pass's inputs, not older claims.
+				if _, err = tx.ExecContext(ctx, `UPDATE ticket_entries SET consumed_by_run=NULL WHERE ticket_id=? AND consumed_by_run=?`, ticket.ID, run.ID); err != nil {
+					return err
+				}
 			}
 		}
 		if err = applyTransition(ctx, tx, ticket, transition, now, terminalRunStatus(status)); err != nil {

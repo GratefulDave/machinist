@@ -461,6 +461,94 @@ func waitFor(t *testing.T, condition func() bool) {
 	}
 }
 
+func TestLabelProbeReevaluatesEveryPoll(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "available")
+	probe := filepath.Join(dir, "probe")
+	if err := os.WriteFile(probe, []byte("#!/bin/sh\n[ -f \"$1\" ]\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	polls := make(chan protocol.PollRequest, 16)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var poll protocol.PollRequest
+		if err := json.NewDecoder(req.Body).Decode(&poll); err == nil {
+			select {
+			case polls <- poll:
+			default:
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	path := filepath.Join(dir, "runner.yaml")
+	yaml := "control_plane: " + server.URL + "\nlabels: [local, cloud]\nlabel_probes:\n  cloud: [" + probe + ", " + marker + "]\n"
+	if err := os.WriteFile(path, []byte(yaml), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadRunner(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.DataDirectory = dir
+	daemon := &Daemon{
+		config: cfg, client: NewClient(server.URL, "runner-token"), log: io.Discard,
+		pollInterval: 5 * time.Millisecond, retryInterval: 5 * time.Millisecond,
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	finished := make(chan struct{})
+	go func() { defer close(finished); _ = daemon.Run(ctx) }()
+	defer func() { cancel(); <-finished }()
+	await := func(wantCloud bool) {
+		t.Helper()
+		for {
+			select {
+			case poll := <-polls:
+				local, cloud := false, false
+				for _, label := range poll.Labels {
+					local = local || label == "local"
+					cloud = cloud || label == "cloud"
+				}
+				if !local {
+					t.Fatalf("unprobed label disappeared: %v", poll.Labels)
+				}
+				if cloud == wantCloud {
+					return
+				}
+			case <-ctx.Done():
+				t.Fatalf("never polled with cloud=%v", wantCloud)
+			}
+		}
+	}
+	await(false)
+	if err := os.WriteFile(marker, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	await(true)
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	await(false)
+}
+
+func TestLabelProbeRejectsUndeclaredLabelsAndRelativePrograms(t *testing.T) {
+	for _, tc := range []struct{ name, probe string }{
+		{"undeclared label", "other: [/bin/true]"},
+		{"relative executable", "cloud: [./probe]"},
+		{"empty argv", "cloud: []"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "runner.yaml")
+			body := "control_plane: https://example.invalid\nlabels: [cloud]\nlabel_probes:\n  " + tc.probe + "\n"
+			if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := config.LoadRunner(path); err == nil {
+				t.Fatalf("accepted %s", tc.name)
+			}
+		})
+	}
+}
+
 func TestDaemonSendsConfiguredLabelsInPoll(t *testing.T) {
 	plane := newFakeControlPlane(fixtureRun)
 	server := httptest.NewServer(plane)

@@ -34,6 +34,48 @@ func TestExecuteUsesOnlyTheGivenEnvironment(t *testing.T) {
 	}
 }
 
+func TestStepEnvironmentReservesCloudStageIdentity(t *testing.T) {
+	options := WorkspaceOptions{
+		Request: RunRequest{
+			TicketID: "actual-job",
+			RunID:    "actual-run",
+			Vars:     map[string]string{"source_url": "https://github.com/owner/repo/issues/7"},
+		},
+		Environment: []string{
+			"MACHINIST_AGENT=spoof",
+			"MACHINIST_JOB_ID=spoof",
+			"MACHINIST_RUN_ID=spoof",
+			CloudLauncherEnv + "=spoof",
+			CloudLeaseEnv + "=spoof",
+			"MACHINIST_SOURCE_URL=spoof",
+		},
+	}
+	env, err := stepEnvironment(options, Workspace{Control: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(env, "\n")
+	for _, expected := range []string{"MACHINIST_JOB_ID=actual-job", "MACHINIST_RUN_ID=actual-run", "MACHINIST_SOURCE_URL=https://github.com/owner/repo/issues/7"} {
+		if !strings.Contains(joined, expected+"\n") && !strings.HasSuffix(joined, expected) {
+			t.Fatalf("missing %q in %q", expected, joined)
+		}
+	}
+	if strings.Contains(joined, "=spoof") {
+		t.Fatalf("ambient runner identity leaked: %q", joined)
+	}
+	for _, name := range []string{"agent", "job_id", "run_id", "cloud_launcher", "cloud_lease_file"} {
+		options.Request.Vars = map[string]string{name: "spoof"}
+		if _, err := stepEnvironment(options, Workspace{Control: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "reserved var name") {
+			t.Fatalf("var %q: want reservation error, got %v", name, err)
+		}
+	}
+	options.Request.Vars = nil
+	options.Request.Inputs = map[string]string{"source_url": "spoof"}
+	if _, err := stepEnvironment(options, Workspace{Control: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "invalid input name") {
+		t.Fatalf("source_url input: want reservation error, got %v", err)
+	}
+}
+
 func TestSanitizedEnvironmentRemovesRepositoryOverrides(t *testing.T) {
 	joined := strings.Join(SanitizedEnvironment([]string{"PATH=/bin", "GIT_DIR=/other", "GIT_WORK_TREE=/other", "GIT_CONFIG_KEY_0=x", "GH_TOKEN=kept"}), "\n")
 	if joined != "PATH=/bin\nGH_TOKEN=kept" {

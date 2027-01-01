@@ -171,9 +171,6 @@ test("NewJobPage renders declared pipeline inputs, enforces required fields, and
     if (url === "/api/v1/repositories") {
       return { ok: true, status: 200, json: async () => ({ repositories: ["owner/repo"] }) };
     }
-    if (url === "/api/v1/runners") {
-      return { ok: true, status: 200, json: async () => ({ runners: [] }) };
-    }
     if (url === "/machinist/run" && options.method === "POST") {
       posted.push(JSON.parse(options.body));
       return { ok: true, status: 201, json: async () => ({ id: "t_deploy1" }) };
@@ -223,13 +220,6 @@ test("NewJobPage lets you pick an optional harness and model and clears model wh
   globalThis.fetch = async (url, options = {}) => {
     if (url === "/api/v1/pipelines") return reply(200, { default: "coding", pipelines: [{ name: "coding", description: "Implement.", steps: [] }] });
     if (url === "/api/v1/repositories") return reply(200, { repositories: ["owner/repo"] });
-    if (url === "/api/v1/runners") return reply(200, {
-      runners: [
-        { name: "r1", last_contact: new Date().toISOString(), harnesses: ["steps", "claude"] },
-        { name: "stale-codex", last_contact: "2026-01-01T00:00:00Z", harnesses: ["steps", "codex"] },
-      ],
-      queue: { waiting: 0 },
-    });
     if (url === "/machinist/run" && options.method === "POST") {
       submitted.push(JSON.parse(options.body));
       return reply(201, { id: "t_1", state: "queued" });
@@ -245,7 +235,14 @@ test("NewJobPage lets you pick an optional harness and model and clears model wh
     cleanup();
   });
   const { NewJobPage } = await server.ssrLoadModule("/src/new-job-page.jsx");
-  await act(async () => root.render(React.createElement(NewJobPage, { onSignedOut: () => {} })));
+  await act(async () => root.render(React.createElement(NewJobPage, {
+    onSignedOut: () => {},
+    runnersLoaded: true,
+    runners: [
+      { name: "r1", last_contact: new Date().toISOString(), harnesses: ["steps", "claude"] },
+      { name: "stale-codex", last_contact: "2026-01-01T00:00:00Z", harnesses: ["steps", "codex"] },
+    ],
+  })));
 
   await eventually(() => assert.ok(document.querySelector("#new-job-harness")));
   const harnessOptions = [...document.querySelectorAll("#new-job-harness option")].map(opt => opt.textContent);
@@ -281,13 +278,12 @@ test("NewJobPage lets you pick an optional harness and model and clears model wh
   );
 });
 
-test("NewJobPage still loads when /api/v1/runners fails", { timeout: 30000 }, async context => {
+test("NewJobPage still loads when runner status fails", { timeout: 30000 }, async context => {
   const { cleanup } = setupDOM();
   const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
   globalThis.fetch = async url => {
     if (url === "/api/v1/pipelines") return reply(200, { default: "coding", presets: [{ name: "coding", description: "Implement.", steps: [] }] });
     if (url === "/api/v1/repositories") return reply(200, { repositories: ["owner/repo"] });
-    if (url === "/api/v1/runners") return reply(500, { error: "runners unavailable" });
     throw new Error(`unexpected ${url}`);
   };
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
@@ -299,7 +295,7 @@ test("NewJobPage still loads when /api/v1/runners fails", { timeout: 30000 }, as
     cleanup();
   });
   const { NewJobPage } = await server.ssrLoadModule("/src/new-job-page.jsx");
-  await act(async () => root.render(React.createElement(NewJobPage, { onSignedOut: () => {} })));
+  await act(async () => root.render(React.createElement(NewJobPage, { onSignedOut: () => {}, runnersLoaded: true, runnersError: "runners unavailable" })));
 
   await eventually(() => assert.ok(document.querySelector("#new-job-harness")));
   const harnessOptions = [...document.querySelectorAll("#new-job-harness option")].map(opt => opt.textContent);
@@ -311,11 +307,22 @@ test("NewJobPage replaces form with role-aware empty state when 0 repos exist, a
   const { cleanup } = setupDOM();
   const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
   let repositories = [];
-  let runners = [];
-  globalThis.fetch = async url => {
-    if (url === "/api/v1/pipelines") return reply(200, { default: "coding", pipelines: [{ name: "coding", description: "Implement.", steps: [] }] });
-    if (url === "/api/v1/repositories") return reply(200, { repositories });
-    if (url === "/api/v1/runners") return reply(200, { runners, queue: { waiting: 0 } });
+  let optionRequests = 0;
+  const submitted = [];
+  const onSignedOut = () => {};
+  globalThis.fetch = async (url, options = {}) => {
+    if (url === "/api/v1/pipelines") {
+      optionRequests++;
+      return reply(200, { default: "coding", pipelines: [{ name: "coding", description: "Implement.", steps: [] }] });
+    }
+    if (url === "/api/v1/repositories") {
+      optionRequests++;
+      return reply(200, { repositories });
+    }
+    if (url === "/machinist/run" && options.method === "POST") {
+      submitted.push(JSON.parse(options.body));
+      return reply(201, { id: "t_queued", state: "queued" });
+    }
     throw new Error(`unexpected ${url}`);
   };
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
@@ -343,8 +350,13 @@ test("NewJobPage replaces form with role-aware empty state when 0 repos exist, a
 
   // 3. >=1 repository + 0 online runners (offline runner only): shows non-blocking warning linking to #/runners while keeping form usable.
   repositories = ["owner/app"];
-  runners = [{ name: "stale-box", last_contact: "2026-01-01T00:00:00Z", harnesses: ["steps", "claude"] }];
-  await act(async () => root.render(React.createElement(NewJobPage, { key: "zero-runners", role: "member", onSignedOut: () => {} })));
+  const staleRunners = [{ name: "stale-box", last_contact: "2026-01-01T00:00:00Z", harnesses: ["steps", "claude"] }];
+  const renderStatus = (runners, runnersLoaded, runnersError = null) =>
+    root.render(React.createElement(NewJobPage, { key: "runner-status", role: "member", onSignedOut, runners, runnersLoaded, runnersError }));
+  await act(async () => renderStatus(staleRunners, false));
+  await eventually(() => assert.ok(document.querySelector("form.new-job")));
+  assert.equal(document.querySelector(".page-warning"), null, "loading status must not show a warning");
+  await act(async () => renderStatus(staleRunners, true));
   await eventually(() => assert.ok(document.querySelector("form.new-job")));
   const warning = document.querySelector('.page-warning[role="status"]');
   assert.ok(warning, "expected non-blocking 0-runner warning banner");
@@ -353,13 +365,36 @@ test("NewJobPage replaces form with role-aware empty state when 0 repos exist, a
   const staleHarnessOptions = [...document.querySelectorAll("#new-job-harness option")].map(opt => opt.textContent);
   assert.deepEqual(staleHarnessOptions, ["Pipeline default", "Antigravity", "Claude Code", "Codex", "Oh My Pi", "Pi"], "stale offline runner must not populate onlineHarnesses");
   await type("#new-job-prompt", "Queue even while offline");
+  await type("#new-job-base-branch", "draft-branch");
+  await choose("#new-job-harness", "claude");
   assert.equal(document.querySelector('form.new-job button[type="submit"]').disabled, false, "0-runner warning is non-blocking");
 
-  // 4. >=1 repository + online runner: hides 0-runner warning.
-  runners = [{ name: "live-box", last_contact: new Date().toISOString(), harnesses: ["steps", "claude"] }];
-  await act(async () => root.render(React.createElement(NewJobPage, { key: "online-runner", role: "member", onSignedOut: () => {} })));
-  await eventually(() => assert.ok(document.querySelector("form.new-job")));
+  // The same mounted form follows each status update without losing its draft.
+  const form = document.querySelector("form.new-job");
+  const requestsBeforePoll = optionRequests;
+  const liveRunners = [{ name: "live-box", last_contact: new Date().toISOString(), harnesses: ["steps", "claude"] }];
+  await act(async () => renderStatus(liveRunners, true));
   assert.equal(document.querySelector(".page-warning"), null, "online runner hides 0-runner warning");
+  assert.equal(document.querySelector("#new-job-harness option[value='claude']").textContent, "Claude Code");
+  assert.equal(document.querySelector("#new-job-harness option[value='codex']").textContent, "Codex (no online runner)");
+  await act(async () => renderStatus(liveRunners, true, "status unavailable"));
+  assert.equal(document.querySelector(".page-warning"), null, "failed status must not show a warning");
+  assert.deepEqual([...document.querySelectorAll("#new-job-harness option")].map(opt => opt.textContent),
+    ["Pipeline default", "Antigravity", "Claude Code", "Codex", "Oh My Pi", "Pi"], "failed status must not qualify harnesses using cached runners");
+  await act(async () => renderStatus(liveRunners, true));
+  assert.equal(document.querySelector("#new-job-harness option[value='codex']").textContent, "Codex (no online runner)", "recovered status restores harness qualification");
+  await act(async () => renderStatus([], true));
+  assert.match(document.querySelector(".page-warning").textContent, /No runners are online/);
+  assert.equal(document.querySelector("form.new-job"), form);
+  assert.equal(document.querySelector("#new-job-prompt").value, "Queue even while offline");
+  assert.equal(document.querySelector("#new-job-base-branch").value, "draft-branch");
+  assert.equal(document.querySelector("#new-job-harness").value, "claude");
+  assert.equal(document.querySelector('form.new-job button[type="submit"]').disabled, false);
+  assert.equal(optionRequests, requestsBeforePoll, "status updates must not refetch form options");
+  await act(async () => document.querySelector('form.new-job button[type="submit"]').click());
+  await eventually(() => assert.equal(submitted.length, 1));
+  assert.equal(submitted[0].prompt, "Queue even while offline");
+  assert.equal(submitted[0].harness, "claude");
 });
 
 async function type(selector, value) {

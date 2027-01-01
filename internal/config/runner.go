@@ -53,6 +53,8 @@ type Runner struct {
 	// Labels are optional host tags this runner advertises (e.g. macos, gpu, vpc)
 	// so presets and jobs can target specific hosts with runs_on.
 	Labels []string `yaml:"labels"`
+	// LabelProbes are local executable argv checked before advertising a label.
+	LabelProbes map[string][]string `yaml:"label_probes"`
 	// Login gives steps the OS user's home, so a tool can use an existing login.
 	Login         bool   `yaml:"login"`
 	ControlPlane  string `yaml:"control_plane"`
@@ -160,6 +162,31 @@ func applyRunnerDefaults(runner Runner) (Runner, error) {
 	}
 	if runner.Kubernetes != nil && runner.Docker != nil {
 		return Runner{}, errors.New("cannot configure both docker and kubernetes")
+	}
+	if len(runner.LabelProbes) != 0 {
+		if runner.Kubernetes != nil || runner.Docker != nil {
+			return Runner{}, errors.New("label_probes: only local runners support probes")
+		}
+		probes := make(map[string][]string, len(runner.LabelProbes))
+		for raw, argv := range runner.LabelProbes {
+			label := strings.ToLower(strings.TrimSpace(raw))
+			if !slices.Contains(runner.Labels, label) {
+				return Runner{}, fmt.Errorf("label_probes: label %q is not declared in labels", raw)
+			}
+			if _, exists := probes[label]; exists {
+				return Runner{}, fmt.Errorf("label_probes: duplicate probe for %q", label)
+			}
+			if len(argv) == 0 || !filepath.IsAbs(argv[0]) {
+				return Runner{}, fmt.Errorf("label_probes: %q requires an absolute executable path", label)
+			}
+			for _, arg := range argv {
+				if strings.ContainsRune(arg, '\x00') {
+					return Runner{}, fmt.Errorf("label_probes: %q contains a NUL byte", label)
+				}
+			}
+			probes[label] = argv
+		}
+		runner.LabelProbes = probes
 	}
 	if runner.Login && runner.Kubernetes != nil {
 		return Runner{}, errors.New("login: Kubernetes runners do not support login")

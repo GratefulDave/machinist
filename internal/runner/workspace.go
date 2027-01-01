@@ -41,6 +41,13 @@ var (
 	tokenCheckInterval = time.Minute
 )
 
+const (
+	CloudLauncherEnv         = "MACHINIST_CLOUD_LAUNCHER"
+	CloudLeaseEnv            = "MACHINIST_CLOUD_LEASE_FILE"
+	CloudUnavailableExitCode = 75
+	CloudUnavailableFile     = ".claude-cloud-unavailable"
+)
+
 // WorkspaceOptions describes the private directory and credentials of one run.
 type WorkspaceOptions struct {
 	Request     RunRequest
@@ -163,7 +170,10 @@ func stepEnvironment(options WorkspaceOptions, workspace Workspace) ([]string, e
 	if err := protocol.ValidateBaseBranch(request.BaseBranch); err != nil {
 		return nil, err
 	}
-	environment := SanitizedEnvironment(options.Environment)
+	environment := slices.DeleteFunc(SanitizedEnvironment(options.Environment), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return name == "MACHINIST_SOURCE_URL" || reservedStepIdentifier(name)
+	})
 	environment = append(environment,
 		"HOME="+options.Home,
 		"GIT_CONFIG_GLOBAL=/dev/null",
@@ -171,6 +181,7 @@ func stepEnvironment(options WorkspaceOptions, workspace Workspace) ([]string, e
 		"GIT_AUTHOR_NAME="+request.GitName, "GIT_COMMITTER_NAME="+request.GitName,
 		"GIT_AUTHOR_EMAIL="+request.GitEmail, "GIT_COMMITTER_EMAIL="+request.GitEmail,
 		"MACHINIST_JOB_ID="+request.TicketID,
+		"MACHINIST_RUN_ID="+request.RunID,
 		"MACHINIST_PRESET="+request.Preset,
 		"MACHINIST_BRANCH="+request.Branch,
 		"MACHINIST_BASE_BRANCH="+request.BaseBranch,
@@ -188,10 +199,14 @@ func stepEnvironment(options WorkspaceOptions, workspace Workspace) ([]string, e
 		if !varName.MatchString(name) {
 			return nil, fmt.Errorf("invalid var name %q", name)
 		}
-		environment = append(environment, "MACHINIST_"+strings.ToUpper(name)+"="+request.Vars[name])
+		key := "MACHINIST_" + strings.ToUpper(name)
+		if reservedStepIdentifier(key) {
+			return nil, fmt.Errorf("reserved var name %q", name)
+		}
+		environment = append(environment, key+"="+request.Vars[name])
 	}
 	for _, name := range slices.Sorted(maps.Keys(request.Inputs)) {
-		if !varName.MatchString(name) || name == "repo" {
+		if !varName.MatchString(name) || name == "repo" || name == "source_url" {
 			return nil, fmt.Errorf("invalid input name %q", name)
 		}
 		value := request.Inputs[name]
@@ -211,6 +226,15 @@ func stepEnvironment(options WorkspaceOptions, workspace Workspace) ([]string, e
 		environment = append(environment, githubauth.DirectoryVariable+"="+workspace.githubDirectory)
 	}
 	return environment, nil
+}
+
+func reservedStepIdentifier(name string) bool {
+	switch name {
+	case "MACHINIST_AGENT", "MACHINIST_JOB_ID", "MACHINIST_RUN_ID", "MACHINIST_PROCESS_OWNER", CloudLauncherEnv, CloudLeaseEnv:
+		return true
+	default:
+		return false
+	}
 }
 
 // RunSteps runs the steps of a request in order in a prepared workspace. Each
@@ -259,6 +283,10 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 	}
 	restored := false
 	deadline := time.Now().Add(time.Duration(request.TimeoutMillis) * time.Millisecond)
+	var cloudUnavailableMarker string
+	if slices.ContainsFunc(workspace.Environment, func(entry string) bool { return strings.HasPrefix(entry, CloudLauncherEnv+"=") }) {
+		cloudUnavailableMarker = filepath.Join(workspace.Control, CloudUnavailableFile)
+	}
 	for index, step := range request.Steps {
 		if resumeIdx >= 0 && index < resumeIdx && index != checkoutIdx {
 			results[index].Outcome = protocol.StageOutcomeResumed
@@ -376,6 +404,19 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 		if result.State == "" {
 			result.State = StateFailed
 		}
+		// The trusted cloud adapter marks only loss of launch availability.
+		// An ordinary exit 75, or a provider failure, is not a runner loss.
+		var cloudUnavailable bool
+		if cloudUnavailableMarker != "" {
+			if _, markerErr := os.Lstat(cloudUnavailableMarker); markerErr == nil {
+				cloudUnavailable = result.State == StateFailed
+				_ = os.Remove(cloudUnavailableMarker)
+			}
+		}
+		if cloudUnavailable {
+			result.State = StateCancelled
+			err = errors.New("the Claude cloud launcher became unavailable")
+		}
 		entry := &results[index]
 		entry.State = string(result.State)
 		entry.DurationMillis = result.DurationMillis
@@ -387,7 +428,7 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 				entry.Error = err.Error()
 			}
 			// A failed step's own last word on stderr is usually why it failed.
-			if said := stderr.String(); said != "" && result.State == StateFailed {
+			if said := stderr.String(); said != "" && (result.State == StateFailed || cloudUnavailable) {
 				entry.Error = strings.TrimPrefix(entry.Error+": "+said, ": ")
 			}
 			output.Error = fmt.Sprintf("step %s: %s", step.Name, entry.Error)
@@ -396,6 +437,8 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 				if summary, readErr := readControlFile(workspace.Control, "result.md"); readErr == nil && summary != "" && summary != beforeResult {
 					output.Report = &protocol.Report{Outcome: protocol.OutcomeFailed, Summary: summary, FailedStep: step.Name}
 				}
+			}
+			if result.State == StateFailed || result.State == StateTimedOut || cloudUnavailable {
 				if canCheckpointStep(request.Steps, index) {
 					if cp, cpErr := captureCheckpoint(workspace, request.Branch, request.BaseBranch, step.Name); cpErr == nil {
 						output.Checkpoint = cp

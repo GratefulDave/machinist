@@ -272,7 +272,7 @@ function App() {
         <Suspense fallback={<PageRouteSkeleton />}>
           {route.view === "jobs" && <JobsPage runners={status.runners} role={role} onSignedOut={signedOut} />}
           {route.view === "automations" && <AutomationsPage runners={status.runners} role={role} onSignedOut={signedOut} />}
-          {route.view === "new" && role !== "viewer" && <NewJobPage key={route.retryID || "new"} role={role} retryID={route.retryID} onSignedOut={signedOut} />}
+          {route.view === "new" && role !== "viewer" && <NewJobPage key={route.retryID || "new"} role={role} retryID={route.retryID} runners={status.runners} runnersLoaded={loaded} runnersError={error} onSignedOut={signedOut} />}
           {route.view === "job" && <JobPage key={route.jobID} jobID={route.jobID} role={role} onSignedOut={signedOut} />}
           {route.view === "dashboard" && <DashboardPage role={role} onSignedOut={signedOut} />}
           {route.view === "settings" && <SettingsPage page={route.page} setup={setup} runnerStatus={{ ...status, loaded, error }} me={session.me} role={role} onSignedOut={signedOut} onSetupChange={setSetup} />}
