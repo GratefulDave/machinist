@@ -620,10 +620,11 @@ function GatePanel({ ticket, canRun, rounds, onDone, onSignedOut }) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [closed, setClosed] = useState(false);
+  const [continueBlocked, setContinueBlocked] = useState(false);
   const locked = Boolean(busy || (revision && (closed || !gate.run_id)));
 
   async function decide(action) {
-    if (locked) return;
+    if (locked || (action === "approve" && continueBlocked)) return;
     setBusy(action);
     setError("");
     try {
@@ -645,8 +646,14 @@ function GatePanel({ ticket, canRun, rounds, onDone, onSignedOut }) {
       }
       if (revision && failure.status === 409) {
         setClosed(true);
-        setError("This review decision is no longer current. Refresh the job to see the latest review.");
-        await onDone?.();
+        setError("This review action was not applied. Refresh the job to see the latest review.");
+        const current = (await onDone?.())?.ticket;
+        if (action === "approve" && current?.id === ticket.id && current.state === "waiting" &&
+            current.gate?.kind === "revision" && current.gate.run_id === gate.run_id) {
+          setContinueBlocked(true);
+          setClosed(false);
+          setError(`${failure.message} You can still stop this job.`);
+        }
       } else {
         setError(failure.message);
       }
@@ -683,7 +690,7 @@ function GatePanel({ ticket, canRun, rounds, onDone, onSignedOut }) {
         disabled={locked}
       />
       <div className="gate-panel-buttons">
-        <Button type="button" variant="default" size="sm" onClick={() => decide("approve")} disabled={locked} aria-busy={busy === "approve" || undefined}>
+        <Button type="button" variant="default" size="sm" onClick={() => decide("approve")} disabled={locked || continueBlocked} aria-busy={busy === "approve" || undefined}>
           {busy === "approve" ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : !revision && <Check className="size-3.5" aria-hidden="true" />}
           {revision ? (busy === "approve" ? "Continuing…" : "Continue for two more rounds") : (busy === "approve" ? "Approving" : "Approve")}
         </Button>
@@ -1082,8 +1089,9 @@ export function JobPage({ jobID, role = "admin", onSignedOut }) {
       controller = currentController;
       const currentID = ++requestID;
       let keepPolling = false;
+      let next;
       try {
-        const next = await api(`/api/v1/tickets/${encodeURIComponent(jobID)}`, { signal: currentController.signal });
+        next = await api(`/api/v1/tickets/${encodeURIComponent(jobID)}`, { signal: currentController.signal });
         if (stopped || currentID !== requestID) return;
         setDetail(next);
         setError("");
@@ -1100,6 +1108,7 @@ export function JobPage({ jobID, role = "admin", onSignedOut }) {
       if (!stopped && currentID === requestID && keepPolling) {
         timer = window.setTimeout(load, pollMillis);
       }
+      return next;
     };
 
     loop.current = load;

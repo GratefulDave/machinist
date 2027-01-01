@@ -830,9 +830,10 @@ test("revision decision preserves round findings and cannot submit a stale pause
     { id: "run_2", status: "waiting", resume_from_step: "revise", report: { gate: second } },
   ];
   let refreshed = 0;
+  const fresh = { ticket: { ...ticket, state: "waiting", gate: second } };
   const render = (state, gate, runs, role = "member") => act(async () => root.render(React.createElement(JobView, {
     detail: { ticket: { ...ticket, state, gate }, runs },
-    role, onChange: () => { refreshed++; },
+    role, onChange: () => { refreshed++; return fresh; },
   })));
   const button = label => [...document.querySelectorAll(".gate-panel button")].find(node => node.textContent.trim() === label);
   const countLabels = () => [...document.querySelectorAll(".review-round h3")].map(node => node.textContent);
@@ -845,7 +846,7 @@ test("revision decision preserves round findings and cannot submit a stale pause
 
   await click(button("Continue for two more rounds"));
   assert.deepEqual(calls, [["/api/v1/tickets/t_1/approve", { run_id: "run_1" }]]);
-  assert.match(document.querySelector('.gate-panel [role="alert"]').textContent, /no longer current/);
+  assert.match(document.querySelector('.gate-panel [role="alert"]').textContent, /not applied/);
   assert.ok(button("Continue for two more rounds").disabled);
   assert.ok(button("Stop").disabled);
   await click(button("Stop"));
@@ -859,9 +860,14 @@ test("revision decision preserves round findings and cannot submit a stale pause
   assert.equal(button("Stop"), undefined);
 
   await render("waiting", second, paused);
+  await click(button("Continue for two more rounds"));
+  assert.deepEqual(calls[1], ["/api/v1/tickets/t_1/approve", { run_id: "run_2" }]);
+  assert.match(document.querySelector('.gate-panel [role="alert"]').textContent, /You can still stop this job/);
+  assert.ok(button("Continue for two more rounds").disabled);
+  assert.equal(button("Stop").disabled, false, "a freshly confirmed pause remains stoppable after Continue conflicts");
   await click(button("Stop"));
-  assert.deepEqual(calls[1], ["/api/v1/tickets/t_1/deny", { run_id: "run_2" }]);
-  assert.equal(refreshed, 2);
+  assert.deepEqual(calls[2], ["/api/v1/tickets/t_1/deny", { run_id: "run_2" }]);
+  assert.equal(refreshed, 3);
   assert.ok(button("Continue for two more rounds").disabled, "Stop cannot be followed by Continue for the same pause");
 
   await render("cancelled", second, paused);
