@@ -439,10 +439,7 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 					output.GateStep = step.Name
 					output.GateDetails = details
 					output.Checkpoint = checkpoint
-					output.Report = &protocol.Report{
-						Outcome: protocol.OutcomeNoChange, Summary: protocol.RevisionGateMessage, ReviewRounds: rounds,
-						Gate: &protocol.RevisionGateReport{Kind: protocol.RevisionGateKind, RunID: request.RunID, Step: step.Name, Message: protocol.RevisionGateMessage, Details: details},
-					}
+					output.Report = RevisionPauseReport(request.RunID, step.Name, details, rounds)
 					break
 				}
 			}

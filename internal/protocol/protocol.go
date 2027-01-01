@@ -78,12 +78,15 @@ type TriggerRequest struct {
 // TestsFirstProofFile binds test-author evidence to the original Git history.
 const TestsFirstProofFile = "tests-first-proof.json"
 
+// RiskFile records the independent reviewer's assessments of the reviewed HEAD.
+const RiskFile = "risk.json"
+
 // CheckpointControlFiles lists the $MACHINIST_DIR control files persisted in a
 // failure checkpoint and restored when retrying from a step.
 var CheckpointControlFiles = []string{
 	"review.json",
 	"first-review.json",
-	"risk.json",
+	RiskFile,
 	"pr.json",
 	TestsFirstProofFile,
 	"assumptions.md",

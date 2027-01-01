@@ -35,9 +35,10 @@ type RevisionGateReport struct {
 }
 
 const (
-	RevisionGateKind    = "revision"
-	RevisionGateMessage = "Review findings remain after two rounds."
-	ReviewRoundsFile    = "review-rounds.json"
+	RevisionGateKind              = "revision"
+	RevisionGateMessage           = "Review findings remain after two rounds."
+	RevisionConfidenceGateMessage = "Merge confidence is 55% (low): a critical risk axis needs a human decision."
+	ReviewRoundsFile              = "review-rounds.json"
 )
 
 func (r Report) Validate() error {

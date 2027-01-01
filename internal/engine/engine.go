@@ -856,16 +856,19 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 				if err != nil {
 					return err
 				}
-				if !prior.Revision {
-					prior = nil
+				previous, err := e.Store.Run(ctx, loadedRun.CheckpointRunID)
+				if err != nil {
+					return err
+				}
+				if previous.Status != tickets.RunWaiting {
+					invalidRevision = errors.New("revision continuation has no approved waiting run")
 				}
 			}
-			rounds, validationErr := runner.ValidateRevisionCheckpoint(checkpoint, prior, gateStepName, completion.GateDetails)
-			invalidRevision = validationErr
 			if invalidRevision == nil {
-				report = &protocol.Report{
-					Outcome: protocol.OutcomeNoChange, Summary: protocol.RevisionGateMessage, ReviewRounds: rounds,
-					Gate: &protocol.RevisionGateReport{Kind: protocol.RevisionGateKind, RunID: runID, Step: gateStepName, Message: protocol.RevisionGateMessage, Details: completion.GateDetails},
+				rounds, validationErr := runner.ValidateRevisionCheckpoint(checkpoint, prior, gateStepName, completion.GateDetails)
+				invalidRevision = validationErr
+				if invalidRevision == nil {
+					report = runner.RevisionPauseReport(runID, gateStepName, completion.GateDetails, rounds)
 				}
 			}
 		} else if checkpoint != nil && checkpoint.Revision {
@@ -967,7 +970,7 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 			if revisionGate {
 				gateInfo.Kind = protocol.RevisionGateKind
 				gateInfo.RunID = runID
-				gateInfo.Message = protocol.RevisionGateMessage
+				gateInfo.Message = report.Gate.Message
 			} else if gate != nil {
 				gateInfo.Message = gate.Message
 				if gate.TimeoutMillis > 0 {

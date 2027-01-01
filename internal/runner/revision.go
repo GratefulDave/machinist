@@ -8,6 +8,8 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/ship"
@@ -20,6 +22,8 @@ type revisionRound struct {
 	Round int    `json:"round"`
 	Head  string `json:"head"`
 	ship.Review
+	Risk            json.RawMessage `json:"risk,omitempty"`
+	ReviewerVerdict string          `json:"reviewer_verdict,omitempty"`
 }
 
 func revisionRounds(body string) ([]json.RawMessage, error) {
@@ -49,6 +53,77 @@ func actionableReview(review ship.Review) bool {
 	return review.Verdict == ship.RevisionNeeded && open
 }
 
+type reviewRiskAxis struct {
+	Score  float64 `json:"score"`
+	Reason string  `json:"reason"`
+}
+
+// criticalReviewRisk independently applies the deterministic confidence rubric.
+// An intermediate round carries its own risk; the last round must also agree
+// with the separate reviewer risk artifact retained in the checkpoint.
+func criticalReviewRisk(body []byte, head string) (map[string]reviewRiskAxis, error) {
+	const invalid = "risk evidence must have five valid assessments for the reviewed HEAD"
+	var risk map[string]json.RawMessage
+	if len(body) > protocol.MaxControlFileBytes || !utf8.Valid(body) || json.Unmarshal(body, &risk) != nil || len(risk) != 2 {
+		return nil, errors.New(invalid)
+	}
+	var reviewedHead string
+	var axes map[string]json.RawMessage
+	if json.Unmarshal(risk["head"], &reviewedHead) != nil || reviewedHead != head ||
+		json.Unmarshal(risk["axes"], &axes) != nil || len(axes) != 5 {
+		return nil, errors.New(invalid)
+	}
+	assessments := make(map[string]reviewRiskAxis, len(axes))
+	critical := false
+	for _, name := range [...]string{"blast_radius", "drift", "performance", "reversibility", "security"} {
+		var fields map[string]json.RawMessage
+		var axis reviewRiskAxis
+		if json.Unmarshal(axes[name], &fields) != nil || len(fields) != 2 ||
+			json.Unmarshal(fields["score"], &axis.Score) != nil || json.Unmarshal(fields["reason"], &axis.Reason) != nil ||
+			axis.Score < 1 || axis.Score > 5 || axis.Score != float64(int(axis.Score)) ||
+			strings.TrimSpace(axis.Reason) == "" || utf8.RuneCountInString(axis.Reason) > 300 ||
+			strings.ContainsFunc(axis.Reason, func(r rune) bool { return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' }) {
+			return nil, errors.New(invalid)
+		}
+		lowerIsBetter := name == "blast_radius" || name == "drift"
+		critical = critical || (lowerIsBetter && axis.Score >= 4) || (!lowerIsBetter && axis.Score <= 2)
+		assessments[name] = axis
+	}
+	if !critical {
+		return nil, errors.New("risk evidence has no critical axis for a 55% confidence hold")
+	}
+	return assessments, nil
+}
+
+func validateUnresolvedRound(round revisionRound) (map[string]reviewRiskAxis, error) {
+	if round.Verdict != ship.HumanDecisionNeeded {
+		if actionableReview(round.Review) && len(round.Risk) == 0 && round.ReviewerVerdict == "" {
+			return nil, nil
+		}
+		return nil, errors.New("review must contain actionable unresolved findings")
+	}
+	review := round.Review
+	review.Verdict = round.ReviewerVerdict
+	switch review.Verdict {
+	case ship.Accepted:
+		if len(review.Findings) != 0 {
+			return nil, errors.New("reviewer acceptance must have no findings")
+		}
+	case ship.RevisionNeeded:
+		if !actionableReview(review) {
+			return nil, errors.New("review must contain actionable unresolved findings")
+		}
+		for _, finding := range review.Findings {
+			if finding.Addressed {
+				return nil, errors.New("review findings must be reported by the current reviewer")
+			}
+		}
+	default:
+		return nil, errors.New("ordinary human decisions cannot authorize more review rounds")
+	}
+	return criticalReviewRisk(round.Risk, round.Head)
+}
+
 // ValidateRevisionCheckpoint checks the pause against the saved review and the
 // previous owner-approved batch. The control plane repeats the runner's check.
 func ValidateRevisionCheckpoint(cp, previous *protocol.Checkpoint, step, details string) ([]json.RawMessage, error) {
@@ -62,13 +137,13 @@ func ValidateRevisionCheckpoint(cp, previous *protocol.Checkpoint, step, details
 	if err != nil {
 		return nil, err
 	}
-	if len(rounds) != 2 {
-		return nil, errors.New("revision pause requires two completed review rounds")
-	}
 	next := 1
 	if previous != nil {
-		if !previous.Revision || previous.FailedStep != step {
+		if !hasExactRevisionCheckpoint(previous) || previous.FailedStep != step {
 			return nil, errors.New("revision continuation has no approved batch")
+		}
+		if len(rounds) != 2 {
+			return nil, errors.New("revision continuation requires two completed review rounds")
 		}
 		prior, err := revisionRounds(previous.ControlFiles[protocol.ReviewRoundsFile])
 		if err != nil {
@@ -81,12 +156,20 @@ func ValidateRevisionCheckpoint(cp, previous *protocol.Checkpoint, step, details
 		next = last.Round + 1
 	}
 	var latest revisionRound
+	var latestRisk map[string]reviewRiskAxis
 	for i, body := range rounds {
 		var round revisionRound
-		if err := json.Unmarshal(body, &round); err != nil || round.Round != next+i || !validGitSHA.MatchString(round.Head) || !actionableReview(round.Review) {
-			return nil, fmt.Errorf("round %d must contain actionable unresolved findings and its reviewed HEAD", next+i)
+		if err := json.Unmarshal(body, &round); err != nil || round.Round != next+i || !validGitSHA.MatchString(round.Head) {
+			return nil, fmt.Errorf("round %d must identify its reviewed HEAD", next+i)
 		}
-		latest = round
+		risk, err := validateUnresolvedRound(round)
+		if err != nil {
+			return nil, fmt.Errorf("round %d: %w", round.Round, err)
+		}
+		if previous == nil && i == 0 && (len(rounds) == 1) != (risk != nil) {
+			return nil, errors.New("initial revision pause requires one round for a confidence hold or two rounds after an actionable first review")
+		}
+		latest, latestRisk = round, risk
 	}
 	body := []byte(cp.ControlFiles[ship.ReviewFile])
 	review, err := ship.ParseReview(body)
@@ -103,7 +186,33 @@ func ValidateRevisionCheckpoint(cp, previous *protocol.Checkpoint, step, details
 	if !reflect.DeepEqual(review, latest.Review) {
 		return nil, errors.New("latest review round does not match review.json")
 	}
+	if latestRisk != nil {
+		if cp.HeadSHA == cp.BaseSHA {
+			return nil, errors.New("confidence hold requires commits beyond the checkpoint base")
+		}
+		saved, err := criticalReviewRisk([]byte(cp.ControlFiles[protocol.RiskFile]), cp.HeadSHA)
+		if err != nil || !reflect.DeepEqual(latestRisk, saved) {
+			return nil, errors.New("latest confidence hold does not match a valid risk.json for the checkpoint HEAD")
+		}
+	}
 	return rounds, nil
+}
+
+// RevisionPauseReport turns a validated batch into the same report on the
+// runner and server. A confidence hold is still an unresolved verdict.
+func RevisionPauseReport(runID, step, details string, rounds []json.RawMessage) *protocol.Report {
+	var latest struct {
+		Verdict string `json:"verdict"`
+	}
+	_ = json.Unmarshal(rounds[len(rounds)-1], &latest)
+	message := protocol.RevisionGateMessage
+	if latest.Verdict == ship.HumanDecisionNeeded {
+		message = protocol.RevisionConfidenceGateMessage
+	}
+	return &protocol.Report{
+		Outcome: protocol.OutcomeNoChange, Summary: message, ReviewRounds: rounds,
+		Gate: &protocol.RevisionGateReport{Kind: protocol.RevisionGateKind, RunID: runID, Step: step, Message: message, Details: details},
+	}
 }
 
 func hasExactRevisionCheckpoint(cp *protocol.Checkpoint) bool {
@@ -128,7 +237,8 @@ func ValidateAcceptedCheckpoint(cp *protocol.Checkpoint) error {
 		return err
 	}
 	if json.Unmarshal(rounds[len(rounds)-1], &latest) != nil || json.Unmarshal(body, &current) != nil ||
-		review.Verdict != ship.Accepted || current.Head != cp.HeadSHA || latest.Head != cp.HeadSHA || !reflect.DeepEqual(review, latest.Review) {
+		review.Verdict != ship.Accepted || len(latest.Risk) != 0 || latest.ReviewerVerdict != "" ||
+		current.Head != cp.HeadSHA || latest.Head != cp.HeadSHA || !reflect.DeepEqual(review, latest.Review) {
 		return errors.New("checkpoint HEAD does not have a matching accepted review")
 	}
 	return nil

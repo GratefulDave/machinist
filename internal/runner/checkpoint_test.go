@@ -175,6 +175,60 @@ printf 'Recovered tested history.\n' > "$MACHINIST_DIR/result.md"
 	}
 }
 
+func TestRevisionGateRestoresExactTestsFirstProof(t *testing.T) {
+	bare := initBareRemote(t)
+	checkout := Step{Name: "checkout", Run: checkoutScript(bare)}
+	first := stepsRequest(checkout, Step{Name: "test-author", Run: `
+set -eu
+base=$(git rev-parse HEAD)
+printf 'regression test\n' > feature_test.txt
+git add feature_test.txt
+git commit -qm "Write regression test first"
+printf '{"base":"%s","test_commit":"%s","branch":"%s"}\n' "$base" "$(git rev-parse HEAD)" "$MACHINIST_BRANCH" > "$MACHINIST_DIR/tests-first-proof.json"
+`}, Step{Name: "revise", RevisionGate: true, Run: `
+set -eu
+printf 'implementation\n' > feature.txt
+git add feature.txt
+git commit -qm "Implement feature"
+head=$(git rev-parse HEAD)
+axis='{"score":3,"reason":"One component changed"}'
+security='{"score":2,"reason":"Permission checks need verification"}'
+risk=$(printf '{"head":"%s","axes":{"blast_radius":%s,"drift":%s,"performance":%s,"reversibility":%s,"security":%s}}' "$head" "$axis" "$axis" "$axis" "$axis" "$security")
+review=$(printf '"head":"%s","verdict":"human_decision_needed","summary":"Critical security axis","findings":[]' "$head")
+printf '%s\n' "$risk" > "$MACHINIST_DIR/risk.json"
+printf '{%s}\n' "$review" > "$MACHINIST_DIR/review.json"
+printf '{"rounds":[{"round":1,%s,"reviewer_verdict":"accepted","risk":%s}]}\n' "$review" "$risk" > "$MACHINIST_DIR/review-rounds.json"
+exit 75
+`})
+	held, _ := run(t, first)
+	if held.State != StateWaiting || held.Checkpoint == nil || held.Report == nil ||
+		held.Report.Gate == nil || held.Report.Gate.Message != protocol.RevisionConfidenceGateMessage {
+		t.Fatalf("runner did not pause after one risk-held review: %+v", held)
+	}
+
+	retry := stepsRequest(checkout, Step{Name: "test-author", Run: `exit 99`},
+		Step{Name: "revise", RevisionGate: true, Run: `
+set -eu
+test "$MACHINIST_REVISION_CONTINUATION" = 1
+test "$(git rev-parse HEAD)" = "` + held.Checkpoint.HeadSHA + `"
+grep -F "\"base\":\"$(git rev-parse HEAD~2)\"" "$MACHINIST_DIR/tests-first-proof.json"
+grep -F "\"test_commit\":\"$(git rev-parse HEAD^)\"" "$MACHINIST_DIR/tests-first-proof.json"
+grep -F "\"branch\":\"$(git branch --show-current)\"" "$MACHINIST_DIR/tests-first-proof.json"
+grep -Fx "regression test" feature_test.txt
+grep -F "\"head\":\"$(git rev-parse HEAD)\"" "$MACHINIST_DIR/risk.json"
+printf 'Restored the tested HEAD and its risk evidence.\n' > "$MACHINIST_DIR/result.md"
+exit 1
+`},
+	)
+	retry.ResumeFromStep = "revise"
+	retry.RevisionContinuation = true
+	retry.Checkpoint = held.Checkpoint
+	resumed, _ := run(t, retry)
+	if resumed.State != StateFailed || resumed.Report == nil || resumed.Report.Summary != "Restored the tested HEAD and its risk evidence." {
+		t.Fatalf("same-job continuation did not recover the checkpoint: %+v", resumed)
+	}
+}
+
 func TestCheckpointNotCapturedWhenCheckoutFails(t *testing.T) {
 	req := stepsRequest(
 		Step{Name: "checkout", Run: `echo "clone failed" >&2; exit 1`},
