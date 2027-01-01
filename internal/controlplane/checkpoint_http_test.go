@@ -126,7 +126,7 @@ func TestRerunFromStepHTTP(t *testing.T) {
 		{"nonexistent", "is not in pipeline"},
 		{"publish", "after failed step"},
 	} {
-		resp, body := f.call(t, http.MethodPost, rerunPath, f.token, map[string]string{"from_step": tc.step, "comment": "must not be added"})
+		resp, body := f.call(t, http.MethodPost, rerunPath, f.token, map[string]string{"from_step": tc.step, "observed_checkpoint_run_id": run1.RunID, "comment": "must not be added"})
 		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), tc.want) {
 			t.Fatalf("from_step=%q: status=%d body=%s", tc.step, resp.StatusCode, body)
 		}
@@ -138,8 +138,25 @@ func TestRerunFromStepHTTP(t *testing.T) {
 		t.Fatalf("checkpoint with PR reference = %d: %s", resp.StatusCode, body)
 	}
 
+	for _, request := range []map[string]string{
+		{"from_step": "review", "comment": "missing checkpoint ID"},
+		{"from_step": "review", "comment": "blank checkpoint ID", "observed_checkpoint_run_id": " "},
+		{"observed_checkpoint_run_id": run1.RunID, "comment": "missing step"},
+	} {
+		resp, body := f.call(t, http.MethodPost, rerunPath, runToken, request)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("invalid checkpoint request %v = %d: %s", request, resp.StatusCode, body)
+		}
+	}
+	_, unchanged := f.call(t, http.MethodGet, "/api/v1/tickets/"+ticket.ID, runToken, nil)
+	for _, text := range []string{"missing checkpoint ID", "blank checkpoint ID", "missing step"} {
+		if strings.Contains(string(unchanged), text) {
+			t.Fatalf("rejected instruction %q was recorded", text)
+		}
+	}
+
 	// Valid from_step="review" succeeds and queues a resumed run carrying the checkpoint.
-	resp, body = f.call(t, http.MethodPost, rerunPath, f.token, map[string]string{"from_step": "review", "observed_checkpoint_run_id": run1.RunID, "comment": "Check the tests.\nKeep the checkpoint."})
+	resp, body = f.call(t, http.MethodPost, rerunPath, runToken, map[string]string{"from_step": "review", "observed_checkpoint_run_id": run1.RunID, "comment": "Check the tests.\nKeep the checkpoint."})
 	if resp.StatusCode != http.StatusOK || decodeTicket(t, body).State != tickets.StateWorking {
 		t.Fatalf("rerun from_step status = %d: %s", resp.StatusCode, body)
 	}
@@ -165,7 +182,7 @@ func TestRerunFromStepHTTP(t *testing.T) {
 	if resp, body := f.call(t, http.MethodPost, "/api/v1/runs/"+run2.RunID+"/complete", f.token, completion); resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("complete replacement checkpoint = %d: %s", resp.StatusCode, body)
 	}
-	resp, body = f.call(t, http.MethodPost, rerunPath, f.token, map[string]string{"from_step": "review", "observed_checkpoint_run_id": run1.RunID, "comment": "stale instruction"})
+	resp, body = f.call(t, http.MethodPost, rerunPath, runToken, map[string]string{"from_step": "review", "observed_checkpoint_run_id": run1.RunID, "comment": "stale instruction"})
 	if resp.StatusCode != http.StatusConflict {
 		t.Fatalf("stale checkpoint = %d: %s", resp.StatusCode, body)
 	}
@@ -173,7 +190,7 @@ func TestRerunFromStepHTTP(t *testing.T) {
 	if strings.Contains(string(fresh), "stale instruction") {
 		t.Fatal("stale instruction was recorded")
 	}
-	resp, body = f.call(t, http.MethodPost, rerunPath, f.token, map[string]string{"from_step": "review", "observed_checkpoint_run_id": run2.RunID})
+	resp, body = f.call(t, http.MethodPost, rerunPath, runToken, map[string]string{"from_step": "review"})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("replacement checkpoint retry = %d: %s", resp.StatusCode, body)
 	}

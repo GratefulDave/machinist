@@ -40,7 +40,7 @@ func (s *Server) writeTicket(w http.ResponseWriter, _ *http.Request, status int,
 
 func writeTicketError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, sources.ErrInvalidRequest), errors.Is(err, tickets.ErrNoCheckpoint), errors.Is(err, tickets.ErrInvalidResumeStep), errors.Is(err, errRevisionInstructionsTooLong):
+	case errors.Is(err, sources.ErrInvalidRequest), errors.Is(err, tickets.ErrNoCheckpoint), errors.Is(err, tickets.ErrInvalidResumeStep), errors.Is(err, tickets.ErrCheckpointRunIDRequired), errors.Is(err, errRevisionInstructionsTooLong):
 		writeError(w, http.StatusBadRequest, err)
 	case errors.Is(err, tickets.ErrNotFound):
 		writeError(w, http.StatusNotFound, err)
@@ -611,7 +611,7 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 		}
 	}
 	fromStep := strings.TrimSpace(request.FromStep)
-	if (fromStep != "" && request.PRNumber != 0) || (request.ObservedCheckpointRunID != nil && (fromStep == "" || *request.ObservedCheckpointRunID == "")) {
+	if (fromStep != "" && request.PRNumber != 0) || (request.ObservedCheckpointRunID != nil && (fromStep == "" || strings.TrimSpace(*request.ObservedCheckpointRunID) == "")) {
 		writeError(w, http.StatusBadRequest, errors.New("checkpoint retry requires from_step and cannot include pr_number"))
 		return tickets.Ticket{}, false
 	}

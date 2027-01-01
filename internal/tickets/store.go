@@ -2240,6 +2240,7 @@ func (s *Store) Reply(ctx context.Context, ticketID, by string, comments []Comme
 // ErrStaleCancelledRun means the cancelled attempt shown to the user has changed.
 var ErrStaleCancelledRun = errors.New("the cancelled run has changed; reload the job")
 var ErrStaleCheckpoint = errors.New("the checkpoint run has changed; reload the job")
+var ErrCheckpointRunIDRequired = errors.New("checkpoint instructions require an observed checkpoint run ID")
 
 // RerunCancelled starts the observed cancelled attempt again, optionally with instructions.
 func (s *Store) RerunCancelled(ctx context.Context, ticketID, by string, observedCancellationID int64, comment string) (Ticket, error) {
@@ -2296,6 +2297,9 @@ func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments [
 		}
 		checkpointRunID := ""
 		if fromStep != "" {
+			if len(comments) > 1 && (len(observedCheckpointRunID) == 0 || strings.TrimSpace(observedCheckpointRunID[0]) == "") {
+				return ErrCheckpointRunIDRequired
+			}
 			var checkpoint *protocol.Checkpoint
 			checkpointRunID, checkpoint, err = latestCheckpoint(ctx, tx, ticketID)
 			if err != nil {
