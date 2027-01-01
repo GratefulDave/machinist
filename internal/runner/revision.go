@@ -335,8 +335,12 @@ func restoreExactHead(ctx context.Context, workspace Workspace, cp *protocol.Che
 		return errors.New("exact checkpoint has no valid HEAD")
 	}
 	if _, err := gitStdout(ctx, dir, env, "cat-file", "-e", cp.HeadSHA+"^{commit}"); err != nil {
-		if _, err := resolveRestoreBaseSHA(ctx, dir, env, checkpointFetchGitEnv(env, workspace), cp.BaseSHA); err != nil {
+		base, err := resolveRestoreBaseSHA(ctx, dir, env, checkpointFetchGitEnv(env, workspace), cp.BaseSHA)
+		if err != nil {
 			return err
+		}
+		if base == cp.HeadSHA {
+			return runGitWithInput(ctx, dir, env, nil, "reset", "--hard", base)
 		}
 		if len(cp.Patch) == 0 {
 			return errors.New("missing bundle for checkpoint HEAD")

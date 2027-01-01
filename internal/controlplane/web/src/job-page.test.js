@@ -477,7 +477,7 @@ test("JobView shows the Merge gate panel for low, medium, and high verdicts and 
 test("failed jobs past checkout with a checkpoint show Retry from <step> alongside Run again", { timeout: 30000 }, async context => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
   context.after(() => server.close());
-  const { JobView, resumableStep, retryPoints } = await server.ssrLoadModule("/src/job-page.jsx");
+  const { JobView, resumableStep } = await server.ssrLoadModule("/src/job-page.jsx");
   const page = detail => renderToStaticMarkup(React.createElement(JobView, { detail }));
   const presetSteps = [{ name: "checkout", agents: [] }, { name: "implement", agents: [] }, { name: "review", agents: [] }, { name: "publish", agents: [] }];
 
@@ -500,8 +500,7 @@ test("failed jobs past checkout with a checkpoint show Retry from <step> alongsi
     }],
   });
   assert.match(failedAtReview, />Retry from review<\/button>/);
-  assert.match(failedAtReview, /Retry point/);
-  assert.match(failedAtReview, /<option value="implement"/);
+  assert.doesNotMatch(failedAtReview, /Retry point|Retry from implement|<option value="implement"/);
   assert.doesNotMatch(failedAtReview, /<option value="publish"/);
   assert.match(failedAtReview, />Run again<\/button>/);
 
@@ -533,20 +532,6 @@ test("failed jobs past checkout with a checkpoint show Retry from <step> alongsi
   });
   assert.doesNotMatch(oldCheckpoint, /Retry from/);
   assert.match(oldCheckpoint, /No safe checkpoint available for retry/);
-
-  const ordered = ["checkout", "implement", "test", "review", "publish"];
-  const run = { checkpoint: true, failed_step: "review", stages: [
-    { name: "checkout", state: "succeeded" },
-    { name: "implement", state: "skipped", outcome: "resumed" },
-    { name: "test", state: "skipped" },
-    { name: "review", state: "failed" },
-    { name: "publish", state: "succeeded" },
-  ] };
-  assert.deepEqual(retryPoints("failed", run, ordered), ["implement", "review"]);
-  assert.deepEqual(retryPoints("failed", { ...run, stages: [{ name: "review", state: "failed" }] }, ordered), ["review"]);
-  assert.deepEqual(retryPoints("failed", { ...run, stages: [...run.stages, { name: "revise", state: "succeeded" }] }, ordered), ["review"]);
-  assert.deepEqual(retryPoints("failed", { checkpoint: true, failed_step: "revise", stages: [{ name: "revise", state: "failed" }] }, ["checkout", "implement", "revise"]), ["revise"]);
-  assert.deepEqual(retryPoints("cancelled", run, ordered), []);
 
   // Non-failed jobs never offer Retry from <step>.
   assert.equal(resumableStep("done", { failed_step: "review", checkpoint: true }, presetSteps), "");
@@ -602,22 +587,13 @@ test("clicking Retry from <step> posts from_step to /rerun and refreshes", { tim
   assert.deepEqual(JSON.parse(rerunCall.body), { from_step: "review" });
   assert.equal(refreshed, 1);
 
-  const select = document.querySelector(".job-actions select");
-  assert.equal(select.value, "review", "default is the failed step");
-  await act(async () => {
-    select.value = "implement";
-    select.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
-  });
-  const earlierButton = [...document.querySelectorAll(".job-actions button")].find(button => button.textContent.includes("Retry from implement"));
-  assert.ok(earlierButton);
-  await act(async () => earlierButton.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
-  const selectedCall = calls.filter(call => call.url === "/api/v1/tickets/t_1/rerun" && call.method === "POST")[1];
-  assert.deepEqual(JSON.parse(selectedCall.body), { from_step: "implement" });
+  assert.equal(document.querySelector(".job-actions select"), null, "no earlier retry point is offered");
+  assert.ok(![...document.querySelectorAll(".job-actions button")].some(button => button.textContent.includes("Retry from implement")));
 
   const fullButton = [...document.querySelectorAll(".job-actions button")].find(button => button.textContent.includes("Run again"));
   assert.ok(fullButton, "expected Run again button");
   await act(async () => fullButton.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
-  const fullCall = calls.filter(call => call.url === "/api/v1/tickets/t_1/rerun" && call.method === "POST")[2];
+  const fullCall = calls.filter(call => call.url === "/api/v1/tickets/t_1/rerun" && call.method === "POST")[1];
   assert.equal(fullCall.body, undefined, "Run again must send no body");
 });
 

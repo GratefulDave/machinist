@@ -45,7 +45,7 @@ func TestCheckpointPersistAndRerunFromStep(t *testing.T) {
 		BaseSHA:      "000base123",
 		Patch:        []byte("patch-bytes"),
 		Worktree:     []byte("worktree-bytes"),
-		ControlFiles: map[string]string{"assumptions.md": "note\n", "review.json": `{"verdict":"revision_needed"}`, "spec.md": "# Spec\n"},
+		ControlFiles: map[string]string{"assumptions.md": "note\n", "spec.md": "# Spec\n"},
 	}
 	if _, _, err := store.CompleteRun(t.Context(), RunCompletion{
 		RunID:      run1.ID,
@@ -77,6 +77,17 @@ func TestCheckpointPersistAndRerunFromStep(t *testing.T) {
 	}
 	if gotCP.FailedStep != wantCP.FailedStep || gotCP.HeadSHA != wantCP.HeadSHA || gotCP.BaseRef != wantCP.BaseRef || gotCP.BaseSHA != wantCP.BaseSHA || string(gotCP.Patch) != string(wantCP.Patch) || string(gotCP.Worktree) != string(wantCP.Worktree) || gotCP.ControlFiles["assumptions.md"] != "note\n" || gotCP.ControlFiles["spec.md"] != "# Spec\n" {
 		t.Fatalf("gotCP = %+v, want %+v", gotCP, wantCP)
+	}
+
+	// The failure-time workspace cannot be used to replay earlier or later steps.
+	for _, step := range []string{"implement", "publish"} {
+		if _, err := store.RerunFromStep(t.Context(), ticket.ID, "alice", step); !errors.Is(err, ErrInvalidResumeStep) {
+			t.Fatalf("RerunFromStep(%q) = %v, want ErrInvalidResumeStep", step, err)
+		}
+	}
+	unchanged, err := store.Ticket(t.Context(), ticket.ID)
+	if err != nil || unchanged.State != StateFailed {
+		t.Fatalf("ticket after rejected retries = %+v, err = %v", unchanged, err)
 	}
 
 	// Resume from review.

@@ -2162,9 +2162,10 @@ func (s *Store) Rerun(ctx context.Context, ticketID, by string) (Ticket, error) 
 	return s.reply(ctx, ticketID, by, TouchRerun, []Comment{{Body: "Run the job again."}}, "")
 }
 
-// RerunFromStep resumes a failed job from fromStep using the checkpoint saved
-// by its latest failed run. It returns ErrNoCheckpoint when the latest run has
-// no saved checkpoint, or ErrStillWorking when a run is still active.
+// RerunFromStep resumes a failed job at the step saved in its latest
+// checkpoint. It returns ErrInvalidResumeStep if fromStep does not match,
+// ErrNoCheckpoint when the latest run has no saved checkpoint, or
+// ErrStillWorking when a run is still active.
 func (s *Store) RerunFromStep(ctx context.Context, ticketID, by, fromStep string) (Ticket, error) {
 	fromStep = strings.TrimSpace(fromStep)
 	if fromStep == "" {
@@ -2263,12 +2264,17 @@ func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments [
 			if err != nil {
 				return err
 			}
+			// A checkpoint captures the workspace at failure, not at earlier
+			// steps. Only its saved step can be retried from that workspace.
+			if checkpoint.FailedStep != fromStep {
+				return ErrInvalidResumeStep
+			}
 			if checkpoint.Revision || checkpoint.PendingRevisionReview() != nil {
 				var status string
 				if err = tx.QueryRowContext(ctx, `SELECT status FROM runs WHERE id=?`, checkpointRunID).Scan(&status); err != nil {
 					return err
 				}
-				if status == RunWaiting || checkpoint.FailedStep != fromStep {
+				if status == RunWaiting {
 					return ErrInvalidResumeStep
 				}
 			}

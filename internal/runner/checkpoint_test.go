@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -47,6 +48,74 @@ func initBareRemote(t *testing.T) string {
 
 func checkoutScript(bare string) string {
 	return `git clone --quiet '` + bare + `' . && (git switch "$MACHINIST_BRANCH" 2>/dev/null || git switch -c "$MACHINIST_BRANCH")`
+}
+
+func TestRestoreExactHeadFetchesMissingBaseWithoutBundle(t *testing.T) {
+	bare := initBareRemote(t)
+	seed := t.TempDir()
+	runTestGit(t, seed, "clone", "--quiet", bare, ".")
+	env := []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + t.TempDir(),
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_NOSYSTEM=1",
+	}
+	cp := &protocol.Checkpoint{}
+	if err := captureExactHead(context.Background(), Workspace{Directory: seed}, cp, env, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if cp.HeadSHA != cp.BaseSHA || len(cp.Patch) != 0 {
+		t.Fatalf("expected base-only checkpoint, got %+v", cp)
+	}
+
+	if err := os.WriteFile(filepath.Join(seed, "upstream.txt"), []byte("advanced\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, seed, "add", "upstream.txt")
+	runTestGit(t, seed, "commit", "-m", "Advance upstream")
+	runTestGit(t, seed, "push", "origin", "main")
+
+	if err := os.WriteFile(filepath.Join(seed, "separate.txt"), []byte("separate\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, seed, "add", "separate.txt")
+	runTestGit(t, seed, "commit", "-m", "Separate checkpoint head")
+	separateHead := runTestGit(t, seed, "rev-parse", "HEAD")
+
+	for _, tc := range []struct {
+		name    string
+		head    string
+		wantErr string
+	}{
+		{name: "base is head", head: cp.HeadSHA},
+		{name: "separate head requires bundle", head: separateHead, wantErr: "missing bundle for checkpoint HEAD"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			runTestGit(t, dir, "clone", "--quiet", "--depth=1", "file://"+bare, ".")
+			if err := exec.Command("git", "-C", dir, "cat-file", "-e", cp.BaseSHA+"^{commit}").Run(); err == nil {
+				t.Fatal("fresh shallow checkout unexpectedly contains the pinned base")
+			}
+			checkpoint := *cp
+			checkpoint.HeadSHA = tc.head
+			err := restoreExactHead(context.Background(), Workspace{Directory: dir, Control: t.TempDir()}, &checkpoint, env)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("restore error = %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if head := runTestGit(t, dir, "rev-parse", "HEAD"); head != cp.HeadSHA {
+				t.Fatalf("restored HEAD = %s, want %s", head, cp.HeadSHA)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "upstream.txt")); !os.IsNotExist(err) {
+				t.Fatalf("advanced upstream file remains after restore: %v", err)
+			}
+		})
+	}
 }
 
 func TestCheckpointCapturesCommitsUncommittedAndControlFilesAndResumes(t *testing.T) {

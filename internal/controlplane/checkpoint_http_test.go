@@ -122,6 +122,7 @@ func TestRerunFromStepHTTP(t *testing.T) {
 		want string
 	}{
 		{"checkout", "cannot resume from step"},
+		{"implement", "invalid resume step"},
 		{"nonexistent", "is not in pipeline"},
 		{"publish", "after failed step"},
 	} {
