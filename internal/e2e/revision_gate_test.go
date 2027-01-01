@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -38,7 +39,7 @@ func startRevisionGate(t *testing.T, acceptAt int, staleReview bool) (*system, t
 	return startRevisionGateFixture(t, acceptAt, staleReview, "", "")
 }
 
-func startRevisionGateFixture(t *testing.T, acceptAt int, staleReview bool, publishAfterAccepted, reviewAfterReport string) (*system, tickets.Ticket) {
+func startRevisionGateFixture(t *testing.T, acceptAt int, staleReview bool, publishAfterAccepted, reviewAfterReport string, reviseOverride ...string) (*system, tickets.Ticket) {
 	t.Helper()
 	s := startWith(t, options{manualRunner: true, factory: func(t *testing.T, dir string) {
 		setPipeline(t, dir, "review-pair", `description: Two independent reviews before asking to continue.
@@ -78,7 +79,7 @@ if [ -f "$MACHINIST_DIR/review-rounds.json" ]; then
 fi
 printf '%%s{"round":%%s,%%s]}\n' "$history" "$round" "${review#?}" > "$MACHINIST_DIR/review-rounds.json"
 `, staleReview, acceptAt)+reviewAfterReport, 0o700)
-		writeFile(t, filepath.Join(dir, "scripts", "pair-revise.sh"), `#!/bin/sh
+		revise := `#!/bin/sh
 set -eu
 round=$(cat revision.txt)
 steps=1
@@ -101,7 +102,11 @@ while [ "$steps" -gt 0 ]; do
 done
 if [ "$(machinist verdict)" = accepted ]; then exit 0; fi
 exit 75
-`, 0o700)
+`
+		if len(reviseOverride) != 0 {
+			revise = reviseOverride[0]
+		}
+		writeFile(t, filepath.Join(dir, "scripts", "pair-revise.sh"), revise, 0o700)
 	}})
 	return s, s.createTicketWithPipeline(t, "review-pair")
 }
@@ -328,6 +333,86 @@ grep -F "\"round\":3" "$MACHINIST_DIR/review-rounds.json" > /dev/null
 	retry, completed := runRevisionPair(t, s, job, nil)
 	if retry.ResumeFromStep != "publish" || retry.RevisionContinuation || completed.State != tickets.RunSucceeded {
 		t.Fatalf("publish retry: resume=%q continuation=%t state=%s error=%s", retry.ResumeFromStep, retry.RevisionContinuation, completed.State, completed.Error)
+	}
+}
+
+func TestRevisionGateRetryReviewsExistingTestedCommitAndFinishesApprovedBatch(t *testing.T) {
+	testedHead := filepath.Join(t.TempDir(), "tested-head")
+	revise := fmt.Sprintf(`#!/bin/sh
+set -eu
+revision=$(cat revision.txt)
+commit_revision() {
+  revision=$((revision+1))
+  printf '%%s\n' "$revision" > revision.txt
+  git add revision.txt
+  git commit -qm "Revision $revision"
+  grep -Fx "$revision" revision.txt >/dev/null
+}
+if [ "${MACHINIST_REVISION_REVIEW_RETRY:-}" = 1 ]; then
+  test -z "${MACHINIST_REVISION_CONTINUATION:-}"
+  test "$revision" = 4
+  test "$(git rev-parse HEAD)" = "$(cat %[1]q)"
+  grep -F '"round":3' "$MACHINIST_DIR/review-rounds.json" >/dev/null
+  pair-review.sh
+  proof="$MACHINIST_DIR/tests-first-proof.json"
+  sed -E 's/,"pending_review":\{.*\}\}/,"pending_review":null}/' "$proof" > "$proof.next"
+  mv "$proof.next" "$proof"
+  exit 75
+fi
+if [ "${MACHINIST_REVISION_CONTINUATION:-}" != 1 ]; then
+  test "$revision" = 1
+  commit_revision
+  pair-review.sh
+  exit 75
+fi
+test "$revision" = 2
+rm "$MACHINIST_DIR/review-rounds.json"
+commit_revision
+pair-review.sh
+commit_revision
+head=$(git rev-parse HEAD)
+printf '%%s\n' "$head" > %[1]q
+history_digest=$(shasum -a 256 "$MACHINIST_DIR/review-rounds.json")
+printf '{"base":"%%s","test_commit":"%%s","branch":"%%s","verified_head":"%%s","pending_review":{"version":1,"head":"%%s","round":4,"start":3,"size":2,"history_sha256":"%%s","reviewer":"pair-review","reviser":"pair-revise"}}\n' \
+  "$(git rev-parse HEAD~4)" "$(git rev-parse HEAD~3)" "$(git branch --show-current)" "$head" "$head" "${history_digest%%%% *}" > "$MACHINIST_DIR/tests-first-proof.json"
+rm "$MACHINIST_DIR/review.json"
+echo 'Independent reviewer temporarily unavailable' >&2
+exit 1
+`, testedHead)
+	s, job := startRevisionGateFixture(t, 0, false, "", "", revise)
+	first, paused := runRevisionPair(t, s, job, nil)
+	assertRevisionPause(t, s, job, first, paused, 2)
+	decideRevisionGate(t, s, job.ID, "approve", first.RunID, http.StatusOK)
+
+	failedRun, failed := runRevisionPair(t, s, job, paused.Checkpoint)
+	s.waitForState(t, job.ID, tickets.StateFailed)
+	headBytes, err := os.ReadFile(testedHead)
+	if err != nil {
+		t.Fatalf("read the tested revision's recorded HEAD: %v", err)
+	}
+	head := strings.TrimSpace(string(headBytes))
+	if failed.State != tickets.RunFailed || failed.FailedStep != "revise" || failed.GateStep != "" ||
+		!strings.Contains(failed.Error, "Independent reviewer temporarily unavailable") ||
+		failed.Checkpoint == nil || failed.Checkpoint.HeadSHA != head || failed.Checkpoint.Revision {
+		t.Fatalf("review failure should save the new tested HEAD %s as a retry, not a gate: state=%s step=%s gate=%s error=%s checkpoint=%+v",
+			head, failed.State, failed.FailedStep, failed.GateStep, failed.Error, failed.Checkpoint)
+	}
+	saved, err := s.store.RunCheckpoint(t.Context(), failedRun.RunID)
+	if err != nil || saved.HeadSHA != head {
+		t.Fatalf("engine did not retain the failed review's exact tested HEAD %s: checkpoint=%+v error=%v", head, saved, err)
+	}
+	status, body := s.call(t, http.MethodPost, "/machinist/jobs/"+job.ID+"/rerun", map[string]string{"from_step": "revise"})
+	if status != http.StatusOK {
+		t.Fatalf("retry independent review: HTTP %d: %s", status, body)
+	}
+	retry, reviewed := runRevisionPair(t, s, job, nil)
+	if retry.ResumeFromStep != "revise" || retry.RevisionContinuation || retry.Checkpoint == nil ||
+		retry.Checkpoint.HeadSHA != head {
+		t.Fatalf("retry must resume review at %s without reopening approval or revising again: %+v", head, retry)
+	}
+	assertRevisionPause(t, s, job, retry, reviewed, 4)
+	if reviewed.Checkpoint.HeadSHA != head {
+		t.Fatalf("the final review changed the tested HEAD: got %s, want %s", reviewed.Checkpoint.HeadSHA, head)
 	}
 }
 
