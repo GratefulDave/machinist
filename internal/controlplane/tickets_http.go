@@ -43,7 +43,7 @@ func writeTicketError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, err)
 	case errors.Is(err, tickets.ErrNotFound):
 		writeError(w, http.StatusNotFound, err)
-	case errors.Is(err, tickets.ErrTicketEnded), errors.Is(err, tickets.ErrStillWorking), errors.Is(err, tickets.ErrNotWaiting), errors.Is(err, errGateUnresumable):
+	case errors.Is(err, tickets.ErrTicketEnded), errors.Is(err, tickets.ErrStillWorking), errors.Is(err, tickets.ErrStaleCancelledRun), errors.Is(err, tickets.ErrNotWaiting), errors.Is(err, errGateUnresumable):
 		writeError(w, http.StatusConflict, err)
 	default:
 		writeError(w, http.StatusInternalServerError, err)
@@ -598,6 +598,7 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 		Comment string `json:"comment"`
 		// PRNumber, when sent, is the pull request the comment was written about.
 		PRNumber int `json:"pr_number"`
+		ObservedCancelledRunID *string `json:"observed_cancelled_run_id"`
 	}
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
@@ -608,6 +609,18 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 		}
 	}
 	fromStep := strings.TrimSpace(request.FromStep)
+	if request.ObservedCancelledRunID != nil {
+		if fromStep != "" || request.PRNumber != 0 {
+			writeError(w, http.StatusBadRequest, errors.New("cancelled rerun cannot include from_step or pr_number"))
+			return tickets.Ticket{}, false
+		}
+		ticket, err := s.store.RerunCancelled(r.Context(), id, tokenName, *request.ObservedCancelledRunID, strings.TrimSpace(request.Comment))
+		if err != nil {
+			writeTicketError(w, err)
+			return tickets.Ticket{}, false
+		}
+		return ticket, true
+	}
 	if comment := strings.TrimSpace(request.Comment); comment != "" {
 		if fromStep != "" {
 			writeError(w, http.StatusBadRequest, errors.New("send a comment or from_step, not both"))

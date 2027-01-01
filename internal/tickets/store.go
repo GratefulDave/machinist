@@ -2159,7 +2159,7 @@ var ErrStillWorking = errors.New("the job is still running")
 // as running. The request is logged as a comment from by, so the
 // next run sees it and the lost-runner count starts again.
 func (s *Store) Rerun(ctx context.Context, ticketID, by string) (Ticket, error) {
-	return s.reply(ctx, ticketID, by, TouchRerun, []Comment{{Body: "Run the job again."}}, "")
+	return s.reply(ctx, ticketID, by, TouchRerun, []Comment{{Body: "Run the job again."}}, "", nil)
 }
 
 // RerunFromStep resumes a failed job at the step saved in its latest
@@ -2171,7 +2171,7 @@ func (s *Store) RerunFromStep(ctx context.Context, ticketID, by, fromStep string
 	if fromStep == "" {
 		return Ticket{}, ErrInvalidResumeStep
 	}
-	return s.reply(ctx, ticketID, by, TouchRerun, []Comment{{Body: fmt.Sprintf("Retry from step %s.", fromStep)}}, fromStep)
+	return s.reply(ctx, ticketID, by, TouchRerun, []Comment{{Body: fmt.Sprintf("Retry from step %s.", fromStep)}}, fromStep, nil)
 }
 
 // Comment is one comment to add to a ticket's log. Key, when set, is unique:
@@ -2220,18 +2220,40 @@ func (s *Store) AddWorkingComments(ctx context.Context, ticketID, preset, by str
 // branch. The new run's prompt is the whole log, so it sees them. It returns
 // ErrStillWorking while any run of the ticket is queued or running.
 func (s *Store) Reply(ctx context.Context, ticketID, by string, comments []Comment) (Ticket, error) {
-	return s.reply(ctx, ticketID, by, TouchReply, comments, "")
+	return s.reply(ctx, ticketID, by, TouchReply, comments, "", nil)
+}
+
+// ErrStaleCancelledRun means the cancelled attempt shown to the user has changed.
+var ErrStaleCancelledRun = errors.New("the cancelled run has changed; reload the job")
+
+// RerunCancelled starts the observed cancelled attempt again, optionally with instructions.
+func (s *Store) RerunCancelled(ctx context.Context, ticketID, by, observedRunID, comment string) (Ticket, error) {
+	kind := TouchReply
+	if comment == "" {
+		kind = TouchRerun
+		comment = "Run the job again."
+	}
+	return s.reply(ctx, ticketID, by, kind, []Comment{{Body: comment}}, "", &observedRunID)
 }
 
 // reply runs a ticket again and records it as one human touch of kind. When
 // fromStep is non-empty, the next run resumes from the latest failed run's
 // saved checkpoint starting at fromStep.
-func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments []Comment, fromStep string) (Ticket, error) {
+func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments []Comment, fromStep string, observedRunID *string) (Ticket, error) {
 	var ticket Ticket
 	err := s.inTx(ctx, func(tx querier) error {
 		var err error
 		if ticket, err = s.loadTicketForUpdate(ctx, tx, ticketID); err != nil {
 			return err
+		}
+		if observedRunID != nil {
+			var latestRunID string
+			if err = tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT id FROM runs WHERE ticket_id=? ORDER BY seq DESC LIMIT 1),'')`, ticketID).Scan(&latestRunID); err != nil {
+				return err
+			}
+			if ticket.State != StateCancelled || latestRunID != *observedRunID {
+				return ErrStaleCancelledRun
+			}
 		}
 		if ticket.State == StateWorking || ticket.State == StateWaiting {
 			return ErrStillWorking

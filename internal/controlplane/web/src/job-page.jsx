@@ -492,7 +492,7 @@ export function resumableStep(state, latestRun, presetSteps = []) {
 
 // RunAgain starts the pipeline again from its first step, or resumes from a
 // failed step when a saved checkpoint is available.
-function RunAgain({ ticketID, step = "", cancelled = false, onDone, onSignedOut }) {
+function RunAgain({ ticketID, step = "", cancelled = false, observedRunID = "", onDone, onSignedOut }) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [open, setOpen] = useState(false);
@@ -502,7 +502,7 @@ function RunAgain({ ticketID, step = "", cancelled = false, onDone, onSignedOut 
     setError("");
     try {
       const options = step ? { method: "POST", body: { from_step: step } } :
-        cancelled && comment.trim() ? { method: "POST", body: { comment } } : { method: "POST" };
+        cancelled ? { method: "POST", body: { comment, observed_cancelled_run_id: observedRunID } } : { method: "POST" };
       await api(`/api/v1/tickets/${encodeURIComponent(ticketID)}/rerun`, options);
       await onDone?.();
     } catch (failure) {
@@ -1010,7 +1010,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       </div>
       <div className="job-actions">
         <State value={state} />
-        {canRun && finished && <RunAgain key={`${ticket.id}:${runs[runs.length - 1]?.id || ""}`} ticketID={ticket.id} step={retryStep} cancelled={ticket.state === "cancelled"} onDone={onChange} onSignedOut={onSignedOut} />}
+        {canRun && finished && <RunAgain key={`${ticket.id}:${runs[runs.length - 1]?.id || ""}`} ticketID={ticket.id} step={retryStep} cancelled={ticket.state === "cancelled"} observedRunID={runs[runs.length - 1]?.id || ""} onDone={onChange} onSignedOut={onSignedOut} />}
         {state === "failed" && !retryStep && <p>No safe checkpoint available for retry.</p>}
         {canRun && state === "failed" && <RetryAsNewJob ticketID={ticket.id} reason={failure} />}
         {canRun && canCancel && <CancelJob ticketID={ticket.id} onDone={onChange} onSignedOut={onSignedOut} />}
