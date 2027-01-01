@@ -451,17 +451,22 @@ export function resumableStep(state, latestRun, presetSteps = []) {
 
 // RunAgain starts the pipeline again from its first step, or resumes from a
 // failed step when a saved checkpoint is available.
-function RunAgain({ ticketID, step = "", cancelled = false, observedCancellationID = 0, onDone, onSignedOut }) {
+function RunAgain({ ticketID, step = "", observedCheckpointRunID = "", cancelled = false, observedCancellationID = 0, onDone, onSignedOut }) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(null);
   const [comment, setComment] = useState("");
   async function rerun(step = "") {
     setBusy(step ? "resume" : "full");
     setError("");
     try {
-      const options = step ? { method: "POST", body: { from_step: step } } :
-        cancelled ? { method: "POST", body: { observed_cancellation_id: observedCancellationID, comment } } : { method: "POST" };
+      const body = { comment };
+      if (step) {
+        body.from_step = step;
+        body.observed_checkpoint_run_id = observedCheckpointRunID;
+      }
+      if (cancelled && !step) body.observed_cancellation_id = observedCancellationID;
+      const options = { method: "POST", body };
       await api(`/api/v1/tickets/${encodeURIComponent(ticketID)}/rerun`, options);
       await onDone?.();
     } catch (failure) {
@@ -476,25 +481,25 @@ function RunAgain({ ticketID, step = "", cancelled = false, observedCancellation
   }
   return <div className="run-again">
     <div className="run-again-buttons">
-      {step && <Button variant="default" size="sm" onClick={() => rerun(step)} disabled={Boolean(busy)} aria-busy={busy === "resume" || undefined}>
+      {step && open === null && <Button variant="default" size="sm" onClick={() => setOpen(step)} disabled={Boolean(busy)} aria-busy={busy === "resume" || undefined}>
         {busy === "resume" ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <Play className="size-3.5" aria-hidden="true" />}
         {busy === "resume" ? "Starting" : `Retry from ${step}`}
       </Button>}
-      {!open && <Button type="button" variant="outline" size="sm" onClick={() => cancelled ? setOpen(true) : rerun("")} disabled={Boolean(busy)} aria-busy={busy === "full" || undefined}>
+      {open === null && <Button type="button" variant="outline" size="sm" onClick={() => setOpen("")} disabled={Boolean(busy)} aria-busy={busy === "full" || undefined}>
         {busy === "full" ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <RotateCcw className="size-3.5" aria-hidden="true" />}
         {busy === "full" ? "Starting" : "Run again"}
       </Button>}
     </div>
-    {open && <form className="run-again-form" onSubmit={event => { event.preventDefault(); rerun(""); }}>
+    {open !== null && <form className="run-again-form" onSubmit={event => { event.preventDefault(); rerun(open); }}>
       <label className="gate-instructions">
         <span>Instructions (optional)</span>
         <textarea className="field-control" rows={4} value={comment} onChange={event => setComment(event.target.value)} disabled={Boolean(busy)} />
       </label>
       <div className="run-again-buttons">
-        <Button type="submit" variant="default" size="sm" disabled={Boolean(busy)} aria-busy={busy === "full" || undefined}>
-          {busy === "full" ? "Starting" : "Run again"}
+        <Button type="submit" variant="default" size="sm" disabled={Boolean(busy)} aria-busy={Boolean(busy) || undefined}>
+          {busy ? "Starting" : open ? `Retry from ${open}` : "Run again"}
         </Button>
-        <Button type="button" variant="outline" size="sm" disabled={Boolean(busy)} onClick={() => { setOpen(false); setComment(""); setError(""); }}>Dismiss</Button>
+        <Button type="button" variant="outline" size="sm" disabled={Boolean(busy)} onClick={() => { setOpen(null); setComment(""); setError(""); }}>Dismiss</Button>
       </div>
     </form>}
     {error && <p className="form-error" role="alert">{error}</p>}
@@ -812,7 +817,8 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       nextExecutionStartedAt: grouped[idx + 1]?.runs[0]?.started_at || "",
     }))
     .reverse();
-  const retryStep = resumableStep(state, runs[runs.length - 1], presetSteps);
+  const latestRun = runs[runs.length - 1];
+  const retryStep = resumableStep(state, latestRun, presetSteps);
   const elapsedMillis = typeof figures?.elapsed === "number" && figures.elapsed > 0 ? figures.elapsed / 1e6 : 0;
   const totalElapsed = elapsedMillis > 0 ? formatDuration(elapsedMillis) : "";
   const totalCostUnknown = runs.some(run => (run.stages || []).some(stage => stage.cost_unknown));
@@ -834,7 +840,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       </div>
       <div className="job-actions">
         <State value={state} />
-        {canRun && finished && <RunAgain key={`${ticket.id}:${cancellationID}`} ticketID={ticket.id} step={retryStep} cancelled={ticket.state === "cancelled"} observedCancellationID={cancellationID} onDone={onChange} onSignedOut={onSignedOut} />}
+        {canRun && finished && <RunAgain key={`${ticket.id}:${cancellationID}:${latestRun?.id || ""}`} ticketID={ticket.id} step={retryStep} observedCheckpointRunID={latestRun?.id} cancelled={ticket.state === "cancelled"} observedCancellationID={cancellationID} onDone={onChange} onSignedOut={onSignedOut} />}
         {state === "failed" && !retryStep && <p>No safe checkpoint available for retry.</p>}
         {canRun && state === "failed" && <RetryAsNewJob ticketID={ticket.id} reason={failure} />}
         {canRun && canCancel && <CancelJob ticketID={ticket.id} onDone={onChange} onSignedOut={onSignedOut} />}

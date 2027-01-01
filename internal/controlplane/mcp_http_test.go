@@ -695,9 +695,17 @@ func TestMCPRerunJobAndGetStats(t *testing.T) {
 	}
 
 	// rerun_job starts a new queued attempt and clears stale merge_gate.
-	rerun := decodeMCPToolJSON[mcpJobDetail](t, f.mcpTool(t, runToken, "rerun_job", map[string]any{"job_id": started.ID}))
+	instructions := "Keep the existing behavior.\nAdd coverage."
+	rerun := decodeMCPToolJSON[mcpJobDetail](t, f.mcpTool(t, runToken, "rerun_job", map[string]any{"job_id": started.ID, "comment": instructions}))
 	if rerun.ID != started.ID || rerun.State != JobQueued || rerun.MergeGate != nil {
 		t.Fatalf("rerun = %+v", rerun)
+	}
+	if err := f.server.engine.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assigned, err := f.server.engine.Assign(t.Context(), "runner-1", []string{protocol.StepsHarness}, nil, false)
+	if err != nil || assigned == nil || !strings.Contains(assigned.Prompt, instructions) {
+		t.Fatalf("assigned = %+v, err = %v", assigned, err)
 	}
 
 	// Calling rerun_job while the job is active returns a tool error.

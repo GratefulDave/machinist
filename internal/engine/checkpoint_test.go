@@ -69,7 +69,7 @@ func TestEngineCheckpointAssignAndFullRerun(t *testing.T) {
 	}
 
 	// Resume from review -> Assign returns ResumeFromStep and saved Checkpoint.
-	if _, err := e.Store.RerunFromStep(t.Context(), ticket.ID, "alice", "review"); err != nil {
+	if _, err := e.Store.RerunFromStep(t.Context(), ticket.ID, "alice", "review", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.Tick(t.Context()); err != nil {

@@ -86,10 +86,15 @@ test("only failed cards get Retry as new job, and a permission rejection disable
 
 test("the New job form opens pre-filled from the failed job and starts nothing by itself", { timeout: 30000 }, async context => {
   const calls = [];
+  let submitted;
   const env = await setup(context, {
     url: "http://localhost/#/new?retry=t_fail",
     fetchImpl: async (url, options = {}) => {
       calls.push(`${options.method || "GET"} ${url}`);
+      if (url === "/machinist/run" && options.method === "POST") {
+        submitted = JSON.parse(options.body);
+        return reply(201, { id: "t_new" });
+      }
       if (url === "/api/v1/pipelines") return reply(200, { default: "ship", pipelines: [
         { name: "ship", steps: [{ name: "code", agents: [] }] },
         { name: "review", steps: [{ name: "code", agents: [] }] },
@@ -119,6 +124,18 @@ test("the New job form opens pre-filled from the failed job and starts nothing b
   );
   assert.match(document.querySelector(".page-warning").textContent, /Filled in from job t_fail/);
   assert.equal(calls.some(call => call.startsWith("POST")), false, "nothing is submitted");
+  const textarea = document.querySelector("#new-job-prompt");
+  const edited = `${textarea.value}\n\nKeep this behavior.\nAdd coverage.`;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set.call(textarea, edited);
+    textarea.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  await act(async () => document.querySelector(".new-job").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })));
+  assert.equal(submitted.prompt, edited);
+  assert.equal(submitted.vars.repo, "example/app");
+  assert.equal(submitted.base_branch, "develop");
+  assert.equal(submitted.harness, "codex");
+  assert.equal(submitted.model, "gpt-5");
 });
 
 test("the New job form says so when the retried job cannot be loaded", { timeout: 30000 }, async context => {

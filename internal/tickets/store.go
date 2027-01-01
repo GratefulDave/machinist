@@ -50,12 +50,12 @@ const (
 	RunTimedOut    = "timed_out"
 	RunInterrupted = "interrupted"
 
-	EntryRequest = "request"
-	EntryComment = "comment"
-	EntryReview  = "review"
-	EntryCI      = "ci"
-	EntryReport  = "report"
-	EntryMessage = "message"
+	EntryRequest      = "request"
+	EntryComment      = "comment"
+	EntryReview       = "review"
+	EntryCI           = "ci"
+	EntryReport       = "report"
+	EntryMessage      = "message"
 	EntryCancellation = "cancellation"
 
 	authorMachinist = "machinist"
@@ -1980,18 +1980,22 @@ var ErrStillWorking = errors.New("the job is still running")
 // as running. The request is logged as a comment from by, so the
 // next run sees it and the lost-runner count starts again.
 func (s *Store) Rerun(ctx context.Context, ticketID, by string) (Ticket, error) {
-	return s.reply(ctx, ticketID, by, TouchRerun, []Comment{{Body: "Run the job again."}}, "", nil)
+	return s.reply(ctx, ticketID, by, TouchRerun, []Comment{{Body: "Run the job again."}}, "", nil, "")
 }
 
 // RerunFromStep resumes a failed job from fromStep using the checkpoint saved
 // by its latest failed run. It returns ErrNoCheckpoint when the latest run has
 // no saved checkpoint, or ErrStillWorking when a run is still active.
-func (s *Store) RerunFromStep(ctx context.Context, ticketID, by, fromStep string) (Ticket, error) {
+func (s *Store) RerunFromStep(ctx context.Context, ticketID, by, fromStep, instructions, observedCheckpointRunID string) (Ticket, error) {
 	fromStep = strings.TrimSpace(fromStep)
 	if fromStep == "" {
 		return Ticket{}, ErrInvalidResumeStep
 	}
-	return s.reply(ctx, ticketID, by, TouchRerun, []Comment{{Body: fmt.Sprintf("Retry from step %s.", fromStep)}}, fromStep, nil)
+	comments := []Comment{{Body: fmt.Sprintf("Retry from step %s.", fromStep)}}
+	if strings.TrimSpace(instructions) != "" {
+		comments = append(comments, Comment{Body: instructions})
+	}
+	return s.reply(ctx, ticketID, by, TouchRerun, comments, fromStep, nil, observedCheckpointRunID)
 }
 
 // Comment is one comment to add to a ticket's log. Key, when set, is unique:
@@ -2005,7 +2009,7 @@ type Comment struct {
 // branch. The new run's prompt is the whole log, so it sees them. It returns
 // ErrStillWorking while any run of the ticket is queued or running.
 func (s *Store) Reply(ctx context.Context, ticketID, by string, comments []Comment) (Ticket, error) {
-	return s.reply(ctx, ticketID, by, TouchReply, comments, "", nil)
+	return s.reply(ctx, ticketID, by, TouchReply, comments, "", nil, "")
 }
 
 // RerunCancelled only reruns the cancellation observed by the caller.
@@ -2015,15 +2019,16 @@ func (s *Store) RerunCancelled(ctx context.Context, ticketID, by string, observe
 		kind = TouchRerun
 		comment = "Run the job again."
 	}
-	return s.reply(ctx, ticketID, by, kind, []Comment{{Body: comment}}, "", &observedCancellationID)
+	return s.reply(ctx, ticketID, by, kind, []Comment{{Body: comment}}, "", &observedCancellationID, "")
 }
 
 var ErrStaleCancelledRun = errors.New("the cancelled job has changed; refresh and try again")
+var ErrStaleCheckpoint = errors.New("the checkpoint has changed; refresh and try again")
 
 // reply runs a ticket again and records it as one human touch of kind. When
 // fromStep is non-empty, the next run resumes from the latest failed run's
 // saved checkpoint starting at fromStep.
-func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments []Comment, fromStep string, observedCancellationID *int64) (Ticket, error) {
+func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments []Comment, fromStep string, observedCancellationID *int64, observedCheckpointRunID string) (Ticket, error) {
 	var ticket Ticket
 	err := s.inTx(ctx, func(tx querier) error {
 		var err error
@@ -2073,6 +2078,9 @@ func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments [
 			checkpointRunID, checkpoint, err = latestCheckpoint(ctx, tx, ticketID)
 			if err != nil {
 				return err
+			}
+			if observedCheckpointRunID != "" && observedCheckpointRunID != checkpointRunID {
+				return ErrStaleCheckpoint
 			}
 			if fromStep != checkpoint.FailedStep {
 				return fmt.Errorf("%w: checkpoint retry must resume from failed step %q", ErrInvalidResumeStep, checkpoint.FailedStep)

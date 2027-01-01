@@ -42,7 +42,7 @@ func writeTicketError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, err)
 	case errors.Is(err, tickets.ErrNotFound):
 		writeError(w, http.StatusNotFound, err)
-	case errors.Is(err, tickets.ErrTicketEnded), errors.Is(err, tickets.ErrStillWorking), errors.Is(err, tickets.ErrStaleCancelledRun), errors.Is(err, tickets.ErrNotWaiting), errors.Is(err, errGateUnresumable):
+	case errors.Is(err, tickets.ErrTicketEnded), errors.Is(err, tickets.ErrStillWorking), errors.Is(err, tickets.ErrStaleCancelledRun), errors.Is(err, tickets.ErrStaleCheckpoint), errors.Is(err, tickets.ErrNotWaiting), errors.Is(err, errGateUnresumable):
 		writeError(w, http.StatusConflict, err)
 	default:
 		writeError(w, http.StatusInternalServerError, err)
@@ -585,9 +585,11 @@ func presetStepIndex(preset factory.Preset, name string) int {
 
 func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id, tokenName string) (tickets.Ticket, bool) {
 	var request struct {
-		FromStep     string  `json:"from_step"`
-		Comment      string  `json:"comment"`
-		CancellationID *int64 `json:"observed_cancellation_id"`
+		FromStep                string `json:"from_step"`
+		Comment                 string `json:"comment"`
+		CancellationID          *int64 `json:"observed_cancellation_id"`
+		ObservedCheckpointRunID string `json:"observed_checkpoint_run_id"`
+		PRNumber                *int   `json:"pr_number"`
 	}
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
@@ -598,8 +600,12 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 		}
 	}
 	fromStep := strings.TrimSpace(request.FromStep)
-	if fromStep != "" && (strings.TrimSpace(request.Comment) != "" || request.CancellationID != nil) {
-		writeError(w, http.StatusBadRequest, errors.New("instructions cannot be combined with a checkpoint retry"))
+	if fromStep != "" && request.PRNumber != nil {
+		writeError(w, http.StatusBadRequest, errors.New("PR number cannot be combined with a checkpoint retry"))
+		return tickets.Ticket{}, false
+	}
+	if fromStep != "" && request.CancellationID != nil {
+		writeError(w, http.StatusBadRequest, errors.New("cancellation ID cannot be combined with a checkpoint retry"))
 		return tickets.Ticket{}, false
 	}
 	if fromStep == "" {
@@ -652,7 +658,7 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 			}
 		}
 	}
-	ticket, err := s.store.RerunFromStep(r.Context(), id, tokenName, fromStep)
+	ticket, err := s.store.RerunFromStep(r.Context(), id, tokenName, fromStep, request.Comment, request.ObservedCheckpointRunID)
 	if err != nil {
 		writeTicketError(w, err)
 		return tickets.Ticket{}, false

@@ -223,6 +223,7 @@ var mcpTools = []mcpTool{
 			"type": "object",
 			"properties": map[string]any{
 				"job_id": map[string]any{"type": "string", "description": "Job ID to rerun (e.g. t_...)."},
+				"comment": map[string]any{"type": "string", "description": "Optional instructions for the next attempt."},
 			},
 			"required":             []string{"job_id"},
 			"additionalProperties": false,
@@ -1018,7 +1019,8 @@ func (s *Server) mcpDecideGate(r *http.Request, auth tickets.TokenAuth, raw []by
 
 func (s *Server) mcpRerunJob(r *http.Request, auth tickets.TokenAuth, raw []byte) (any, error) {
 	var args struct {
-		JobID string `json:"job_id"`
+		JobID   string `json:"job_id"`
+		Comment string `json:"comment"`
 	}
 	if err := decodeMCPArgs(raw, &args); err != nil {
 		return nil, err
@@ -1028,7 +1030,13 @@ func (s *Server) mcpRerunJob(r *http.Request, auth tickets.TokenAuth, raw []byte
 		return nil, errors.New("job_id is required")
 	}
 	ctx := r.Context()
-	ticket, err := s.store.Rerun(ctx, id, auth.Name)
+	var ticket tickets.Ticket
+	var err error
+	if strings.TrimSpace(args.Comment) != "" {
+		ticket, err = s.store.Reply(ctx, id, auth.Name, []tickets.Comment{{Body: args.Comment}})
+	} else {
+		ticket, err = s.store.Rerun(ctx, id, auth.Name)
+	}
 	if errors.Is(err, tickets.ErrNotFound) {
 		return nil, fmt.Errorf("job %q not found", id)
 	}

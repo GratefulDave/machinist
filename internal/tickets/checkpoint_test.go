@@ -84,7 +84,7 @@ func TestCheckpointPersistAndRerunFromStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, step := range []string{"implement", "publish"} {
-		if _, err := store.RerunFromStep(t.Context(), ticket.ID, "alice", step); !errors.Is(err, ErrInvalidResumeStep) {
+		if _, err := store.RerunFromStep(t.Context(), ticket.ID, "alice", step, "", ""); !errors.Is(err, ErrInvalidResumeStep) {
 			t.Fatalf("RerunFromStep(%q) = %v, want ErrInvalidResumeStep", step, err)
 		}
 	}
@@ -98,7 +98,7 @@ func TestCheckpointPersistAndRerunFromStep(t *testing.T) {
 	}
 
 	// Resume from review.
-	resumedTicket, err := store.RerunFromStep(t.Context(), ticket.ID, "alice", "review")
+	resumedTicket, err := store.RerunFromStep(t.Context(), ticket.ID, "alice", "review", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestCheckpointPersistAndRerunFromStep(t *testing.T) {
 		t.Fatalf("resumedTicket.State = %q", resumedTicket.State)
 	}
 	// Cannot rerun while working.
-	if _, err := store.RerunFromStep(t.Context(), ticket.ID, "alice", "review"); !errors.Is(err, ErrStillWorking) {
+	if _, err := store.RerunFromStep(t.Context(), ticket.ID, "alice", "review", "", ""); !errors.Is(err, ErrStillWorking) {
 		t.Fatalf("expected ErrStillWorking, got %v", err)
 	}
 
@@ -135,7 +135,7 @@ func TestCheckpointPersistAndRerunFromStep(t *testing.T) {
 	if _, _, err := store.LatestCheckpoint(t.Context(), ticket.ID); !errors.Is(err, ErrNoCheckpoint) {
 		t.Fatalf("expected ErrNoCheckpoint after succeeded run, got %v", err)
 	}
-	if _, err := store.RerunFromStep(t.Context(), ticket.ID, "alice", "review"); !errors.Is(err, ErrNoCheckpoint) {
+	if _, err := store.RerunFromStep(t.Context(), ticket.ID, "alice", "review", "", ""); !errors.Is(err, ErrNoCheckpoint) {
 		t.Fatalf("expected ErrNoCheckpoint on RerunFromStep after succeeded run, got %v", err)
 	}
 
@@ -189,7 +189,7 @@ func setupResumedRun(t *testing.T, store *Store, sourceKey string) (Ticket, Run,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.RerunFromStep(t.Context(), ticket.ID, "alice", "review"); err != nil {
+	if _, err := store.RerunFromStep(t.Context(), ticket.ID, "alice", "review", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	run2, err := store.QueueRun(t.Context(), ticket.ID, protocol.StepsHarness)

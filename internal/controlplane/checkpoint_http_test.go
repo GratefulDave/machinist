@@ -47,9 +47,20 @@ func TestCancelledRerunRequiresObservedAttempt(t *testing.T) {
 				if resp, body := f.call(t, http.MethodPost, path+"/cancel", f.token, nil); resp.StatusCode != http.StatusOK {
 					t.Fatalf("cancel = %d: %s", resp.StatusCode, body)
 				}
-				completion := protocol.Completion{State: tickets.RunSucceeded, Report: &protocol.Report{Outcome: "no_change"}}
-				if resp, body := f.call(t, http.MethodPost, "/api/v1/runs/"+runID+"/complete", f.token, completion); resp.StatusCode != http.StatusNoContent {
-					t.Fatalf("complete = %d: %s", resp.StatusCode, body)
+				resp, body := f.call(t, http.MethodGet, path, f.token, nil)
+				if resp.StatusCode != http.StatusOK {
+					t.Fatalf("detail = %d: %s", resp.StatusCode, body)
+				}
+				var detail struct {
+					Entries []tickets.Entry `json:"entries"`
+				}
+				if err := json.Unmarshal(body, &detail); err != nil {
+					t.Fatal(err)
+				}
+				for i := len(detail.Entries) - 1; i >= 0; i-- {
+					if detail.Entries[i].Kind == tickets.EntryCancellation {
+						return detail.Entries[i].ID
+					}
 				}
 				t.Fatal("missing cancellation marker")
 				return 0
@@ -62,12 +73,10 @@ func TestCancelledRerunRequiresObservedAttempt(t *testing.T) {
 			if resp, body := f.call(t, http.MethodPost, path+"/rerun", f.token, map[string]any{"observed_cancellation_id": firstID}); resp.StatusCode != http.StatusOK {
 				t.Fatalf("first rerun = %d: %s", resp.StatusCode, body)
 			}
-			if err := f.server.engine.Tick(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			second, err := f.server.engine.Assign(t.Context(), "runner-1", []string{protocol.StepsHarness}, nil, false)
-			if err != nil || second == nil {
-				t.Fatalf("second run = %+v, err = %v", second, err)
+			// Cancel before Tick queues a new run: the latest run is still the first one.
+			secondID := cancel()
+			if secondID == firstID {
+				t.Fatal("cancellation IDs reused")
 			}
 			_, before := f.call(t, http.MethodGet, path, f.token, nil)
 			if resp, body := f.call(t, http.MethodPost, path+"/rerun", f.token, map[string]any{"observed_cancellation_id": firstID, "comment": comment}); resp.StatusCode != http.StatusConflict {
@@ -198,14 +207,21 @@ func TestRerunFromStepHTTP(t *testing.T) {
 		{"nonexistent", "is not in pipeline"},
 		{"publish", "after failed step"},
 	} {
-		resp, body := f.call(t, http.MethodPost, rerunPath, f.token, map[string]string{"from_step": tc.step})
+		resp, body := f.call(t, http.MethodPost, rerunPath, f.token, map[string]string{"from_step": tc.step, "comment": "Must not be recorded"})
 		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), tc.want) {
 			t.Fatalf("from_step=%q: status=%d body=%s", tc.step, resp.StatusCode, body)
 		}
 	}
 
+	// PR targeting cannot be combined with checkpoint retry.
+	resp, body = f.call(t, http.MethodPost, rerunPath, f.token, map[string]any{"from_step": "review", "pr_number": 123, "comment": "Must not be recorded"})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("checkpoint retry with PR number: status=%d body=%s", resp.StatusCode, body)
+	}
+
 	// Valid from_step="review" succeeds and queues a resumed run carrying the checkpoint.
-	resp, body = f.call(t, http.MethodPost, rerunPath, f.token, map[string]string{"from_step": "review"})
+	instructions := "Keep the existing behavior.\n\nCover this case."
+	resp, body = f.call(t, http.MethodPost, rerunPath, f.token, map[string]string{"from_step": "review", "comment": instructions, "observed_checkpoint_run_id": run1.RunID})
 	if resp.StatusCode != http.StatusOK || decodeTicket(t, body).State != tickets.StateWorking {
 		t.Fatalf("rerun from_step status = %d: %s", resp.StatusCode, body)
 	}
@@ -222,6 +238,32 @@ func TestRerunFromStepHTTP(t *testing.T) {
 	}
 	if run2.ResumeFromStep != "review" || run2.Checkpoint == nil || string(run2.Checkpoint.Patch) != "patch-data" {
 		t.Fatalf("run2 = %+v", run2)
+	}
+	if !strings.Contains(run2.Prompt, instructions) || strings.Contains(run2.Prompt, "Must not be recorded") {
+		t.Fatalf("resumed prompt = %q", run2.Prompt)
+	}
+
+	// A newer failure at the same step must not accept instructions meant for run1.
+	if resp, body := f.call(t, http.MethodPost, "/api/v1/runs/"+run2.RunID+"/complete", f.token, completion); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("complete run2 status = %d: %s", resp.StatusCode, body)
+	}
+	resp, body = f.call(t, http.MethodPost, rerunPath, f.token, map[string]string{"from_step": "review", "comment": "Stale instructions", "observed_checkpoint_run_id": run1.RunID})
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("stale checkpoint retry: status=%d body=%s", resp.StatusCode, body)
+	}
+	resp, body = f.call(t, http.MethodPost, rerunPath, f.token, map[string]string{"from_step": "review", "observed_checkpoint_run_id": run2.RunID})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("current checkpoint retry: status=%d body=%s", resp.StatusCode, body)
+	}
+	if err := f.server.engine.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	run2, err = f.server.engine.Assign(t.Context(), "runner-1", []string{protocol.StepsHarness}, nil, false)
+	if err != nil || run2 == nil {
+		t.Fatalf("run3 = %+v, err = %v", run2, err)
+	}
+	if strings.Contains(run2.Prompt, "Stale instructions") {
+		t.Fatalf("stale instructions leaked into prompt: %q", run2.Prompt)
 	}
 
 	// Complete run2 as failed WITHOUT a checkpoint (e.g. checkout failed).
