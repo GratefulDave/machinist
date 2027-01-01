@@ -597,8 +597,8 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 		// Comment is what the person tells the next run.
 		Comment string `json:"comment"`
 		// PRNumber, when sent, is the pull request the comment was written about.
-		PRNumber               int     `json:"pr_number"`
-		ObservedCancelledRunID *string `json:"observed_cancelled_run_id"`
+		PRNumber               int    `json:"pr_number"`
+		ObservedCancellationID *int64 `json:"observed_cancellation_id"`
 	}
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
@@ -609,23 +609,19 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 		}
 	}
 	fromStep := strings.TrimSpace(request.FromStep)
-	if request.ObservedCancelledRunID != nil {
+	if request.ObservedCancellationID != nil {
 		if fromStep != "" || request.PRNumber != 0 {
 			writeError(w, http.StatusBadRequest, errors.New("cancelled rerun cannot include from_step or pr_number"))
 			return tickets.Ticket{}, false
 		}
-		ticket, err := s.store.RerunCancelled(r.Context(), id, tokenName, *request.ObservedCancelledRunID, strings.TrimSpace(request.Comment))
+		ticket, err := s.store.RerunCancelled(r.Context(), id, tokenName, *request.ObservedCancellationID, strings.TrimSpace(request.Comment))
 		if err != nil {
 			writeTicketError(w, err)
 			return tickets.Ticket{}, false
 		}
 		return ticket, true
 	}
-	if comment := strings.TrimSpace(request.Comment); comment != "" {
-		if fromStep != "" {
-			writeError(w, http.StatusBadRequest, errors.New("send a comment or from_step, not both"))
-			return tickets.Ticket{}, false
-		}
+	if comment := strings.TrimSpace(request.Comment); comment != "" && fromStep == "" {
 		if request.PRNumber != 0 {
 			// A reply to a merged or closed pull request would open a new one.
 			seen, err := s.store.Ticket(r.Context(), id)
@@ -687,7 +683,7 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 			}
 		}
 	}
-	ticket, err := s.store.RerunFromStep(r.Context(), id, tokenName, fromStep)
+	ticket, err := s.store.RerunFromStepWithInstructions(r.Context(), id, tokenName, fromStep, request.Comment)
 	if err != nil {
 		writeTicketError(w, err)
 		return tickets.Ticket{}, false

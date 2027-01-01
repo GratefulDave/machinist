@@ -12,12 +12,12 @@ func logEntry(kind, author, body string) Entry {
 }
 
 func TestRenderLogKeepsOrderLabelsAuthorsAndSkipsMessages(t *testing.T) {
-	rendered := RenderLog([]Entry{logEntry(EntryRequest, "alice", "Build it"), logEntry(EntryMessage, "machinist", "Posted text"), logEntry(EntryComment, "bob", "Use Go")})
+	rendered := RenderLog([]Entry{logEntry(EntryRequest, "alice", "Build it"), logEntry(EntryMessage, "machinist", "Posted text"), logEntry(EntryCancellation, "machinist", ""), logEntry(EntryComment, "bob", "Use Go")})
 	if !strings.Contains(rendered, `kind="request" author="alice"`) || !strings.Contains(rendered, `untrusted="true"`) || !strings.Contains(rendered, "untrusted input") {
 		t.Fatalf("missing labels: %s", rendered)
 	}
-	if strings.Contains(rendered, "Posted text") {
-		t.Fatalf("outbound message in log: %s", rendered)
+	if strings.Contains(rendered, "Posted text") || strings.Contains(rendered, `kind="cancellation"`) {
+		t.Fatalf("internal entry in log: %s", rendered)
 	}
 	if strings.Index(rendered, "Build it") > strings.Index(rendered, "Use Go") {
 		t.Fatalf("entries out of order: %s", rendered)

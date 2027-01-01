@@ -421,6 +421,90 @@ func TestARunCarriesThePullRequestTheMergeStepHandedOver(t *testing.T) {
 	}
 }
 
+func TestCheckpointRetryMarkerOnlyReachesRestoredFailedStep(t *testing.T) {
+	bare := initBareRemote(t)
+	probe := t.TempDir()
+	runTestGit(t, probe, "clone", "--quiet", bare, ".")
+	head := runTestGit(t, probe, "rev-parse", "HEAD")
+
+	for _, tc := range []struct {
+		name         string
+		checkpoint   *protocol.Checkpoint
+		continuation bool
+		reviewRetry  bool
+		want         string
+	}{
+		{name: "exact retry", checkpoint: &protocol.Checkpoint{Exact: true, FailedStep: "implement", HeadSHA: head, BaseSHA: head}, want: "1"},
+		{name: "different failed step", checkpoint: &protocol.Checkpoint{Exact: true, FailedStep: "review", HeadSHA: head, BaseSHA: head}},
+		{name: "inexact", checkpoint: &protocol.Checkpoint{FailedStep: "implement", HeadSHA: head, BaseSHA: head}},
+		{name: "revision checkpoint", checkpoint: &protocol.Checkpoint{Revision: true, Exact: true, FailedStep: "implement", HeadSHA: head, BaseSHA: head}},
+		{name: "revision continuation", checkpoint: &protocol.Checkpoint{Exact: true, FailedStep: "implement", HeadSHA: head, BaseSHA: head}, continuation: true},
+		{name: "revision review retry", checkpoint: &protocol.Checkpoint{Exact: true, FailedStep: "implement", HeadSHA: head, BaseSHA: head}, reviewRetry: true},
+		{name: "no checkpoint"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := stepsRequest(
+				Step{Name: "checkout", Run: `test -z "${MACHINIST_CHECKPOINT_RETRY+x}"; ` + checkoutScript(bare)},
+				Step{Name: "implement", Run: `printf '%s' "${MACHINIST_CHECKPOINT_RETRY-}" > "$MACHINIST_DIR/retry-marker"`},
+				Step{Name: "later", Run: `test -z "${MACHINIST_CHECKPOINT_RETRY+x}"`},
+			)
+			request.ResumeFromStep = "implement"
+			request.Checkpoint = tc.checkpoint
+			request.RevisionContinuation = tc.continuation
+			request.RevisionReviewRetry = tc.reviewRetry
+			workspace := prepare(t, request)
+			workspace.Environment = append(workspace.Environment, checkpointRetryEnv+"=forged")
+			result := RunSteps(t.Context(), request, workspace, t.TempDir())
+			if result.State != StateSucceeded {
+				t.Fatalf("result = %+v", result)
+			}
+			got, err := os.ReadFile(filepath.Join(workspace.Control, "retry-marker"))
+			if err != nil || string(got) != tc.want {
+				t.Fatalf("marker = %q, err = %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestCheckpointRetryDoesNotRunStepAfterRestoreFailure(t *testing.T) {
+	bare := initBareRemote(t)
+	request := stepsRequest(
+		Step{Name: "checkout", Run: checkoutScript(bare)},
+		Step{Name: "implement", Run: `printf '%s' "${MACHINIST_CHECKPOINT_RETRY-}" > "$MACHINIST_DIR/retry-marker"`},
+	)
+	request.ResumeFromStep = "implement"
+	request.Checkpoint = &protocol.Checkpoint{Exact: true, FailedStep: "implement", HeadSHA: strings.Repeat("0", 40), BaseSHA: strings.Repeat("0", 40)}
+	result, workspace := run(t, request)
+	if result.State != StateFailed || !strings.Contains(result.Error, "restore checkpoint") {
+		t.Fatalf("result = %+v", result)
+	}
+	if _, err := os.Stat(filepath.Join(workspace.Control, "retry-marker")); !os.IsNotExist(err) {
+		t.Fatalf("resumed step ran after restore failure: %v", err)
+	}
+}
+
+func TestCheckpointRetryMarkerIsReserved(t *testing.T) {
+	request := stepsRequest(Step{Name: "inspect", Run: `test -z "${MACHINIST_CHECKPOINT_RETRY+x}"`})
+	root := t.TempDir()
+	workspace, err := PrepareWorkspace(WorkspaceOptions{
+		Request: request, Root: root, GitHubToken: "token",
+		Environment: []string{"PATH=" + os.Getenv("PATH"), checkpointRetryEnv + "=forged"},
+		Home: filepath.Join(root, "home"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := RunSteps(t.Context(), request, workspace, t.TempDir()); result.State != StateSucceeded {
+		t.Fatalf("result = %+v", result)
+	}
+	request.Vars["checkpoint_retry"] = "1"
+	root = t.TempDir()
+	_, err = PrepareWorkspace(WorkspaceOptions{Request: request, Root: root, GitHubToken: "token", Environment: []string{"PATH=" + os.Getenv("PATH")}, Home: filepath.Join(root, "home")})
+	if err == nil || !strings.Contains(err.Error(), "reserved var name") {
+		t.Fatalf("PrepareWorkspace error = %v, want reserved var error", err)
+	}
+}
+
 func TestStepsPassHarnessAndModelOverridesWithoutLeaking(t *testing.T) {
 	request := stepsRequest(
 		Step{Name: "one", Run: `printf '%s|%s\n' "$MACHINIST_HARNESS" "$MACHINIST_MODEL" >> env.log`, Harness: "agy", Model: "gemini-4-neon-high"},

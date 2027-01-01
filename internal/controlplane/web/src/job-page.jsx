@@ -460,7 +460,7 @@ function Prompt({ text }) {
 }
 
 function History({ entries }) {
-  const shown = entries.filter(entry => entry.kind !== "request");
+  const shown = entries.filter(entry => entry.kind !== "request" && entry.kind !== "cancellation");
   if (!shown.length) return null;
   return <section className="panel history" aria-labelledby="job-history">
     <h2 id="job-history" className="label">History</h2>
@@ -492,17 +492,16 @@ export function resumableStep(state, latestRun, presetSteps = []) {
 
 // RunAgain starts the pipeline again from its first step, or resumes from a
 // failed step when a saved checkpoint is available.
-function RunAgain({ ticketID, step = "", cancelled = false, observedRunID = "", onDone, onSignedOut }) {
+function RunAgain({ ticketID, step = "", cancelled = false, observedCancellationID = 0, onDone, onSignedOut }) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(null);
   const [comment, setComment] = useState("");
   async function rerun(step = "") {
     setBusy(step ? "resume" : "full");
     setError("");
     try {
-      const options = step ? { method: "POST", body: { from_step: step } } :
-        cancelled ? { method: "POST", body: { comment, observed_cancelled_run_id: observedRunID } } : { method: "POST" };
+      const options = { method: "POST", body: { comment, ...(step ? { from_step: step } : {}), ...(cancelled ? { observed_cancellation_id: observedCancellationID } : {}) } };
       await api(`/api/v1/tickets/${encodeURIComponent(ticketID)}/rerun`, options);
       await onDone?.();
     } catch (failure) {
@@ -517,25 +516,25 @@ function RunAgain({ ticketID, step = "", cancelled = false, observedRunID = "", 
   }
   return <div className="run-again">
     <div className="run-again-buttons">
-      {step && <Button variant="default" size="sm" onClick={() => rerun(step)} disabled={Boolean(busy)} aria-busy={busy === "resume" || undefined}>
+      {step && open === null && <Button variant="default" size="sm" onClick={() => setOpen(step)} disabled={Boolean(busy)} aria-busy={busy === "resume" || undefined}>
         {busy === "resume" ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <Play className="size-3.5" aria-hidden="true" />}
         {busy === "resume" ? "Starting" : `Retry from ${step}`}
       </Button>}
-      {!open && <Button type="button" variant="outline" size="sm" onClick={() => cancelled ? setOpen(true) : rerun("")} disabled={Boolean(busy)} aria-busy={busy === "full" || undefined}>
+      {open === null && <Button type="button" variant="outline" size="sm" onClick={() => setOpen("")} disabled={Boolean(busy)} aria-busy={busy === "full" || undefined}>
         {busy === "full" ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <RotateCcw className="size-3.5" aria-hidden="true" />}
         {busy === "full" ? "Starting" : "Run again"}
       </Button>}
     </div>
-    {open && <form className="run-again-form" onSubmit={event => { event.preventDefault(); rerun(""); }}>
+    {open !== null && <form className="run-again-form" onSubmit={event => { event.preventDefault(); rerun(open); }}>
       <label className="gate-instructions">
         <span>Instructions (optional)</span>
         <textarea className="field-control" rows={4} value={comment} onChange={event => setComment(event.target.value)} disabled={Boolean(busy)} />
       </label>
       <div className="run-again-buttons">
-        <Button type="submit" variant="default" size="sm" disabled={Boolean(busy)} aria-busy={busy === "full" || undefined}>
-          {busy === "full" ? "Starting" : "Run again"}
+        <Button type="submit" variant="default" size="sm" disabled={Boolean(busy)} aria-busy={Boolean(busy) || undefined}>
+          {busy ? "Starting" : open ? `Retry from ${open}` : "Run again"}
         </Button>
-        <Button type="button" variant="outline" size="sm" disabled={Boolean(busy)} onClick={() => { setOpen(false); setComment(""); setError(""); }}>Dismiss</Button>
+        <Button type="button" variant="outline" size="sm" disabled={Boolean(busy)} onClick={() => { setOpen(null); setComment(""); setError(""); }}>Dismiss</Button>
       </div>
     </form>}
     {error && <p className="form-error" role="alert">{error}</p>}
@@ -1010,7 +1009,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       </div>
       <div className="job-actions">
         <State value={state} />
-        {canRun && finished && <RunAgain key={`${ticket.id}:${runs[runs.length - 1]?.id || ""}`} ticketID={ticket.id} step={retryStep} cancelled={ticket.state === "cancelled"} observedRunID={runs[runs.length - 1]?.id || ""} onDone={onChange} onSignedOut={onSignedOut} />}
+        {canRun && finished && <RunAgain key={`${ticket.id}:${entries.findLast(entry => entry.kind === "cancellation")?.id || entries[entries.length - 1]?.id || 0}`} ticketID={ticket.id} step={retryStep} cancelled={ticket.state === "cancelled"} observedCancellationID={entries.findLast(entry => entry.kind === "cancellation")?.id || entries[entries.length - 1]?.id || 0} onDone={onChange} onSignedOut={onSignedOut} />}
         {state === "failed" && !retryStep && <p>No safe checkpoint available for retry.</p>}
         {canRun && state === "failed" && <RetryAsNewJob ticketID={ticket.id} reason={failure} />}
         {canRun && canCancel && <CancelJob ticketID={ticket.id} onDone={onChange} onSignedOut={onSignedOut} />}

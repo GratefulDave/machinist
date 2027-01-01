@@ -245,8 +245,9 @@ test("cancelled jobs ask for optional multiline instructions before rerunning", 
   });
   const { JobView } = await server.ssrLoadModule("/src/job-page.jsx");
   let refreshed = 0;
-  const detail = { ticket: { ...ticket, state: "cancelled" }, runs: [{ id: "run_cancelled", status: "cancelled" }] };
+  const detail = { ticket: { ...ticket, state: "cancelled" }, entries: [{ id: 17, kind: "cancellation" }], runs: [{ id: "run_cancelled", status: "cancelled" }] };
   await act(async () => root.render(React.createElement(JobView, { detail, role: "member", onChange: () => { refreshed++; } })));
+  assert.equal(document.querySelector(".history"), null);
   const click = async button => act(async () => button.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
   const button = text => [...document.querySelectorAll(".run-again button")].find(element => element.textContent === text);
   await click(button("Run again"));
@@ -268,7 +269,7 @@ test("cancelled jobs ask for optional multiline instructions before rerunning", 
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, "/api/v1/tickets/t_1/rerun");
   assert.equal(calls[0].method, "POST");
-  assert.deepEqual(JSON.parse(calls[0].body), { comment: instructions, observed_cancelled_run_id: "run_cancelled" });
+  assert.deepEqual(JSON.parse(calls[0].body), { comment: instructions, observed_cancellation_id: 17 });
   assert.equal(refreshed, 1);
   await act(async () => {
     Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, "value").set.call(textarea, " \n ");
@@ -276,7 +277,7 @@ test("cancelled jobs ask for optional multiline instructions before rerunning", 
   });
   await click(button("Run again"));
   assert.equal(calls.length, 2);
-  assert.deepEqual(JSON.parse(calls[1].body), { comment: " \n ", observed_cancelled_run_id: "run_cancelled" });
+  assert.deepEqual(JSON.parse(calls[1].body), { comment: " \n ", observed_cancellation_id: 17 });
 });
 
 test("clicking Cancel on an active job posts to cancel and refreshes, or shows an error", { timeout: 30000 }, async context => {
@@ -393,6 +394,7 @@ test("JobPage stops polling on terminal jobs and restarts polling on Run again",
   const rerunButton = [...document.querySelectorAll(".job-actions button")].find(button => button.textContent.includes("Run again"));
   assert.ok(rerunButton, "expected Run again button on terminal job");
   await act(async () => rerunButton.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  await act(async () => document.querySelector(".run-again-form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
   assert.equal(rerunCalls, 1);
   assert.deepEqual(ticketRequests, ["working", "done", "working"]);
   assert.ok(pollTimers().length >= 1, "clicking Run again must restart 2s polling");
@@ -582,19 +584,25 @@ test("clicking Retry from <step> posts from_step to /rerun and refreshes", { tim
   const retryButton = [...document.querySelectorAll(".job-actions button")].find(button => button.textContent.includes("Retry from review"));
   assert.ok(retryButton, "expected Retry from review button");
   await act(async () => retryButton.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  assert.equal(calls.filter(call => call.method === "POST").length, 0);
+  assert.ok(document.querySelector(".run-again-form textarea"));
+  await act(async () => document.querySelector(".run-again-form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
   const rerunCall = calls.find(call => call.url === "/api/v1/tickets/t_1/rerun" && call.method === "POST");
   assert.ok(rerunCall, `calls = ${JSON.stringify(calls)}`);
-  assert.deepEqual(JSON.parse(rerunCall.body), { from_step: "review" });
+  assert.deepEqual(JSON.parse(rerunCall.body), { from_step: "review", comment: "" });
   assert.equal(refreshed, 1);
 
   assert.equal(document.querySelector(".job-actions select"), null, "no earlier retry point is offered");
   assert.ok(![...document.querySelectorAll(".job-actions button")].some(button => button.textContent.includes("Retry from implement")));
 
+  await act(async () => [...document.querySelectorAll(".run-again-form button")].find(button => button.textContent === "Dismiss").click());
   const fullButton = [...document.querySelectorAll(".job-actions button")].find(button => button.textContent.includes("Run again"));
   assert.ok(fullButton, "expected Run again button");
   await act(async () => fullButton.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  assert.equal(calls.filter(call => call.method === "POST").length, 1);
+  await act(async () => document.querySelector(".run-again-form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
   const fullCall = calls.filter(call => call.url === "/api/v1/tickets/t_1/rerun" && call.method === "POST")[1];
-  assert.equal(fullCall.body, undefined, "Run again must send no body");
+  assert.deepEqual(JSON.parse(fullCall.body), { comment: "" });
 });
 
 test("JobView displays non-empty job inputs under job facts and omits empty ones", { timeout: 30000 }, async context => {
@@ -1434,6 +1442,7 @@ test("JobPage handles SignedOutError in useRunsEvents, RunAgain, and CancelJob a
   const rerunBtn = [...document.querySelectorAll("button")].find(btn => btn.textContent.trim() === "Run again");
   assert.ok(rerunBtn);
   await act(async () => rerunBtn.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  await act(async () => document.querySelector(".run-again-form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
   for (let i = 0; i < 40 && signedOutCalls < 3; i++) {
     await act(() => new Promise(resolve => setTimeout(resolve, 20)));
   }

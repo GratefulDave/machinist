@@ -126,14 +126,14 @@ func TestRerunFromStepHTTP(t *testing.T) {
 		{"nonexistent", "is not in pipeline"},
 		{"publish", "after failed step"},
 	} {
-		resp, body := f.call(t, http.MethodPost, rerunPath, f.token, map[string]string{"from_step": tc.step})
+		resp, body := f.call(t, http.MethodPost, rerunPath, f.token, map[string]string{"from_step": tc.step, "comment": "must not be added"})
 		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), tc.want) {
 			t.Fatalf("from_step=%q: status=%d body=%s", tc.step, resp.StatusCode, body)
 		}
 	}
 
 	// Valid from_step="review" succeeds and queues a resumed run carrying the checkpoint.
-	resp, body = f.call(t, http.MethodPost, rerunPath, f.token, map[string]string{"from_step": "review"})
+	resp, body = f.call(t, http.MethodPost, rerunPath, f.token, map[string]string{"from_step": "review", "comment": "Check the tests.\nKeep the checkpoint."})
 	if resp.StatusCode != http.StatusOK || decodeTicket(t, body).State != tickets.StateWorking {
 		t.Fatalf("rerun from_step status = %d: %s", resp.StatusCode, body)
 	}
@@ -150,6 +150,9 @@ func TestRerunFromStepHTTP(t *testing.T) {
 	}
 	if run2.ResumeFromStep != "review" || run2.Checkpoint == nil || string(run2.Checkpoint.Patch) != "patch-data" {
 		t.Fatalf("run2 = %+v", run2)
+	}
+	if !strings.Contains(run2.Prompt, "Check the tests.\nKeep the checkpoint.") || strings.Contains(run2.Prompt, "must not be added") {
+		t.Fatalf("unexpected resumed prompt: %s", run2.Prompt)
 	}
 
 	// Complete run2 as failed WITHOUT a checkpoint (e.g. checkout failed).

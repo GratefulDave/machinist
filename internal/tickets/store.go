@@ -50,12 +50,13 @@ const (
 	RunTimedOut    = "timed_out"
 	RunInterrupted = "interrupted"
 
-	EntryRequest = "request"
-	EntryComment = "comment"
-	EntryReview  = "review"
-	EntryCI      = "ci"
-	EntryReport  = "report"
-	EntryMessage = "message"
+	EntryRequest      = "request"
+	EntryComment      = "comment"
+	EntryReview       = "review"
+	EntryCI           = "ci"
+	EntryReport       = "report"
+	EntryMessage      = "message"
+	EntryCancellation = "cancellation"
 
 	authorMachinist = "machinist"
 
@@ -2171,7 +2172,20 @@ func (s *Store) RerunFromStep(ctx context.Context, ticketID, by, fromStep string
 	if fromStep == "" {
 		return Ticket{}, ErrInvalidResumeStep
 	}
-	return s.reply(ctx, ticketID, by, TouchRerun, []Comment{{Body: fmt.Sprintf("Retry from step %s.", fromStep)}}, fromStep, nil)
+	return s.RerunFromStepWithInstructions(ctx, ticketID, by, fromStep, "")
+}
+
+// RerunFromStepWithInstructions adds optional instructions atomically with the checkpoint retry.
+func (s *Store) RerunFromStepWithInstructions(ctx context.Context, ticketID, by, fromStep, instructions string) (Ticket, error) {
+	fromStep = strings.TrimSpace(fromStep)
+	if fromStep == "" {
+		return Ticket{}, ErrInvalidResumeStep
+	}
+	comments := []Comment{{Body: fmt.Sprintf("Retry from step %s.", fromStep)}}
+	if instructions = strings.TrimSpace(instructions); instructions != "" {
+		comments = append(comments, Comment{Body: instructions})
+	}
+	return s.reply(ctx, ticketID, by, TouchRerun, comments, fromStep, nil)
 }
 
 // Comment is one comment to add to a ticket's log. Key, when set, is unique:
@@ -2227,31 +2241,31 @@ func (s *Store) Reply(ctx context.Context, ticketID, by string, comments []Comme
 var ErrStaleCancelledRun = errors.New("the cancelled run has changed; reload the job")
 
 // RerunCancelled starts the observed cancelled attempt again, optionally with instructions.
-func (s *Store) RerunCancelled(ctx context.Context, ticketID, by, observedRunID, comment string) (Ticket, error) {
+func (s *Store) RerunCancelled(ctx context.Context, ticketID, by string, observedCancellationID int64, comment string) (Ticket, error) {
 	kind := TouchReply
 	if comment == "" {
 		kind = TouchRerun
 		comment = "Run the job again."
 	}
-	return s.reply(ctx, ticketID, by, kind, []Comment{{Body: comment}}, "", &observedRunID)
+	return s.reply(ctx, ticketID, by, kind, []Comment{{Body: comment}}, "", &observedCancellationID)
 }
 
 // reply runs a ticket again and records it as one human touch of kind. When
 // fromStep is non-empty, the next run resumes from the latest failed run's
 // saved checkpoint starting at fromStep.
-func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments []Comment, fromStep string, observedRunID *string) (Ticket, error) {
+func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments []Comment, fromStep string, observedCancellationID *int64) (Ticket, error) {
 	var ticket Ticket
 	err := s.inTx(ctx, func(tx querier) error {
 		var err error
 		if ticket, err = s.loadTicketForUpdate(ctx, tx, ticketID); err != nil {
 			return err
 		}
-		if observedRunID != nil {
-			var latestRunID string
-			if err = tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT id FROM runs WHERE ticket_id=? ORDER BY seq DESC LIMIT 1),'')`, ticketID).Scan(&latestRunID); err != nil {
+		if observedCancellationID != nil {
+			var latestCancellationID int64
+			if err = tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT id FROM ticket_entries WHERE ticket_id=? AND kind=? ORDER BY id DESC LIMIT 1),(SELECT MAX(id) FROM ticket_entries WHERE ticket_id=?),0)`, ticketID, EntryCancellation, ticketID).Scan(&latestCancellationID); err != nil {
 				return err
 			}
-			if ticket.State != StateCancelled || latestRunID != *observedRunID {
+			if ticket.State != StateCancelled || latestCancellationID != *observedCancellationID {
 				return ErrStaleCancelledRun
 			}
 		}
@@ -2480,6 +2494,11 @@ func applyTransition(ctx context.Context, q querier, ticket Ticket, transition T
 	}
 	if transition.Message != "" {
 		if err := insertMessage(ctx, q, ticket, transition.Message, nil, now); err != nil {
+			return err
+		}
+	}
+	if transition.State == StateCancelled {
+		if err := insertEntry(ctx, q, ticket.ID, EntryCancellation, authorMachinist, "", nil, now); err != nil {
 			return err
 		}
 	}

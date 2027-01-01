@@ -228,9 +228,11 @@ func stepEnvironment(options WorkspaceOptions, workspace Workspace) ([]string, e
 	return environment, nil
 }
 
+const checkpointRetryEnv = "MACHINIST_CHECKPOINT_RETRY"
+
 func reservedStepIdentifier(name string) bool {
 	switch name {
-	case "MACHINIST_AGENT", "MACHINIST_JOB_ID", "MACHINIST_RUN_ID", "MACHINIST_PROCESS_OWNER", CloudLauncherEnv, CloudLeaseEnv, revisionContinuationEnv, revisionReviewRetryEnv:
+	case "MACHINIST_AGENT", "MACHINIST_JOB_ID", "MACHINIST_RUN_ID", "MACHINIST_PROCESS_OWNER", CloudLauncherEnv, CloudLeaseEnv, revisionContinuationEnv, revisionReviewRetryEnv, checkpointRetryEnv:
 		return true
 	default:
 		return false
@@ -400,7 +402,10 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 		beforeResult, _ := readControlFile(workspace.Control, "result.md")
 		stderr := &lastLine{}
 		stopWatching := watchAgents(workspace.Control, log)
-		result, err := runStep(ctx, request, step, workspace, dataDirectory, log, time.Until(deadline), stderr)
+		checkpointRetry := restored && index == resumeIdx && request.Checkpoint != nil &&
+			request.Checkpoint.Exact && !request.Checkpoint.Revision && request.Checkpoint.FailedStep == step.Name &&
+			!request.RevisionContinuation && !request.RevisionReviewRetry
+		result, err := runStep(ctx, request, step, workspace, dataDirectory, log, time.Until(deadline), stderr, checkpointRetry)
 		stopReplacing()
 		stopWatching()
 		if result.State == "" {
@@ -740,11 +745,12 @@ func keepTokenFresh(ctx context.Context, request RunRequest, workspace Workspace
 
 // stepOverrideEnvironment builds a step's environment from the workspace base,
 // replacing any inherited MACHINIST_HARNESS or MACHINIST_MODEL with the step's
-// own overrides (or omitting them when unset).
+// own overrides (or omitting them when unset). The checkpoint retry marker is
+// always removed here and may only be added for the restored step itself.
 func stepOverrideEnvironment(base []string, step Step) []string {
 	env := make([]string, 0, len(base)+2)
 	for _, entry := range base {
-		if strings.HasPrefix(entry, "MACHINIST_HARNESS=") || strings.HasPrefix(entry, "MACHINIST_MODEL=") {
+		if strings.HasPrefix(entry, "MACHINIST_HARNESS=") || strings.HasPrefix(entry, "MACHINIST_MODEL=") || strings.HasPrefix(entry, checkpointRetryEnv+"=") {
 			continue
 		}
 		env = append(env, entry)
@@ -758,7 +764,7 @@ func stepOverrideEnvironment(base []string, step Step) []string {
 	return env
 }
 
-func runStep(ctx context.Context, request RunRequest, step Step, workspace Workspace, dataDirectory string, log *eventLog, remaining time.Duration, stderr io.Writer) (Result, error) {
+func runStep(ctx context.Context, request RunRequest, step Step, workspace Workspace, dataDirectory string, log *eventLog, remaining time.Duration, stderr io.Writer, checkpointRetry bool) (Result, error) {
 	if remaining <= 0 {
 		return Result{State: StateTimedOut}, errors.New("the run timed out before this step started")
 	}
@@ -777,6 +783,9 @@ func runStep(ctx context.Context, request RunRequest, step Step, workspace Works
 		return Result{}, err
 	}
 	environment := stepOverrideEnvironment(workspace.Environment, step)
+	if checkpointRetry {
+		environment = append(environment, checkpointRetryEnv+"=1")
+	}
 	if step.RevisionGate && request.ResumeFromStep == step.Name {
 		switch {
 		case request.RevisionReviewRetry:

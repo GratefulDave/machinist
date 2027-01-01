@@ -1,7 +1,9 @@
 package controlplane
 
 import (
+	"encoding/json"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -43,34 +45,80 @@ func TestCancelledRerunRejectsStaleObservation(t *testing.T) {
 			f := newFixture(t)
 			ticket := f.assign(t, "stale-cancelled-rerun")
 			path := "/api/v1/tickets/" + ticket.ID
-			if resp, body := f.call(t, http.MethodPost, path+"/cancel", f.token, nil); resp.StatusCode != http.StatusOK {
-				t.Fatalf("cancel = %d: %s", resp.StatusCode, body)
-			}
-			request := map[string]string{"observed_cancelled_run_id": "", "comment": comment}
-			if resp, body := f.call(t, http.MethodPost, path+"/rerun", f.token, request); resp.StatusCode != http.StatusOK {
-				t.Fatalf("observed rerun = %d: %s", resp.StatusCode, body)
-			}
 			if err := f.server.engine.Tick(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			run, err := f.server.engine.Assign(t.Context(), "runner-1", []string{protocol.StepsHarness}, nil, false)
-			if err != nil || run == nil {
-				t.Fatalf("run = %+v, err = %v", run, err)
+			cancel := func() {
+				t.Helper()
+				if resp, body := f.call(t, http.MethodPost, path+"/cancel", f.token, nil); resp.StatusCode != http.StatusOK {
+					t.Fatalf("cancel = %d: %s", resp.StatusCode, body)
+				}
 			}
-			if resp, body := f.call(t, http.MethodPost, "/api/v1/runs/"+run.RunID+"/complete", f.token, protocol.Completion{State: tickets.RunFailed, Error: "no"}); resp.StatusCode != http.StatusNoContent {
-				t.Fatalf("complete = %d: %s", resp.StatusCode, body)
+			generation := func() int64 {
+				t.Helper()
+				resp, body := f.call(t, http.MethodGet, path, f.token, nil)
+				if resp.StatusCode != http.StatusOK {
+					t.Fatalf("detail = %d: %s", resp.StatusCode, body)
+				}
+				var detail struct {
+					Entries []tickets.Entry `json:"entries"`
+				}
+				if err := json.Unmarshal(body, &detail); err != nil {
+					t.Fatal(err)
+				}
+				for i := len(detail.Entries) - 1; i >= 0; i-- {
+					if detail.Entries[i].Kind == tickets.EntryCancellation {
+						return detail.Entries[i].ID
+					}
+				}
+				t.Fatal("missing cancellation generation")
+				return 0
+			}
+			cancel()
+			first := generation()
+			request := map[string]any{"observed_cancellation_id": first, "comment": comment}
+			if resp, body := f.call(t, http.MethodPost, path+"/rerun", f.token, request); resp.StatusCode != http.StatusOK {
+				t.Fatalf("observed rerun = %d: %s", resp.StatusCode, body)
+			}
+			// No Tick: the latest run is still the same cancelled run.
+			cancel()
+			second := generation()
+			if first == second {
+				t.Fatal("cancellation generation did not change")
+			}
+			beforeTicket, err := f.server.store.Ticket(t.Context(), ticket.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			beforeEntries, err := f.server.store.Entries(t.Context(), ticket.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			beforeRuns, err := f.server.store.Runs(t.Context(), ticket.ID)
+			if err != nil {
+				t.Fatal(err)
 			}
 			if resp, body := f.call(t, http.MethodPost, path+"/rerun", f.token, request); resp.StatusCode != http.StatusConflict {
 				t.Fatalf("stale rerun = %d: %s", resp.StatusCode, body)
 			}
-			if resp, body := f.call(t, http.MethodPost, path+"/rerun", f.token, nil); resp.StatusCode != http.StatusOK {
-				t.Fatalf("normal rerun = %d: %s", resp.StatusCode, body)
+			afterTicket, err := f.server.store.Ticket(t.Context(), ticket.ID)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if resp, body := f.call(t, http.MethodPost, path+"/cancel", f.token, nil); resp.StatusCode != http.StatusOK {
-				t.Fatalf("second cancel = %d: %s", resp.StatusCode, body)
+			afterEntries, err := f.server.store.Entries(t.Context(), ticket.ID)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if resp, body := f.call(t, http.MethodPost, path+"/rerun", f.token, request); resp.StatusCode != http.StatusConflict {
-				t.Fatalf("stale cancelled attempt = %d: %s", resp.StatusCode, body)
+			afterRuns, err := f.server.store.Runs(t.Context(), ticket.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(beforeTicket, afterTicket) || !reflect.DeepEqual(beforeEntries, afterEntries) || !reflect.DeepEqual(beforeRuns, afterRuns) {
+				t.Fatal("stale request changed ticket, entries, or runs")
+			}
+			request["observed_cancellation_id"] = second
+			if resp, body := f.call(t, http.MethodPost, path+"/rerun", f.token, request); resp.StatusCode != http.StatusOK {
+				t.Fatalf("fresh rerun = %d: %s", resp.StatusCode, body)
 			}
 		})
 	}
