@@ -9,7 +9,7 @@ import { State, relativeTime, useNow } from "./display.jsx";
 import {
   boardColumns, boardDoneLimit, boardOf, filterJobs, formatDuration, jobState, listPageSize,
   mergeGateRisk, newestFirst, normalizeRepos, orderSources, paginationOf, quickCounts, quickFilters,
-  repoFilterLabel, reposOf, runningJobs, sourceLabel, sourcesOf, ticketsPath,
+  repoFilterLabel, reposOf, runningJobs, sourceLabel, sourcesOf, supersededRetryIDs, ticketsPath,
 } from "./jobs.js";
 import { CILine } from "./ci-line.jsx";
 import { CardQuestion } from "./decision.jsx";
@@ -227,7 +227,7 @@ export function RepoFilter({ repos, selected, onChange }) {
 
 // JobFilters are the quick filters by state and the filters by source and
 // repository. Each quick filter counts the jobs it would show.
-function JobFilters({ counts, sources, source, repos, selectedRepos, quick, onSource, onRepos, onQuick }) {
+function JobFilters({ counts, sources, source, repos, selectedRepos, quick, includeRetried, hiddenRetried = 0, onSource, onRepos, onQuick, onIncludeRetried }) {
   const options = orderSources(source ? [...sources, source] : sources);
   return <div className="job-filters">
     <div className="quick-filters" role="group" aria-label="Show jobs that are">
@@ -236,6 +236,14 @@ function JobFilters({ counts, sources, source, repos, selectedRepos, quick, onSo
         {label}<span className="filter-chip-count">{counts[key] ?? 0}</span>
       </button>)}
     </div>
+    <button
+      type="button"
+      className="filter-chip retried-toggle"
+      aria-pressed={includeRetried}
+      onClick={() => onIncludeRetried(!includeRetried)}
+    >
+      Show retried{hiddenRetried > 0 && <span className="filter-chip-count">{hiddenRetried}</span>}
+    </button>
     <div className="job-select-filters">
       <RepoFilter repos={repos} selected={selectedRepos} onChange={onRepos} />
       <Select className="source-filter" value={source} onChange={onSource} aria-label="Source">
@@ -351,8 +359,9 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
   const [source, setSource] = useState("");
   const [repos, setRepos] = useState(savedRepos);
   const [quick, setQuick] = useState("");
+  const [includeRetried, setIncludeRetried] = useState(false);
   const [page, setPage] = useState(0);
-  const [fetched, setFetched] = useState({ queryKey: "", view: null, tickets: [], total: 0, offset: 0, hasMore: false, doneTotal: null, counts: null, sources: null, repos: null });
+  const [fetched, setFetched] = useState({ queryKey: "", view: null, tickets: [], total: 0, offset: 0, hasMore: false, doneTotal: null, counts: null, hiddenRetried: 0, sources: null, repos: null });
   const [latestRepos, setLatestRepos] = useState(null);
   const [fetchedLoaded, setFetchedLoaded] = useState(false);
   const [fetchedError, setFetchedError] = useState("");
@@ -364,7 +373,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
   const fetchedLoadedRef = useRef(false);
   const viewCacheRef = useRef(new Map());
 
-  const queryKey = `${view}|${source}|${JSON.stringify(repos)}|${quick}|${page}|${pageSize}`;
+  const queryKey = `${view}|${source}|${JSON.stringify(repos)}|${quick}|${includeRetried ? 1 : 0}|${page}|${pageSize}`;
 
   const retryFetch = useCallback(async () => {
     if (!loaderRef.current) return;
@@ -381,7 +390,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
     let stopped = false;
     let timer;
     let initialDone = false;
-    const path = ticketsPath({ view, source, repos, quick, page, pageSize, doneLimit: boardDoneLimit });
+    const path = ticketsPath({ view, source, repos, quick, page, pageSize, doneLimit: boardDoneLimit, includeRetried });
     const cached = viewCacheRef.current.get(queryKey);
     if (cached) setFetched(cached);
     if (fetchedLoadedRef.current) setRefreshing(true);
@@ -410,6 +419,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
             hasMore: typeof data.has_more === "boolean" ? data.has_more : offset + list.length < total,
             doneTotal: typeof data.done_total === "number" ? data.done_total : null,
             counts: data.counts || null,
+            hiddenRetried: typeof data.hidden_retried === "number" ? data.hidden_retried : 0,
             running: Array.isArray(data.running) ? data.running : [],
             sources: Array.isArray(data.sources) ? data.sources : null,
             repos: Array.isArray(data.repos) ? data.repos : null,
@@ -434,7 +444,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
     };
     load();
     return () => { stopped = true; loaderRef.current = null; loader.cancel(); window.clearTimeout(timer); };
-  }, [controlled, queryKey, view, source, repos, quick, page, pageSize]);
+  }, [controlled, queryKey, view, source, repos, quick, includeRetried, page, pageSize]);
 
   const progress = runningJobs(runners);
   let running = new Set(progress.keys());
@@ -467,6 +477,11 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
     if (next === "failed") setView("list");
   }
 
+  function changeIncludeRetried(next) {
+    setIncludeRetried(Boolean(next));
+    setPage(0);
+  }
+
   function goToPage(next) {
     const maxPage = Math.max(0, pagination.totalPages - 1);
     setPage(Math.min(maxPage, Math.max(0, next)));
@@ -481,6 +496,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
   const showRefreshing = !controlled && isLoaded && refreshing;
 
   let counts;
+  let hiddenRetried = 0;
   let sources;
   let knownRepos;
   let boardTickets;
@@ -491,10 +507,12 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
 
   if (controlled) {
     const all = tickets;
-    counts = quickCounts(all, source, running, repos);
-    sources = sourcesOf(filterJobs(all, { repos }, running));
+    const allHidden = supersededRetryIDs(all);
+    hiddenRetried = filterJobs(all, { source, repos, includeRetried: true }, running).filter(ticket => allHidden.has(ticket.id)).length;
+    counts = quickCounts(all, source, running, repos, { includeRetried });
+    sources = sourcesOf(filterJobs(all, { repos, includeRetried: true }, running));
     knownRepos = reposOf(all);
-    const shown = filterJobs(all, { source, repos, quick }, running);
+    const shown = filterJobs(all, { source, repos, quick, includeRetried }, running);
     boardTickets = shown;
     boardDoneTotal = undefined;
     const ordered = newestFirst(shown);
@@ -509,7 +527,8 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
     const activeList = activeFetched.tickets;
     // The server's runs say what runs; a runner may not be listed yet.
     running = new Set([...running, ...(activeFetched.running || [])]);
-    counts = activeFetched.counts || quickCounts(activeList, source, running);
+    counts = activeFetched.counts || quickCounts(activeList, source, running, repos, { includeRetried });
+    hiddenRetried = activeFetched.hiddenRetried || 0;
     sources = activeFetched.sources || sourcesOf(activeList);
     knownRepos = latestRepos ?? (activeFetched.repos ? normalizeRepos(activeFetched.repos) : reposOf(activeList));
     // The board also gets the pull requests that only wait for CI.
@@ -527,7 +546,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
     const totalFromCounts = activeFetched.counts
       ? Object.values(activeFetched.counts).reduce((sum, n) => sum + (n || 0), 0)
       : 0;
-    hasAnyJobs = Boolean(source || quick || repos.length) || activeFetched.total > 0 || activeList.length > 0 || totalFromCounts > 0 || sources.length > 0;
+    hasAnyJobs = Boolean(source || quick || repos.length || includeRetried) || activeFetched.total > 0 || activeList.length > 0 || totalFromCounts > 0 || hiddenRetried > 0 || sources.length > 0;
   }
 
   // A saved repo that no longer has jobs is dropped, so it cannot hide every job.
@@ -558,7 +577,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
     {pageError && <ErrorBanner message={pageError} onRetry={controlled ? onRetry : retryFetch} retrying={retrying} />}
     {coldLoading && <JobsSkeleton view={view} />}
     {isLoaded && !hasAnyJobs && !pageError && <JobsEmpty canRun={canRun} />}
-    {isLoaded && hasAnyJobs && <JobFilters counts={counts} sources={sources} source={source} repos={knownRepos} selectedRepos={repos} quick={quick} onSource={changeSource} onRepos={changeRepos} onQuick={changeQuick} />}
+    {isLoaded && hasAnyJobs && <JobFilters counts={counts} sources={sources} source={source} repos={knownRepos} selectedRepos={repos} quick={quick} includeRetried={includeRetried} hiddenRetried={hiddenRetried} onSource={changeSource} onRepos={changeRepos} onQuick={changeQuick} onIncludeRetried={changeIncludeRetried} />}
     {isLoaded && <div className="page-updating" data-refreshing={showRefreshing || undefined}>
       {hasAnyJobs && shownCount === 0 && <p className="empty">No jobs match these filters. <button type="button" className="link-button" onClick={() => { changeSource(""); changeRepos([]); changeQuick(""); }}>Show all jobs</button></p>}
       {shownCount > 0 && (view === "board"

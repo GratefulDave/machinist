@@ -434,7 +434,7 @@ func (s *Store) RenewScorerLease(ctx context.Context, id string, leaseUntil time
 			return ErrRunNotActive
 		}
 		var parentExists int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE id=?`, obs.TicketID).Scan(&parentExists); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE id=? AND deleted_at IS NULL`, obs.TicketID).Scan(&parentExists); err != nil {
 			return err
 		}
 		cancel = obs.CancelRequested || parentExists == 0

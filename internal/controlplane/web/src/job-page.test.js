@@ -696,6 +696,7 @@ test("admin two-step Delete calls DELETE /api/v1/tickets/{id} and navigates to #
   await act(async () => deleteButton().dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
   assert.ok(confirmButton(), "expected Confirm delete button");
   assert.ok(cancelConfirmButton(), "expected Cancel confirmation button");
+  assert.match(document.querySelector(".delete-job-note").textContent, /cost and metrics history are kept/i);
   assert.equal(calls.filter(call => call.method === "DELETE").length, 0);
 
   // Dismissing confirmation hides Confirm delete without sending DELETE.
@@ -717,6 +718,28 @@ test("admin two-step Delete calls DELETE /api/v1/tickets/{id} and navigates to #
   await act(async () => confirmButton().dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
   assert.equal(calls.filter(call => call.url === "/api/v1/tickets/t_1" && call.method === "DELETE").length, 2);
   assert.equal(window.location.hash, "#/jobs");
+});
+
+test("JobView renders Retried from and Retried as cross-links", { timeout: 30000 }, async context => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  context.after(() => server.close());
+  const { JobView } = await server.ssrLoadModule("/src/job-page.jsx");
+  const baseTicket = { id: "t_mid", title: "Mid", repo: "o/r", agent: "coding", state: "failed", created_by: "alice", created_at: "2026-11-29T10:00:00Z", updated_at: "2026-11-29T10:00:00Z", retried_from_ticket_id: "t_orig" };
+
+  const live = new JSDOM(renderToStaticMarkup(React.createElement(JobView, { detail: {
+    ticket: baseTicket,
+    retried_from: { id: "t_orig", title: "Orig", state: "failed" },
+    retried_as: [{ id: "t_next", title: "Next", state: "done" }],
+  } }))).window.document;
+  assert.equal(live.querySelector(".job-retry-link[href='#/jobs/t_orig']")?.textContent, "t_orig");
+  assert.equal(live.querySelector(".job-retry-link[href='#/jobs/t_next']")?.textContent, "t_next");
+
+  const deleted = new JSDOM(renderToStaticMarkup(React.createElement(JobView, { detail: {
+    ticket: baseTicket,
+    retried_from: { id: "t_orig", deleted: true },
+  } }))).window.document;
+  assert.equal(deleted.querySelector("a[href='#/jobs/t_orig']"), null);
+  assert.match(deleted.querySelector(".job-retry-deleted").textContent, /t_orig \(deleted\)/);
 });
 
 test("waiting job renders Gate panel with escaped <pre> details, timing, waiting pipeline step, totals, and viewer hiding", { timeout: 30000 }, async context => {

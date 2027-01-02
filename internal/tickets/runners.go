@@ -139,7 +139,7 @@ func (s *Store) Fleet(ctx context.Context) ([]Runner, Queue, error) {
 	rows, err := s.q().QueryContext(ctx, `SELECT r.runner,r.id,r.ticket_id,t.title,t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),r.kind,
   CASE WHEN r.kind='agent' THEN '' ELSE r.reviewer END,r.started_at,
   COALESCE(p.step,''),p.step_started_at,COALESCE(p.action,'')
-  FROM runs r JOIN tickets t ON t.id=r.ticket_id LEFT JOIN run_progress p ON p.run=r.id WHERE r.status=? ORDER BY r.started_at`, RunRunning)
+  FROM runs r JOIN tickets t ON t.id=r.ticket_id LEFT JOIN run_progress p ON p.run=r.id WHERE r.status=? AND t.deleted_at IS NULL ORDER BY r.started_at`, RunRunning)
 	if err != nil {
 		return nil, Queue{}, err
 	}
@@ -188,7 +188,7 @@ type QueuedSpec struct {
 // QueuedSpecs counts the agent runs no runner has taken yet by preset and
 // ticket-level harness/model/runs_on overrides, and by what claims them.
 func (s *Store) QueuedSpecs(ctx context.Context) ([]QueuedSpec, error) {
-	rows, err := s.q().QueryContext(ctx, `SELECT t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),COALESCE(t.runs_on,''),r.harness,COUNT(*) FROM runs r JOIN tickets t ON t.id=r.ticket_id WHERE r.status=? AND r.kind=? GROUP BY t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),COALESCE(t.runs_on,''),r.harness`, RunQueued, RunKindAgent)
+	rows, err := s.q().QueryContext(ctx, `SELECT t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),COALESCE(t.runs_on,''),r.harness,COUNT(*) FROM runs r JOIN tickets t ON t.id=r.ticket_id WHERE r.status=? AND r.kind=? AND t.deleted_at IS NULL GROUP BY t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),COALESCE(t.runs_on,''),r.harness`, RunQueued, RunKindAgent)
 	if err != nil {
 		return nil, err
 	}

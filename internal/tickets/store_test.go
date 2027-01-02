@@ -1778,24 +1778,42 @@ func TestDeleteTicketRemovesAllRelatedRows(t *testing.T) {
 			if err := store.DeleteTicket(ctx, victim.ID); err != nil {
 				t.Fatalf("DeleteTicket(%s): %v", state, err)
 			}
+			if err := store.DeleteTicket(ctx, victim.ID); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("second DeleteTicket(%s) = %v, want ErrNotFound", state, err)
+			}
 
 			if _, err := store.Ticket(ctx, victim.ID); !errors.Is(err, ErrNotFound) {
 				t.Fatalf("deleted ticket lookup = %v, want ErrNotFound", err)
+			}
+			// Soft-delete marks deleted_at and preserves metrics rows while clearing source_key.
+			if n := count(t, store, `SELECT COUNT(*) FROM tickets WHERE id=? AND deleted_at IS NOT NULL`, victim.ID); n != 1 {
+				t.Fatalf("tickets missing soft-deleted row for %s", victim.ID)
+			}
+			if n := count(t, store, `SELECT COUNT(*) FROM ticket_entries WHERE ticket_id=? AND source_key IS NOT NULL`, victim.ID); n != 0 {
+				t.Fatalf("ticket_entries still has %d non-null source_key rows for deleted ticket", n)
 			}
 			for _, check := range []struct {
 				name, query string
 				arg         any
 			}{
-				{"tickets", `SELECT COUNT(*) FROM tickets WHERE id=?`, victim.ID},
 				{"runs", `SELECT COUNT(*) FROM runs WHERE ticket_id=?`, victim.ID},
+				{"run_stages", `SELECT COUNT(*) FROM run_stages WHERE run=?`, victimRunID},
+				{"ticket_entries", `SELECT COUNT(*) FROM ticket_entries WHERE ticket_id=?`, victim.ID},
+				{"human_touches", `SELECT COUNT(*) FROM human_touches WHERE ticket_id=?`, victim.ID},
+			} {
+				if n := count(t, store, check.query, check.arg); n == 0 {
+					t.Fatalf("%s lost metrics rows for soft-deleted ticket", check.name)
+				}
+			}
+			for _, check := range []struct {
+				name, query string
+				arg         any
+			}{
 				{"run_activity_events", `SELECT COUNT(*) FROM run_activity_events WHERE run=?`, victimRunID},
 				{"run_progress", `SELECT COUNT(*) FROM run_progress WHERE run=?`, victimRunID},
-				{"run_stages", `SELECT COUNT(*) FROM run_stages WHERE run=?`, victimRunID},
 				{"run_patches", `SELECT COUNT(*) FROM run_patches WHERE run=?`, victimRunID},
 				{"run_checkpoints", `SELECT COUNT(*) FROM run_checkpoints WHERE run=?`, victimCheckpointRunID},
-				{"ticket_entries", `SELECT COUNT(*) FROM ticket_entries WHERE ticket_id=?`, victim.ID},
 				{"tracker_reports", `SELECT COUNT(*) FROM tracker_reports WHERE ticket_id=?`, victim.ID},
-				{"human_touches", `SELECT COUNT(*) FROM human_touches WHERE ticket_id=?`, victim.ID},
 			} {
 				if n := count(t, store, check.query, check.arg); n != 0 {
 					t.Fatalf("%s still has %d rows for deleted ticket", check.name, n)
@@ -2176,5 +2194,310 @@ func TestListTicketsPageAsksOwnerLeavesOutCIWaiting(t *testing.T) {
 	page, err := store.ListTicketsPage(t.Context(), TicketFilter{States: []string{StatePRReady, StateWaiting}, AsksOwner: true, Limit: 1})
 	if err != nil || page.Total != 1 || page.HasMore || len(page.Tickets) != 1 || page.Tickets[0].ID != asks || page.Counts.NeedsPerson != 1 {
 		t.Fatalf("page = %+v, err = %v", page, err)
+	}
+}
+
+func TestSoftDeletePreservesStatsAndFreesConstraints(t *testing.T) {
+	store := openStore(t)
+	ctx := t.Context()
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	store.SetClock(func() time.Time { return now })
+
+	// Create a failed ticket with cost/tokens/duration and an issue number.
+	failedReq := request("softdel:failed")
+	failedReq.IssueNumber = 42
+	failedTk, created, err := store.CreateTicket(ctx, failedReq)
+	if err != nil || !created {
+		t.Fatalf("create failedTk: %v %v", created, err)
+	}
+	failedClaim := claimRun(t, store, failedTk)
+	now = now.Add(2 * time.Minute)
+	tokens := int64(1500)
+	cost := 1.25
+	if _, _, err := store.CompleteRun(ctx, RunCompletion{
+		RunID:  failedClaim.Run.ID,
+		Status: RunFailed,
+		Tokens: &tokens,
+		Cost:   &cost,
+		Stages: []protocol.StageResult{{Name: "implement", Kind: "agent", State: RunFailed, Tokens: &tokens, Cost: &cost, DurationMillis: 120000}},
+	}, completeTo(StateFailed)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create a merged ticket with cost/tokens/duration.
+	mergedTk := createTicket(t, store, "softdel:merged")
+	mergedClaim := claimRun(t, store, mergedTk)
+	now = now.Add(3 * time.Minute)
+	mergedTokens := int64(2500)
+	mergedCost := 2.75
+	if _, _, err := store.CompleteRun(ctx, RunCompletion{
+		RunID:  mergedClaim.Run.ID,
+		Status: RunSucceeded,
+		Tokens: &mergedTokens,
+		Cost:   &mergedCost,
+		Stages: []protocol.StageResult{{Name: "implement", Kind: "agent", State: RunSucceeded, Tokens: &mergedTokens, Cost: &mergedCost, DurationMillis: 180000}},
+	}, func(Ticket, string) Transition {
+		return Transition{State: StateDone, PRNumber: 77, MergedAt: &now}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	beforeStats, err := store.Stats(ctx, 14, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Soft-delete both tickets.
+	if err := store.DeleteTicket(ctx, failedTk.ID); err != nil {
+		t.Fatalf("DeleteTicket(failed): %v", err)
+	}
+	if err := store.DeleteTicket(ctx, mergedTk.ID); err != nil {
+		t.Fatalf("DeleteTicket(merged): %v", err)
+	}
+	if err := store.DeleteTicket(ctx, failedTk.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("repeat DeleteTicket = %v, want ErrNotFound", err)
+	}
+
+	// Hidden from normal ticket listing, detail, counts, PRs, tracker, and figures.
+	page, err := store.ListTicketsPage(ctx, TicketFilter{IncludeRetried: true})
+	if err != nil || page.Total != 0 || len(page.Tickets) != 0 || page.Counts.Failed != 0 || page.Counts.Done != 0 {
+		t.Fatalf("ListTicketsPage after soft-delete = %+v, err = %v", page, err)
+	}
+	board, err := store.ListBoardTickets(ctx, TicketFilter{}, 20)
+	if err != nil || board.Total != 0 || len(board.Tickets) != 0 {
+		t.Fatalf("ListBoardTickets after soft-delete = %+v, err = %v", board, err)
+	}
+	if _, err := store.Ticket(ctx, failedTk.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Ticket after soft-delete = %v, want ErrNotFound", err)
+	}
+	if _, err := store.TicketFigures(ctx, failedTk.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("TicketFigures after soft-delete = %v, want ErrNotFound", err)
+	}
+	if openPRs, err := store.TicketsWithOpenPRs(ctx); err != nil || len(openPRs) != 0 {
+		t.Fatalf("TicketsWithOpenPRs = %+v, err = %v", openPRs, err)
+	}
+	if jobs, err := store.TrackerJobs(ctx, "api"); err != nil || len(jobs) != 0 {
+		t.Fatalf("TrackerJobs = %+v, err = %v", jobs, err)
+	}
+	if msgs, err := store.UnpostedMessages(ctx); err != nil || len(msgs) != 0 {
+		t.Fatalf("UnpostedMessages = %+v, err = %v", msgs, err)
+	}
+
+	// Dashboard Stats preserves all cost, token, duration, and merged job metrics.
+	afterStats, err := store.Stats(ctx, 14, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterStats.Cost != beforeStats.Cost || afterStats.Tokens != beforeStats.Tokens || afterStats.Runs.Total != beforeStats.Runs.Total {
+		t.Fatalf("stats changed after soft-delete: before=%+v after=%+v", beforeStats, afterStats)
+	}
+	if afterStats.RunMillis.Median == nil || beforeStats.RunMillis.Median == nil || *afterStats.RunMillis.Median != *beforeStats.RunMillis.Median {
+		t.Fatalf("run duration changed after soft-delete: before=%+v after=%+v", beforeStats.RunMillis, afterStats.RunMillis)
+	}
+	if len(afterStats.MergedJobs) != 1 || afterStats.MergedJobs[0].ID != mergedTk.ID || !afterStats.MergedJobs[0].Deleted {
+		t.Fatalf("MergedJobs after soft-delete = %+v, want deleted=%v", afterStats.MergedJobs, true)
+	}
+
+	// Soft-deleted ticket with issue number does not block a new ticket for the same issue.
+	newIssueReq := request("softdel:failed") // also reuses source_key cleared on soft-delete
+	newIssueReq.IssueNumber = 42
+	recreated, created, err := store.CreateTicket(ctx, newIssueReq)
+	if err != nil || !created || recreated.ID == failedTk.ID {
+		t.Fatalf("recreate issue ticket = (%+v, %v, %v)", recreated, created, err)
+	}
+}
+
+func TestRetryLineageAutoHidesSupersededFailures(t *testing.T) {
+	store := openStore(t)
+	ctx := t.Context()
+	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	store.SetClock(func() time.Time { return now })
+
+	createWithRun := func(key, retriedFrom, finalState string, cost float64, tokens int64) Ticket {
+		t.Helper()
+		req := request(key)
+		req.RetriedFromTicketID = retriedFrom
+		tk, created, err := store.CreateTicket(ctx, req)
+		if err != nil || !created {
+			t.Fatalf("create %s: %v %v", key, created, err)
+		}
+		if finalState == StateWorking {
+			return tk
+		}
+		claim := claimRun(t, store, tk)
+		now = now.Add(time.Minute)
+		status := RunSucceeded
+		if finalState == StateFailed {
+			status = RunFailed
+		}
+		if _, _, err := store.CompleteRun(ctx, RunCompletion{
+			RunID:  claim.Run.ID,
+			Status: status,
+			Tokens: &tokens,
+			Cost:   &cost,
+		}, completeTo(finalState)); err != nil {
+			t.Fatalf("complete %s: %v", key, err)
+		}
+		return reload(t, store, tk.ID)
+	}
+
+	// Multi-hop chain: A (failed) -> B (failed) -> C (working initially).
+	a := createWithRun("chain:a", "", StateFailed, 1.0, 1000)
+	b := createWithRun("chain:b", a.ID, StateFailed, 2.0, 2000)
+	c := createWithRun("chain:c", b.ID, StateWorking, 0, 0)
+
+	// Unrelated failed ticket stays visible.
+	unrelated := createWithRun("chain:unrelated", "", StateFailed, 0.5, 500)
+
+	// Single-hop chain ending in pr_ready: D (failed) -> E (pr_ready).
+	d := createWithRun("hop:d", "", StateFailed, 1.5, 1500)
+	e := createWithRun("hop:e", d.ID, StatePRReady, 0.75, 750)
+
+	// While C is still working, A and B are NOT hidden; D IS hidden because E is pr_ready.
+	page, err := store.ListTicketsPage(ctx, TicketFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasID := func(list []Ticket, id string) bool {
+		for _, item := range list {
+			if item.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasID(page.Tickets, a.ID) || !hasID(page.Tickets, b.ID) || !hasID(page.Tickets, unrelated.ID) || !hasID(page.Tickets, e.ID) {
+		t.Fatalf("unexpected visible tickets while C working: %+v", page.Tickets)
+	}
+	if hasID(page.Tickets, d.ID) {
+		t.Fatalf("expected D to be hidden once retry E reached pr_ready")
+	}
+	if page.Counts.Failed != 3 || page.HiddenRetried != 1 {
+		t.Fatalf("counts.failed=%d hidden_retried=%d, want 3 and 1", page.Counts.Failed, page.HiddenRetried)
+	}
+
+	// Now C reaches done -> both A and B are superseded and hidden.
+	cClaim := claimRun(t, store, c)
+	now = now.Add(2 * time.Minute)
+	cTokens := int64(3000)
+	cCost := 3.0
+	if _, _, err := store.CompleteRun(ctx, RunCompletion{
+		RunID:  cClaim.Run.ID,
+		Status: RunSucceeded,
+		Tokens: &cTokens,
+		Cost:   &cCost,
+	}, completeTo(StateDone)); err != nil {
+		t.Fatal(err)
+	}
+
+	page, err = store.ListTicketsPage(ctx, TicketFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasID(page.Tickets, a.ID) || hasID(page.Tickets, b.ID) || hasID(page.Tickets, d.ID) {
+		t.Fatalf("expected A, B, D to be hidden; got %+v", page.Tickets)
+	}
+	if !hasID(page.Tickets, c.ID) || !hasID(page.Tickets, e.ID) || !hasID(page.Tickets, unrelated.ID) {
+		t.Fatalf("expected C, E, unrelated visible; got %+v", page.Tickets)
+	}
+	if page.Counts.Failed != 1 || page.HiddenRetried != 3 {
+		t.Fatalf("counts.failed=%d hidden_retried=%d, want 1 and 3", page.Counts.Failed, page.HiddenRetried)
+	}
+
+	board, err := store.ListBoardTickets(ctx, TicketFilter{}, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasID(board.Tickets, a.ID) || hasID(board.Tickets, b.ID) || hasID(board.Tickets, d.ID) || board.HiddenRetried != 3 {
+		t.Fatalf("board did not hide superseded failures: hidden=%d", board.HiddenRetried)
+	}
+
+	// include_retried=true reveals all superseded failures and restores count.
+	allPage, err := store.ListTicketsPage(ctx, TicketFilter{IncludeRetried: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasID(allPage.Tickets, a.ID) || !hasID(allPage.Tickets, b.ID) || !hasID(allPage.Tickets, d.ID) {
+		t.Fatalf("IncludeRetried=true missed superseded tickets")
+	}
+	if allPage.Counts.Failed != 4 || allPage.HiddenRetried != 3 {
+		t.Fatalf("allPage counts.failed=%d hidden_retried=%d, want 4 and 3", allPage.Counts.Failed, allPage.HiddenRetried)
+	}
+
+	// Stats still includes hidden retried failed jobs' cost and tokens.
+	stats, err := store.Stats(ctx, 14, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCost := 1.0 + 2.0 + 3.0 + 0.5 + 1.5 + 0.75
+	wantTokens := int64(1000 + 2000 + 3000 + 500 + 1500 + 750)
+	if stats.Cost != wantCost || stats.Tokens != wantTokens {
+		t.Fatalf("stats cost=%.2f tokens=%d, want %.2f and %d", stats.Cost, stats.Tokens, wantCost, wantTokens)
+	}
+	_ = c
+}
+
+func TestBackfillRetryLinks(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tickets.db")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+
+	orig := createTicket(t, store, "bf:orig")
+	midReq := request("bf:mid")
+	midReq.Body = "Do work\n\n---\nPrevious attempt failed (job " + orig.ID + ")\nFailed step: test\n---"
+	mid, _, err := store.CreateTicket(ctx, midReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Multi-hop prompt carrying both orig and mid markers must link to immediate predecessor (mid).
+	lastReq := request("bf:last")
+	lastReq.Body = "Do work\n\n---\nPrevious attempt failed (job " + orig.ID + ")\n---\n\n---\nPrevious attempt failed (job " + mid.ID + ")\n---"
+	last, _, err := store.CreateTicket(ctx, lastReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Unknown ID should be ignored.
+	ghostReq := request("bf:ghost")
+	ghostReq.Body = "Do work\n\n---\nPrevious attempt failed (job t_does_not_exist)\n---"
+	ghost, _, err := store.CreateTicket(ctx, ghostReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Existing retried_from_ticket_id must not be overwritten.
+	keepReq := request("bf:keep")
+	keepReq.RetriedFromTicketID = orig.ID
+	keepReq.Body = "Do work\n\n---\nPrevious attempt failed (job " + mid.ID + ")\n---"
+	keep, _, err := store.CreateTicket(ctx, keepReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+
+	// Re-open twice to confirm backfill runs and is idempotent.
+	for range 2 {
+		reopened, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotMid := reload(t, reopened, mid.ID)
+		gotLast := reload(t, reopened, last.ID)
+		gotGhost := reload(t, reopened, ghost.ID)
+		gotKeep := reload(t, reopened, keep.ID)
+		reopened.Close()
+		if gotMid.RetriedFromTicketID != orig.ID {
+			t.Fatalf("mid.RetriedFromTicketID = %q, want %q", gotMid.RetriedFromTicketID, orig.ID)
+		}
+		if gotLast.RetriedFromTicketID != mid.ID {
+			t.Fatalf("last.RetriedFromTicketID = %q, want %q", gotLast.RetriedFromTicketID, mid.ID)
+		}
+		if gotGhost.RetriedFromTicketID != "" {
+			t.Fatalf("ghost.RetriedFromTicketID = %q, want empty", gotGhost.RetriedFromTicketID)
+		}
+		if gotKeep.RetriedFromTicketID != orig.ID {
+			t.Fatalf("keep.RetriedFromTicketID = %q, want %q", gotKeep.RetriedFromTicketID, orig.ID)
+		}
 	}
 }

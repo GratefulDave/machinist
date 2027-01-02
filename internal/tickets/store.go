@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -88,7 +89,8 @@ CREATE TABLE IF NOT EXISTS tickets (
   gate_step TEXT NOT NULL DEFAULT '', gate_message TEXT NOT NULL DEFAULT '', gate_details TEXT NOT NULL DEFAULT '',
   gate_waiting_since TEXT, gate_timeout_at TEXT, gate_decided_by TEXT NOT NULL DEFAULT '', gate_decided_at TEXT,
   gate_decision TEXT NOT NULL DEFAULT '', gate_reason TEXT NOT NULL DEFAULT '', remaining_timeout_ms BIGINT,
-  parent_ticket_id TEXT NOT NULL DEFAULT '', merge_sha TEXT NOT NULL DEFAULT '', merge_hold TEXT NOT NULL DEFAULT '',
+  parent_ticket_id TEXT NOT NULL DEFAULT '', retried_from_ticket_id TEXT NOT NULL DEFAULT '', merge_sha TEXT NOT NULL DEFAULT '', merge_hold TEXT NOT NULL DEFAULT '',
+  deleted_at TEXT,
   seq INTEGER NOT NULL DEFAULT 0);
 CREATE UNIQUE INDEX IF NOT EXISTS one_active_ticket_per_issue ON tickets(repo, issue_number)
   WHERE issue_number IS NOT NULL AND state IN ('working','waiting','needs_you','pr_ready');
@@ -356,6 +358,8 @@ type Ticket struct {
 	RemainingTimeoutMillis *int64 `json:"-"`
 	// ParentTicketID is the parent ticket that triggered this child job, if any.
 	ParentTicketID string `json:"parent_ticket_id,omitempty"`
+	// RetriedFromTicketID is the failed ticket this job was retried from, if any.
+	RetriedFromTicketID string `json:"retried_from_ticket_id,omitempty"`
 	// MergeSHA is the merge commit SHA passed to a child job triggered on_merge.
 	MergeSHA string `json:"merge_sha,omitempty"`
 	// MergeHold is why the pull request waits for a person, and MergeView what
@@ -457,21 +461,22 @@ type NewTicket struct {
 	Origin string
 	// SourceURL links to the original issue or message. Anything but an http
 	// or https URL is dropped.
-	SourceURL      string
-	Repo           string
-	BaseBranch     string
-	IssueNumber    int
-	Title          string
-	Body           string
-	Agent          string
-	Harness        string
-	Model          string
-	RunsOn         []string
-	Vars           map[string]string
-	ParentTicketID string
-	MergeSHA       string
-	CreatedBy      string
-	SourceKey      string
+	SourceURL           string
+	Repo                string
+	BaseBranch          string
+	IssueNumber         int
+	Title               string
+	Body                string
+	Agent               string
+	Harness             string
+	Model               string
+	RunsOn              []string
+	Vars                map[string]string
+	ParentTicketID      string
+	RetriedFromTicketID string
+	MergeSHA            string
+	CreatedBy           string
+	SourceKey           string
 }
 
 // Input is new text for an existing ticket. SourceKey makes it idempotent.
@@ -588,6 +593,10 @@ func Open(path string) (*Store, error) {
 	if err := store.carryMergeHolds(context.Background()); err != nil {
 		store.Close()
 		return nil, fmt.Errorf("keep the holds of open pull requests: %w", err)
+	}
+	if err := store.backfillRetryLinks(context.Background()); err != nil {
+		store.Close()
+		return nil, fmt.Errorf("backfill retry links: %w", err)
 	}
 	return store, nil
 }
@@ -729,7 +738,9 @@ func openSQLite(path string) (*Store, error) {
 	}
 	if err = addColumns(db, "tickets",
 		"parent_ticket_id TEXT NOT NULL DEFAULT ''",
+		"retried_from_ticket_id TEXT NOT NULL DEFAULT ''",
 		"merge_sha TEXT NOT NULL DEFAULT ''",
+		"deleted_at TEXT",
 	); err != nil {
 		db.Close()
 		return nil, err
@@ -760,6 +771,8 @@ func openSQLite(path string) (*Store, error) {
 		`CREATE INDEX IF NOT EXISTS idx_runs_queued_seq ON runs(status, kind, seq, id)`,
 		`CREATE INDEX IF NOT EXISTS idx_tickets_source_seq ON tickets(source, seq DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_tickets_parent ON tickets(parent_ticket_id) WHERE parent_ticket_id <> ''`,
+		`CREATE INDEX IF NOT EXISTS idx_tickets_retried_from ON tickets(retried_from_ticket_id) WHERE retried_from_ticket_id <> ''`,
+		`CREATE INDEX IF NOT EXISTS idx_tickets_deleted_at ON tickets(deleted_at) WHERE deleted_at IS NOT NULL`,
 		`CREATE INDEX IF NOT EXISTS idx_ticket_entries_unposted ON ticket_entries(id) WHERE kind='message' AND posted_at IS NULL`,
 		`CREATE INDEX IF NOT EXISTS idx_tickets_state_created ON tickets(state, created_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_tickets_gate_timeout ON tickets(gate_timeout_at, id) WHERE state='waiting' AND gate_timeout_at IS NOT NULL`,
@@ -783,9 +796,9 @@ func openSQLite(path string) (*Store, error) {
 			WHERE newer.source = tickets.source AND newer.state='working' AND newer.seq > tickets.seq
 		   )`,
 		`DROP INDEX IF EXISTS one_active_ticket_per_issue`,
-		`CREATE UNIQUE INDEX one_active_ticket_per_issue ON tickets(repo, issue_number) WHERE issue_number IS NOT NULL AND state IN ('working','waiting','needs_you','pr_ready')`,
+		`CREATE UNIQUE INDEX one_active_ticket_per_issue ON tickets(repo, issue_number) WHERE issue_number IS NOT NULL AND state IN ('working','waiting','needs_you','pr_ready') AND deleted_at IS NULL`,
 		`DROP INDEX IF EXISTS one_active_ticket_per_schedule`,
-		`CREATE UNIQUE INDEX one_active_ticket_per_schedule ON tickets(source) WHERE source LIKE 'schedule:%' AND state IN ('working','waiting')`,
+		`CREATE UNIQUE INDEX one_active_ticket_per_schedule ON tickets(source) WHERE source LIKE 'schedule:%' AND state IN ('working','waiting') AND deleted_at IS NULL`,
 		`UPDATE runs SET status='cancelled' WHERE status='queued' AND kind<>'agent'`,
 		`UPDATE tickets SET state='failed' WHERE state='needs_you'`,
 	} {
@@ -893,9 +906,9 @@ func decodeVars(raw string) (map[string]string, error) {
 	return vars, nil
 }
 
-const ticketColumns = `id,source,origin,source_url,repo,COALESCE(base_branch,''),issue_number,title,state,agent,COALESCE(harness,''),COALESCE(model,''),COALESCE(runs_on,''),COALESCE(vars,''),pr_number,COALESCE(previous_pr_number,0),created_by,human_commits,merged_at,created_at,updated_at,COALESCE(pr_state,''),pr_state_at,COALESCE(shipping,''),COALESCE(merge_gate_decision,''),COALESCE(merge_gate_risk,''),COALESCE(merge_gate_reason,''),COALESCE(steward_retries,0),COALESCE(gate_step,''),COALESCE(gate_message,''),COALESCE(gate_details,''),gate_waiting_since,gate_timeout_at,COALESCE(gate_decided_by,''),gate_decided_at,COALESCE(gate_decision,''),COALESCE(gate_reason,''),remaining_timeout_ms,COALESCE(parent_ticket_id,''),COALESCE(merge_sha,''),COALESCE(merge_hold,''),COALESCE(ci,''),COALESCE(merged_in,0),gate_run_id`
+const ticketColumns = `id,source,origin,source_url,repo,COALESCE(base_branch,''),issue_number,title,state,agent,COALESCE(harness,''),COALESCE(model,''),COALESCE(runs_on,''),COALESCE(vars,''),pr_number,COALESCE(previous_pr_number,0),created_by,human_commits,merged_at,created_at,updated_at,COALESCE(pr_state,''),pr_state_at,COALESCE(shipping,''),COALESCE(merge_gate_decision,''),COALESCE(merge_gate_risk,''),COALESCE(merge_gate_reason,''),COALESCE(steward_retries,0),COALESCE(gate_step,''),COALESCE(gate_message,''),COALESCE(gate_details,''),gate_waiting_since,gate_timeout_at,COALESCE(gate_decided_by,''),gate_decided_at,COALESCE(gate_decision,''),COALESCE(gate_reason,''),remaining_timeout_ms,COALESCE(parent_ticket_id,''),COALESCE(retried_from_ticket_id,''),COALESCE(merge_sha,''),COALESCE(merge_hold,''),COALESCE(ci,''),COALESCE(merged_in,0),gate_run_id`
 
-const ticketColumnsT = `t.id,t.source,t.origin,t.source_url,t.repo,COALESCE(t.base_branch,''),t.issue_number,t.title,t.state,t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),COALESCE(t.runs_on,''),COALESCE(t.vars,''),t.pr_number,COALESCE(t.previous_pr_number,0),t.created_by,t.human_commits,t.merged_at,t.created_at,t.updated_at,COALESCE(t.pr_state,''),t.pr_state_at,COALESCE(t.shipping,''),COALESCE(t.merge_gate_decision,''),COALESCE(t.merge_gate_risk,''),COALESCE(t.merge_gate_reason,''),COALESCE(t.steward_retries,0),COALESCE(t.gate_step,''),COALESCE(t.gate_message,''),COALESCE(t.gate_details,''),t.gate_waiting_since,t.gate_timeout_at,COALESCE(t.gate_decided_by,''),t.gate_decided_at,COALESCE(t.gate_decision,''),COALESCE(t.gate_reason,''),t.remaining_timeout_ms,COALESCE(t.parent_ticket_id,''),COALESCE(t.merge_sha,''),COALESCE(t.merge_hold,''),COALESCE(t.ci,''),COALESCE(t.merged_in,0),t.gate_run_id`
+const ticketColumnsT = `t.id,t.source,t.origin,t.source_url,t.repo,COALESCE(t.base_branch,''),t.issue_number,t.title,t.state,t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),COALESCE(t.runs_on,''),COALESCE(t.vars,''),t.pr_number,COALESCE(t.previous_pr_number,0),t.created_by,t.human_commits,t.merged_at,t.created_at,t.updated_at,COALESCE(t.pr_state,''),t.pr_state_at,COALESCE(t.shipping,''),COALESCE(t.merge_gate_decision,''),COALESCE(t.merge_gate_risk,''),COALESCE(t.merge_gate_reason,''),COALESCE(t.steward_retries,0),COALESCE(t.gate_step,''),COALESCE(t.gate_message,''),COALESCE(t.gate_details,''),t.gate_waiting_since,t.gate_timeout_at,COALESCE(t.gate_decided_by,''),t.gate_decided_at,COALESCE(t.gate_decision,''),COALESCE(t.gate_reason,''),t.remaining_timeout_ms,COALESCE(t.parent_ticket_id,''),COALESCE(t.retried_from_ticket_id,''),COALESCE(t.merge_sha,''),COALESCE(t.merge_hold,''),COALESCE(t.ci,''),COALESCE(t.merged_in,0),t.gate_run_id`
 
 type scanner interface{ Scan(...any) error }
 
@@ -905,9 +918,9 @@ func scanTicketWithPrefix(row scanner, prefix ...any) (Ticket, error) {
 	var merged, prStateAt, gateWaitingSince, gateTimeoutAt, gateDecidedAt sql.NullString
 	var runsOn, rawVars, created, updated, mergeHold, ci string
 	var gate Gate
-	dest := make([]any, 0, len(prefix)+44)
+	dest := make([]any, 0, len(prefix)+45)
 	dest = append(dest, prefix...)
-	dest = append(dest, &ticket.ID, &ticket.Source, &ticket.Origin, &ticket.SourceURL, &ticket.Repo, &ticket.BaseBranch, &issue, &ticket.Title, &ticket.State, &ticket.Agent, &ticket.Harness, &ticket.Model, &runsOn, &rawVars, &pr, &ticket.PreviousPRNumber, &ticket.CreatedBy, &commits, &merged, &created, &updated, &ticket.PRState, &prStateAt, &ticket.Shipping, &ticket.MergeGateDecision, &ticket.MergeGateRisk, &ticket.MergeGateReason, &ticket.StewardRetries, &gate.Step, &gate.Message, &gate.Details, &gateWaitingSince, &gateTimeoutAt, &gate.DecidedBy, &gateDecidedAt, &gate.Decision, &gate.Reason, &remainingTimeout, &ticket.ParentTicketID, &ticket.MergeSHA, &mergeHold, &ci, &ticket.MergedIn, &gate.RunID)
+	dest = append(dest, &ticket.ID, &ticket.Source, &ticket.Origin, &ticket.SourceURL, &ticket.Repo, &ticket.BaseBranch, &issue, &ticket.Title, &ticket.State, &ticket.Agent, &ticket.Harness, &ticket.Model, &runsOn, &rawVars, &pr, &ticket.PreviousPRNumber, &ticket.CreatedBy, &commits, &merged, &created, &updated, &ticket.PRState, &prStateAt, &ticket.Shipping, &ticket.MergeGateDecision, &ticket.MergeGateRisk, &ticket.MergeGateReason, &ticket.StewardRetries, &gate.Step, &gate.Message, &gate.Details, &gateWaitingSince, &gateTimeoutAt, &gate.DecidedBy, &gateDecidedAt, &gate.Decision, &gate.Reason, &remainingTimeout, &ticket.ParentTicketID, &ticket.RetriedFromTicketID, &ticket.MergeSHA, &mergeHold, &ci, &ticket.MergedIn, &gate.RunID)
 	if err := row.Scan(dest...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Ticket{}, ErrNotFound
@@ -957,11 +970,11 @@ func scanTicket(row scanner) (Ticket, error) {
 }
 
 func loadTicket(ctx context.Context, q querier, id string) (Ticket, error) {
-	return scanTicket(q.QueryRowContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE id=?`, id))
+	return scanTicket(q.QueryRowContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE id=? AND deleted_at IS NULL`, id))
 }
 
 func (s *Store) loadTicketForUpdate(ctx context.Context, q querier, id string) (Ticket, error) {
-	return scanTicket(q.QueryRowContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE id=?`+s.forUpdate(), id))
+	return scanTicket(q.QueryRowContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE id=? AND deleted_at IS NULL`+s.forUpdate(), id))
 }
 
 func (s *Store) Ticket(ctx context.Context, id string) (Ticket, error) {
@@ -973,7 +986,7 @@ func (s *Store) ChildTickets(ctx context.Context, parentID string) ([]Ticket, er
 	if parentID == "" {
 		return []Ticket{}, nil
 	}
-	rows, err := s.q().QueryContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE parent_ticket_id=? ORDER BY seq ASC, id ASC`, parentID)
+	rows, err := s.q().QueryContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE parent_ticket_id=? AND deleted_at IS NULL ORDER BY seq ASC, id ASC`, parentID)
 	if err != nil {
 		return nil, err
 	}
@@ -987,6 +1000,96 @@ func (s *Store) ChildTickets(ctx context.Context, parentID string) ([]Ticket, er
 		children = append(children, ticket)
 	}
 	return children, rows.Err()
+}
+
+// RetriedAsTickets lists non-deleted tickets that were retried from ticketID, oldest first.
+func (s *Store) RetriedAsTickets(ctx context.Context, ticketID string) ([]Ticket, error) {
+	if ticketID == "" {
+		return []Ticket{}, nil
+	}
+	rows, err := s.q().QueryContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE retried_from_ticket_id=? AND deleted_at IS NULL ORDER BY seq ASC, id ASC`, ticketID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	retried := []Ticket{}
+	for rows.Next() {
+		ticket, err := scanTicket(rows)
+		if err != nil {
+			return nil, err
+		}
+		retried = append(retried, ticket)
+	}
+	return retried, rows.Err()
+}
+
+// retryFromBodyPattern matches the retryBlock marker emitted by retry.js.
+var retryFromBodyPattern = regexp.MustCompile(`(?m)^Previous attempt failed \(job ([^\s)]+)\)\s*$`)
+
+// backfillRetryLinks idempotently populates retried_from_ticket_id for
+// existing tickets whose initial request prompt carries a retryBlock marker
+// naming an existing ticket ID.
+func (s *Store) backfillRetryLinks(ctx context.Context) error {
+	rows, err := s.q().QueryContext(ctx, `SELECT t.id, e.body
+  FROM tickets t
+  JOIN ticket_entries e ON e.id = (
+    SELECT MIN(id) FROM ticket_entries WHERE ticket_id = t.id AND kind = 'request'
+  )
+  WHERE t.retried_from_ticket_id = ''
+    AND e.body LIKE '%Previous attempt failed (job %'`)
+	if err != nil {
+		return err
+	}
+	type candidate struct {
+		id         string
+		candidates []string
+	}
+	var pending []candidate
+	for rows.Next() {
+		var id, body string
+		if err := rows.Scan(&id, &body); err != nil {
+			rows.Close()
+			return err
+		}
+		matches := retryFromBodyPattern.FindAllStringSubmatch(body, -1)
+		if len(matches) == 0 {
+			continue
+		}
+		ids := make([]string, 0, len(matches))
+		for i := len(matches) - 1; i >= 0; i-- {
+			prev := strings.TrimSpace(matches[i][1])
+			if prev == "" || prev == id {
+				continue
+			}
+			ids = append(ids, prev)
+		}
+		if len(ids) > 0 {
+			pending = append(pending, candidate{id: id, candidates: ids})
+		}
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	return s.inTx(ctx, func(tx querier) error {
+		for _, item := range pending {
+			for _, prevID := range item.candidates {
+				var exists int
+				if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE id=?`, prevID).Scan(&exists); err != nil {
+					return err
+				}
+				if exists > 0 {
+					if _, err := tx.ExecContext(ctx, `UPDATE tickets SET retried_from_ticket_id=? WHERE id=? AND retried_from_ticket_id=''`, prevID, item.id); err != nil {
+						return err
+					}
+					break
+				}
+			}
+		}
+		return nil
+	})
 }
 
 const runColumns = `id,ticket_id,kind,reviewer,harness,runner,status,tokens,cost,report,started_at,ended_at,
@@ -1256,7 +1359,7 @@ func (s *Store) findExistingTicket(ctx context.Context, q querier, request NewTi
 		return existing, err
 	}
 	if request.IssueNumber != 0 {
-		existing, err = scanTicket(q.QueryRowContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE repo=? AND issue_number=? AND state IN ('working','waiting','pr_ready')`, request.Repo, request.IssueNumber))
+		existing, err = scanTicket(q.QueryRowContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE repo=? AND issue_number=? AND state IN ('working','waiting','pr_ready') AND deleted_at IS NULL`, request.Repo, request.IssueNumber))
 		if err == nil || !errors.Is(err, ErrNotFound) {
 			return existing, err
 		}
@@ -1264,7 +1367,7 @@ func (s *Store) findExistingTicket(ctx context.Context, q querier, request NewTi
 	if strings.HasPrefix(request.Source, sourceSchedulePrefix) {
 		// An automation runs one ticket at a time. Machinist no longer
 		// follows pull requests, so an open one does not hold the schedule.
-		existing, err = scanTicket(q.QueryRowContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE source=? AND state IN (?,?) LIMIT 1`, request.Source, StateWorking, StateWaiting))
+		existing, err = scanTicket(q.QueryRowContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE source=? AND state IN (?,?) AND deleted_at IS NULL LIMIT 1`, request.Source, StateWorking, StateWaiting))
 		if err == nil || !errors.Is(err, ErrNotFound) {
 			return existing, err
 		}
@@ -1310,11 +1413,11 @@ func (s *Store) CreateTicket(ctx context.Context, request NewTicket) (Ticket, bo
 		if origin == "" {
 			origin = originOf(request.Source, request.SourceKey)
 		}
-		insertQuery := `INSERT INTO tickets(id,source,origin,source_url,repo,base_branch,issue_number,title,state,agent,harness,model,runs_on,vars,parent_ticket_id,merge_sha,created_by,created_at,updated_at,seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(seq),0)+1 FROM tickets))`
+		insertQuery := `INSERT INTO tickets(id,source,origin,source_url,repo,base_branch,issue_number,title,state,agent,harness,model,runs_on,vars,parent_ticket_id,retried_from_ticket_id,merge_sha,created_by,created_at,updated_at,seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(seq),0)+1 FROM tickets))`
 		if s.dialect == dialectPostgres {
-			insertQuery = `INSERT INTO tickets(id,source,origin,source_url,repo,base_branch,issue_number,title,state,agent,harness,model,runs_on,vars,parent_ticket_id,merge_sha,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+			insertQuery = `INSERT INTO tickets(id,source,origin,source_url,repo,base_branch,issue_number,title,state,agent,harness,model,runs_on,vars,parent_ticket_id,retried_from_ticket_id,merge_sha,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
 		}
-		if _, err = tx.ExecContext(ctx, insertQuery, id, request.Source, origin, SourceURL(request.SourceURL), request.Repo, request.BaseBranch, nullableInt(request.IssueNumber), request.Title, StateWorking, request.Agent, request.Harness, request.Model, strings.Join(runsOn, ","), encodedVars, request.ParentTicketID, request.MergeSHA, request.CreatedBy, stamp(now), stamp(now)); err != nil {
+		if _, err = tx.ExecContext(ctx, insertQuery, id, request.Source, origin, SourceURL(request.SourceURL), request.Repo, request.BaseBranch, nullableInt(request.IssueNumber), request.Title, StateWorking, request.Agent, request.Harness, request.Model, strings.Join(runsOn, ","), encodedVars, request.ParentTicketID, strings.TrimSpace(request.RetriedFromTicketID), request.MergeSHA, request.CreatedBy, stamp(now), stamp(now)); err != nil {
 			return err
 		}
 		if err = insertEntry(ctx, tx, id, EntryRequest, request.CreatedBy, request.Body, request.SourceKey, now); err != nil {
@@ -1342,7 +1445,7 @@ func hasOtherWorkingScheduleTicket(ctx context.Context, q querier, ticket Ticket
 		return false, nil
 	}
 	var otherWorking int
-	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE source=? AND state IN (?,?) AND id<>?`, ticket.Source, StateWorking, StateWaiting, ticket.ID).Scan(&otherWorking); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE source=? AND state IN (?,?) AND id<>? AND deleted_at IS NULL`, ticket.Source, StateWorking, StateWaiting, ticket.ID).Scan(&otherWorking); err != nil {
 		return false, err
 	}
 	return otherWorking > 0, nil
@@ -1353,7 +1456,7 @@ func hasOtherActiveIssueTicket(ctx context.Context, q querier, ticket Ticket) (b
 		return false, nil
 	}
 	var otherActive int
-	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE repo=? AND issue_number=? AND state IN (?,?,?) AND id<>?`, ticket.Repo, ticket.IssueNumber, StateWorking, StateWaiting, StatePRReady, ticket.ID).Scan(&otherActive); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE repo=? AND issue_number=? AND state IN (?,?,?) AND id<>? AND deleted_at IS NULL`, ticket.Repo, ticket.IssueNumber, StateWorking, StateWaiting, StatePRReady, ticket.ID).Scan(&otherActive); err != nil {
 		return false, err
 	}
 	return otherActive > 0, nil
@@ -1446,6 +1549,9 @@ type TicketFilter struct {
 	Source string
 	// AsksOwner keeps, on a list page, only the jobs that wait for a person.
 	AsksOwner bool
+	// IncludeRetried keeps failed jobs that have been superseded by a
+	// descendant retry in state done or pr_ready.
+	IncludeRetried bool
 	// Sort orders results: "" or "created" puts newest created first;
 	// "updated" puts most recently updated first.
 	Sort string
@@ -1469,15 +1575,16 @@ type TicketCounts struct {
 // TicketPage is one page of tickets, with the total matching count and
 // whether more tickets follow this page.
 type TicketPage struct {
-	Tickets   []Ticket     `json:"tickets"`
-	Total     int          `json:"total"`
-	Limit     int          `json:"limit"`
-	Offset    int          `json:"offset"`
-	HasMore   bool         `json:"has_more"`
-	DoneTotal *int         `json:"done_total,omitempty"`
-	DoneLimit *int         `json:"done_limit,omitempty"`
-	Counts    TicketCounts `json:"counts"`
-	Sources   []string     `json:"sources"`
+	Tickets       []Ticket     `json:"tickets"`
+	Total         int          `json:"total"`
+	Limit         int          `json:"limit"`
+	Offset        int          `json:"offset"`
+	HasMore       bool         `json:"has_more"`
+	DoneTotal     *int         `json:"done_total,omitempty"`
+	DoneLimit     *int         `json:"done_limit,omitempty"`
+	Counts        TicketCounts `json:"counts"`
+	HiddenRetried int          `json:"hidden_retried,omitempty"`
+	Sources       []string     `json:"sources"`
 	// Running names the jobs with a running run, so the board files them as the
 	// Running count does.
 	Running []string `json:"running"`
@@ -1524,9 +1631,27 @@ func ticketRepoClause(repos []string) (string, []any) {
 
 const runningTicketExpr = `EXISTS(SELECT 1 FROM runs WHERE runs.ticket_id=tickets.id AND runs.status='running')`
 
+// supersededRetryPredicate matches a failed ticket that has a non-deleted
+// descendant retry in state done or pr_ready anywhere in its retry chain.
+// UNION deduplicates ancestors and terminates even if a cycle ever existed.
+const supersededRetryPredicate = `(state='failed' AND id IN (
+  WITH RECURSIVE superseded_ancestors(id) AS (
+    SELECT retried_from_ticket_id FROM tickets
+      WHERE deleted_at IS NULL AND state IN ('done','pr_ready') AND retried_from_ticket_id<>''
+    UNION
+    SELECT t.retried_from_ticket_id FROM tickets t
+      JOIN superseded_ancestors sa ON t.id=sa.id
+      WHERE t.retried_from_ticket_id<>''
+  )
+  SELECT id FROM superseded_ancestors
+))`
+
 func ticketWhere(filter TicketFilter) (string, []any) {
-	clauses := []string{}
+	clauses := []string{"deleted_at IS NULL"}
 	args := []any{}
+	if !filter.IncludeRetried {
+		clauses = append(clauses, "NOT "+supersededRetryPredicate)
+	}
 	states := make([]string, 0, len(filter.States)+1)
 	if filter.State != "" {
 		states = append(states, filter.State)
@@ -1574,7 +1699,7 @@ func scanTickets(rows *sql.Rows) ([]Ticket, error) {
 }
 
 func runningTicketIDs(ctx context.Context, q querier) ([]string, error) {
-	rows, err := q.QueryContext(ctx, `SELECT ticket_id FROM runs WHERE status='running'`)
+	rows, err := q.QueryContext(ctx, `SELECT r.ticket_id FROM runs r JOIN tickets t ON t.id=r.ticket_id WHERE r.status='running' AND t.deleted_at IS NULL`)
 	if err != nil {
 		return nil, err
 	}
@@ -1590,16 +1715,20 @@ func runningTicketIDs(ctx context.Context, q querier) ([]string, error) {
 	return ids, rows.Err()
 }
 
-func ticketSummary(ctx context.Context, q querier, repos []string, source string) (TicketCounts, []string, []string, error) {
+func ticketSummary(ctx context.Context, q querier, repos []string, source string, includeRetried bool) (TicketCounts, int, []string, []string, error) {
 	var counts TicketCounts
 	repoSQL, repoArgs := ticketRepoClause(repos)
 	if repoSQL == "" {
 		repoSQL = "1=1"
 	}
+	retriedSQL := ""
+	if !includeRetried {
+		retriedSQL = " AND NOT " + supersededRetryPredicate
+	}
 	rows, err := q.QueryContext(ctx, `SELECT state,`+runningTicketExpr+`,COUNT(*) FROM tickets
-  WHERE `+repoSQL+` AND (?='' OR origin=?) GROUP BY 1,2`, append(append([]any{}, repoArgs...), source, source)...)
+  WHERE deleted_at IS NULL`+retriedSQL+` AND `+repoSQL+` AND (?='' OR origin=?) GROUP BY 1,2`, append(append([]any{}, repoArgs...), source, source)...)
 	if err != nil {
-		return counts, nil, nil, err
+		return counts, 0, nil, nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -1607,7 +1736,7 @@ func ticketSummary(ctx context.Context, q querier, repos []string, source string
 		var running bool
 		var n int
 		if err := rows.Scan(&state, &running, &n); err != nil {
-			return counts, nil, nil, err
+			return counts, 0, nil, nil, err
 		}
 		switch state {
 		case StateWorking:
@@ -1630,18 +1759,23 @@ func ticketSummary(ctx context.Context, q querier, repos []string, source string
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return counts, nil, nil, err
+		return counts, 0, nil, nil, err
+	}
+	var hiddenRetried int
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets
+  WHERE deleted_at IS NULL AND `+supersededRetryPredicate+` AND `+repoSQL+` AND (?='' OR origin=?)`, append(append([]any{}, repoArgs...), source, source)...).Scan(&hiddenRetried); err != nil {
+		return counts, 0, nil, nil, err
 	}
 	// A pull request that waits for CI does not wait for a person.
 	readyRows, err := q.QueryContext(ctx, `SELECT `+ticketColumns+` FROM tickets
-  WHERE `+repoSQL+` AND (?='' OR origin=?) AND state=?`, append(append([]any{}, repoArgs...), source, source, StatePRReady)...)
+  WHERE deleted_at IS NULL AND `+repoSQL+` AND (?='' OR origin=?) AND state=?`, append(append([]any{}, repoArgs...), source, source, StatePRReady)...)
 	if err != nil {
-		return counts, nil, nil, err
+		return counts, 0, nil, nil, err
 	}
 	defer readyRows.Close()
 	ready, err := scanTickets(readyRows)
 	if err != nil {
-		return counts, nil, nil, err
+		return counts, 0, nil, nil, err
 	}
 	for _, ticket := range ready {
 		if ticket.AsksOwner() {
@@ -1649,37 +1783,37 @@ func ticketSummary(ctx context.Context, q querier, repos []string, source string
 		}
 	}
 
-	sourceRows, err := q.QueryContext(ctx, `SELECT DISTINCT origin FROM tickets WHERE origin<>'' AND `+repoSQL+` ORDER BY origin`, repoArgs...)
+	sourceRows, err := q.QueryContext(ctx, `SELECT DISTINCT origin FROM tickets WHERE deleted_at IS NULL AND origin<>'' AND `+repoSQL+` ORDER BY origin`, repoArgs...)
 	if err != nil {
-		return counts, nil, nil, err
+		return counts, 0, nil, nil, err
 	}
 	defer sourceRows.Close()
 	sources := []string{}
 	for sourceRows.Next() {
 		var origin string
 		if err := sourceRows.Scan(&origin); err != nil {
-			return counts, nil, nil, err
+			return counts, 0, nil, nil, err
 		}
 		sources = append(sources, origin)
 	}
 	if err := sourceRows.Err(); err != nil {
-		return counts, nil, nil, err
+		return counts, 0, nil, nil, err
 	}
 
-	repoRows, err := q.QueryContext(ctx, `SELECT DISTINCT repo FROM tickets WHERE repo<>'' ORDER BY repo`)
+	repoRows, err := q.QueryContext(ctx, `SELECT DISTINCT repo FROM tickets WHERE deleted_at IS NULL AND repo<>'' ORDER BY repo`)
 	if err != nil {
-		return counts, nil, nil, err
+		return counts, 0, nil, nil, err
 	}
 	defer repoRows.Close()
 	allRepos := []string{}
 	for repoRows.Next() {
 		var repo string
 		if err := repoRows.Scan(&repo); err != nil {
-			return counts, nil, nil, err
+			return counts, 0, nil, nil, err
 		}
 		allRepos = append(allRepos, repo)
 	}
-	return counts, sources, allRepos, repoRows.Err()
+	return counts, hiddenRetried, sources, allRepos, repoRows.Err()
 }
 
 // ListTicketsPage lists one page of tickets matching the filter, with total
@@ -1739,7 +1873,7 @@ func (s *Store) ListTicketsPage(ctx context.Context, filter TicketFilter) (Ticke
 			return err
 		}
 
-		counts, sources, repos, err := ticketSummary(ctx, tx, filterRepos(filter), filter.Source)
+		counts, hiddenRetried, sources, repos, err := ticketSummary(ctx, tx, filterRepos(filter), filter.Source, filter.IncludeRetried)
 		if err != nil {
 			return err
 		}
@@ -1748,15 +1882,16 @@ func (s *Store) ListTicketsPage(ctx context.Context, filter TicketFilter) (Ticke
 			return err
 		}
 		page = TicketPage{
-			Tickets: found,
-			Total:   total,
-			Limit:   limit,
-			Offset:  offset,
-			HasMore: offset+len(found) < total,
-			Counts:  counts,
-			Running: running,
-			Sources: sources,
-			Repos:   repos,
+			Tickets:       found,
+			Total:         total,
+			Limit:         limit,
+			Offset:        offset,
+			HasMore:       offset+len(found) < total,
+			Counts:        counts,
+			HiddenRetried: hiddenRetried,
+			Running:       running,
+			Sources:       sources,
+			Repos:         repos,
 		}
 		return nil
 	})
@@ -1806,7 +1941,7 @@ func (s *Store) ListBoardTickets(ctx context.Context, filter TicketFilter, doneL
 			return err
 		}
 
-		counts, sources, repos, err := ticketSummary(ctx, tx, filterRepos(filter), filter.Source)
+		counts, hiddenRetried, sources, repos, err := ticketSummary(ctx, tx, filterRepos(filter), filter.Source, filter.IncludeRetried)
 		if err != nil {
 			return err
 		}
@@ -1819,17 +1954,18 @@ func (s *Store) ListBoardTickets(ctx context.Context, filter TicketFilter, doneL
 		combined = append(combined, active...)
 		combined = append(combined, done...)
 		page = TicketPage{
-			Tickets:   combined,
-			Total:     len(active) + doneTotal,
-			Limit:     doneLimit,
-			Offset:    0,
-			HasMore:   doneTotal > len(done),
-			DoneTotal: &doneTotal,
-			DoneLimit: &doneLimit,
-			Counts:    counts,
-			Running:   running,
-			Sources:   sources,
-			Repos:     repos,
+			Tickets:       combined,
+			Total:         len(active) + doneTotal,
+			Limit:         doneLimit,
+			Offset:        0,
+			HasMore:       doneTotal > len(done),
+			DoneTotal:     &doneTotal,
+			DoneLimit:     &doneLimit,
+			Counts:        counts,
+			HiddenRetried: hiddenRetried,
+			Running:       running,
+			Sources:       sources,
+			Repos:         repos,
 		}
 		return nil
 	})
@@ -1860,7 +1996,7 @@ func (s *Store) LatestMessage(ctx context.Context, ticketID string) (string, err
 
 // LatestTicketBySource returns the newest ticket from a source.
 func (s *Store) LatestTicketBySource(ctx context.Context, source string) (Ticket, error) {
-	return scanTicket(s.q().QueryRowContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE source=? ORDER BY seq DESC, id DESC LIMIT 1`, source))
+	return scanTicket(s.q().QueryRowContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE source=? AND deleted_at IS NULL ORDER BY seq DESC, id DESC LIMIT 1`, source))
 }
 
 func activeState(state string) bool {
@@ -1993,7 +2129,7 @@ func (s *Store) ExpireGates(ctx context.Context, now time.Time) ([]Ticket, error
 	if now.IsZero() {
 		now = s.now()
 	}
-	rows, err := s.q().QueryContext(ctx, `SELECT id FROM tickets WHERE state=? AND gate_timeout_at IS NOT NULL AND gate_timeout_at<=? ORDER BY gate_timeout_at ASC, id ASC`, StateWaiting, stamp(now))
+	rows, err := s.q().QueryContext(ctx, `SELECT id FROM tickets WHERE state=? AND gate_timeout_at IS NOT NULL AND gate_timeout_at<=? AND deleted_at IS NULL ORDER BY gate_timeout_at ASC, id ASC`, StateWaiting, stamp(now))
 	if err != nil {
 		return nil, err
 	}
@@ -2110,10 +2246,13 @@ func (s *Store) Cancel(ctx context.Context, ticketID, by string) (Ticket, error)
 	return ticket, err
 }
 
-// DeleteTicket permanently removes a ticket and every row belonging to it or
-// its runs. It returns ErrNotFound when the ticket does not exist and
-// ErrStillWorking when the ticket is still working or has a queued or running
-// run.
+// DeleteTicket soft-deletes a ticket so it leaves active views, listings, and
+// polling while keeping runs, run_stages, human_touches, and ticket_entries
+// for dashboard cost, token, and timing metrics. Operational blobs, pending
+// triggers, tracker reports, and scorer rows are removed. It returns
+// ErrNotFound when the ticket does not exist or was already deleted, and
+// ErrStillWorking when the ticket is still working, waiting, or has a queued or
+// running run.
 func (s *Store) DeleteTicket(ctx context.Context, ticketID string) error {
 	return s.inTx(ctx, func(tx querier) error {
 		ticket, err := s.loadTicketForUpdate(ctx, tx, ticketID)
@@ -2138,20 +2277,31 @@ func (s *Store) DeleteTicket(ctx context.Context, ticketID string) error {
 				return err
 			}
 		}
+		res, err := tx.ExecContext(ctx, `UPDATE tickets SET deleted_at=? WHERE id=? AND deleted_at IS NULL`, stamp(s.now()), ticketID)
+		if err != nil {
+			return err
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if affected == 0 {
+			return ErrNotFound
+		}
+		// Clear source_key on preserved entries so soft-deleted tickets never
+		// collide with future intake using the same source key.
+		if _, err = tx.ExecContext(ctx, `UPDATE ticket_entries SET source_key=NULL WHERE ticket_id=?`, ticketID); err != nil {
+			return err
+		}
 		for _, stmt := range []string{
 			`DELETE FROM run_activity_events WHERE run IN (SELECT id FROM runs WHERE ticket_id=?)`,
 			`DELETE FROM run_progress WHERE run IN (SELECT id FROM runs WHERE ticket_id=?)`,
-			`DELETE FROM run_stages WHERE run IN (SELECT id FROM runs WHERE ticket_id=?)`,
 			`DELETE FROM run_patches WHERE run IN (SELECT id FROM runs WHERE ticket_id=?)`,
 			`DELETE FROM run_checkpoints WHERE run IN (SELECT id FROM runs WHERE ticket_id=?)`,
-			`DELETE FROM runs WHERE ticket_id=?`,
-			`DELETE FROM ticket_entries WHERE ticket_id=?`,
 			`DELETE FROM tracker_reports WHERE ticket_id=?`,
-			`DELETE FROM human_touches WHERE ticket_id=?`,
 			`DELETE FROM pending_triggers WHERE parent_ticket_id=?`,
 			`DELETE FROM run_scorer_snapshots WHERE ticket_id=?`,
 			`DELETE FROM scorer_observations WHERE ticket_id=?`,
-			`DELETE FROM tickets WHERE id=?`,
 		} {
 			if _, err = tx.ExecContext(ctx, stmt, ticketID); err != nil {
 				return err
@@ -2593,7 +2743,7 @@ func (s *Store) Apply(ctx context.Context, ticketID, from string, transition Tra
 // QueuedTickets returns working tickets that do not currently have a running
 // agent run (either awaiting QueueRun or already queued).
 func (s *Store) QueuedTickets(ctx context.Context) ([]Ticket, error) {
-	rows, err := s.q().QueryContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE state=? AND NOT EXISTS (SELECT 1 FROM runs WHERE runs.ticket_id=tickets.id AND runs.kind=? AND runs.status=?) ORDER BY seq, id`, StateWorking, RunKindAgent, RunRunning)
+	rows, err := s.q().QueryContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE state=? AND deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM runs WHERE runs.ticket_id=tickets.id AND runs.kind=? AND runs.status=?) ORDER BY seq, id`, StateWorking, RunKindAgent, RunRunning)
 	if err != nil {
 		return nil, err
 	}
@@ -2603,7 +2753,7 @@ func (s *Store) QueuedTickets(ctx context.Context) ([]Ticket, error) {
 
 // TicketsAwaitingRun lists working tickets with no queued or running agent run.
 func (s *Store) TicketsAwaitingRun(ctx context.Context) ([]Ticket, error) {
-	rows, err := s.q().QueryContext(ctx, `SELECT `+ticketColumns+` FROM tickets t WHERE state=? AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.ticket_id=t.id AND r.kind=? AND r.status IN (?,?)) ORDER BY created_at`, StateWorking, RunKindAgent, RunQueued, RunRunning)
+	rows, err := s.q().QueryContext(ctx, `SELECT `+ticketColumns+` FROM tickets t WHERE state=? AND t.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.ticket_id=t.id AND r.kind=? AND r.status IN (?,?)) ORDER BY created_at`, StateWorking, RunKindAgent, RunQueued, RunRunning)
 	if err != nil {
 		return nil, err
 	}
@@ -2713,7 +2863,7 @@ func firstAccepted(ctx context.Context, q querier, placeholders string, argument
 		}
 		return candidate, nil
 	}
-	query := `SELECT r.id,r.ticket_id,r.kind,` + ticketColumnsT + ` FROM runs r JOIN tickets t ON t.id=r.ticket_id WHERE r.status=? AND r.kind='agent' AND r.harness IN (` + placeholders + `) ORDER BY r.seq ASC, r.id ASC`
+	query := `SELECT r.id,r.ticket_id,r.kind,` + ticketColumnsT + ` FROM runs r JOIN tickets t ON t.id=r.ticket_id WHERE r.status=? AND r.kind='agent' AND t.deleted_at IS NULL AND r.harness IN (` + placeholders + `) ORDER BY r.seq ASC, r.id ASC`
 	// Page through the queue, so runs this runner cannot take never hide a
 	// run it can behind them.
 	for offset := 0; ; offset += claimPage {
@@ -3165,7 +3315,7 @@ func (s *Store) RunEvents(ctx context.Context, runID string, after int64) (proto
 
 // ActiveTicketFor finds the active ticket on an issue or PR number.
 func (s *Store) ActiveTicketFor(ctx context.Context, repo string, number int) (Ticket, error) {
-	return scanTicket(s.q().QueryRowContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE repo=? AND (issue_number=? OR pr_number=?) AND state IN (?,?,?) ORDER BY created_at DESC LIMIT 1`, repo, number, number, StateWorking, StateWaiting, StatePRReady))
+	return scanTicket(s.q().QueryRowContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE repo=? AND (issue_number=? OR pr_number=?) AND state IN (?,?,?) AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 1`, repo, number, number, StateWorking, StateWaiting, StatePRReady))
 }
 
 // Cursor returns a source's stored position. The bool is false on first use.
@@ -3199,7 +3349,7 @@ type Outbound struct {
 // UnpostedMessages lists messages to post on GitHub, oldest first. Only jobs
 // that came from an issue post comments to GitHub.
 func (s *Store) UnpostedMessages(ctx context.Context) ([]Outbound, error) {
-	rows, err := s.q().QueryContext(ctx, `SELECT e.id,t.repo,t.issue_number,e.body FROM ticket_entries e JOIN tickets t ON t.id=e.ticket_id WHERE e.kind=? AND e.posted_at IS NULL AND t.issue_number IS NOT NULL ORDER BY e.id`, EntryMessage)
+	rows, err := s.q().QueryContext(ctx, `SELECT e.id,t.repo,t.issue_number,e.body FROM ticket_entries e JOIN tickets t ON t.id=e.ticket_id WHERE e.kind=? AND e.posted_at IS NULL AND t.issue_number IS NOT NULL AND t.deleted_at IS NULL ORDER BY e.id`, EntryMessage)
 	if err != nil {
 		return nil, err
 	}

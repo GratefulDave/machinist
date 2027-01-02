@@ -21,14 +21,15 @@ var ErrInvalidRequest = errors.New("invalid request")
 
 // AssignRequest names an issue, or carries the ticket's text.
 type AssignRequest struct {
-	RequestID   string `json:"request_id"`
-	Repo        string `json:"repo"`
-	BaseBranch  string `json:"base_branch,omitempty"`
-	Pipeline    string `json:"pipeline,omitempty"`
-	Preset      string `json:"preset,omitempty"`
-	IssueNumber int    `json:"issue_number,omitempty"`
-	Title       string `json:"title,omitempty"`
-	Body        string `json:"body,omitempty"`
+	RequestID           string `json:"request_id"`
+	Repo                string `json:"repo"`
+	BaseBranch          string `json:"base_branch,omitempty"`
+	Pipeline            string `json:"pipeline,omitempty"`
+	Preset              string `json:"preset,omitempty"`
+	IssueNumber         int    `json:"issue_number,omitempty"`
+	Title               string `json:"title,omitempty"`
+	Body                string `json:"body,omitempty"`
+	RetriedFromTicketID string `json:"retried_from_ticket_id,omitempty"`
 }
 
 // Intake is the one way the Assign box, the run API and schedules create tickets.
@@ -153,7 +154,16 @@ func (i *Intake) Assign(ctx context.Context, request AssignRequest, by string) (
 			}
 		}
 	}
-	ticket := tickets.NewTicket{Source: "api", Origin: tickets.OriginAPI, Repo: repository, BaseBranch: request.BaseBranch, Title: request.Title, Body: request.Body, Agent: selected, Vars: resolvedVars, CreatedBy: by, SourceKey: key}
+	retriedFrom := strings.TrimSpace(request.RetriedFromTicketID)
+	if retriedFrom != "" {
+		if _, err := i.Store.Ticket(ctx, retriedFrom); err != nil {
+			if errors.Is(err, tickets.ErrNotFound) {
+				return tickets.Ticket{}, false, invalid("retried_from_ticket_id %q does not exist", retriedFrom)
+			}
+			return tickets.Ticket{}, false, err
+		}
+	}
+	ticket := tickets.NewTicket{Source: "api", Origin: tickets.OriginAPI, Repo: repository, BaseBranch: request.BaseBranch, Title: request.Title, Body: request.Body, Agent: selected, Vars: resolvedVars, RetriedFromTicketID: retriedFrom, CreatedBy: by, SourceKey: key}
 	if request.IssueNumber > 0 {
 		if existing, found, err := i.existing(ctx, key, repository, request.IssueNumber); err != nil || found {
 			return existing, false, err

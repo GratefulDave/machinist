@@ -1324,3 +1324,128 @@ func TestRerunIssueContentionReturnsConflict(t *testing.T) {
 		t.Fatalf("rerun after contention cleared: status=%d body=%s", resp.StatusCode, body)
 	}
 }
+
+func TestRetryLineageAndSoftDeleteHTTP(t *testing.T) {
+	f := newFixture(t)
+	f.connect(t)
+	ctx := t.Context()
+
+	// Reject nonexistent retried_from_ticket_id on both /machinist/run and /api/v1/tickets.
+	if resp, _ := f.call(t, http.MethodPost, "/machinist/run", f.token, map[string]any{
+		"key":                    "bad-retry-run",
+		"pipeline":               "default",
+		"vars":                   map[string]string{"repo": "owner/repo"},
+		"prompt":                 "retry missing",
+		"retried_from_ticket_id": "t_missing",
+	}); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("POST /machinist/run missing retried_from = %d, want 400", resp.StatusCode)
+	}
+	if resp, _ := f.call(t, http.MethodPost, "/api/v1/tickets", f.token, map[string]any{
+		"request_id":             "bad-retry-ticket",
+		"repo":                   "owner/repo",
+		"title":                  "bad",
+		"body":                   "retry missing",
+		"retried_from_ticket_id": "t_missing",
+	}); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("POST /api/v1/tickets missing retried_from = %d, want 400", resp.StatusCode)
+	}
+
+	// Create failed job A, then retry job B via POST /machinist/run.
+	failedA := f.assign(t, "http-retry-a")
+	claimA, err := f.store.QueueRun(ctx, failedA.ID, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimedA, err := f.store.ClaimRun(ctx, "runner-1", []string{"claude"}, time.Now().Add(time.Minute), nil)
+	if err != nil || claimedA == nil {
+		t.Fatalf("ClaimRun A: %v %v", claimedA, err)
+	}
+	costA := 1.5
+	tokensA := int64(900)
+	if _, _, err := f.store.CompleteRun(ctx, tickets.RunCompletion{
+		RunID:  claimA.ID,
+		Status: tickets.RunFailed,
+		Tokens: &tokensA,
+		Cost:   &costA,
+	}, func(tickets.Ticket, string) tickets.Transition {
+		return tickets.Transition{State: tickets.StateFailed}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, body := f.call(t, http.MethodPost, "/machinist/run", f.token, map[string]any{
+		"key":                    "http-retry-b",
+		"pipeline":               "default",
+		"vars":                   map[string]string{"repo": "owner/repo"},
+		"prompt":                 "retry attempt B",
+		"retried_from_ticket_id": failedA.ID,
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /machinist/run retry B = %d: %s", resp.StatusCode, body)
+	}
+	var jobB struct {
+		ID                  string `json:"id"`
+		RetriedFromTicketID string `json:"retried_from_ticket_id"`
+	}
+	if err := json.Unmarshal(body, &jobB); err != nil {
+		t.Fatal(err)
+	}
+	if jobB.RetriedFromTicketID != failedA.ID {
+		t.Fatalf("jobB.retried_from_ticket_id = %q, want %q", jobB.RetriedFromTicketID, failedA.ID)
+	}
+
+	// Complete B as done -> A hidden by default, revealed with include_retried=1.
+	if _, _, err := f.store.Apply(ctx, jobB.ID, tickets.StateWorking, tickets.Transition{State: tickets.StateDone}); err != nil {
+		t.Fatal(err)
+	}
+
+	var defaultPage tickets.TicketPage
+	resp, body = f.call(t, http.MethodGet, "/api/v1/tickets?limit=50&offset=0", f.token, nil)
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(body, &defaultPage) != nil {
+		t.Fatalf("GET /api/v1/tickets = %d %s", resp.StatusCode, body)
+	}
+	if defaultPage.Counts.Failed != 0 || defaultPage.HiddenRetried != 1 || len(defaultPage.Tickets) != 1 || defaultPage.Tickets[0].ID != jobB.ID {
+		t.Fatalf("defaultPage = %+v", defaultPage)
+	}
+
+	var allPage tickets.TicketPage
+	resp, body = f.call(t, http.MethodGet, "/api/v1/tickets?limit=50&offset=0&include_retried=1", f.token, nil)
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(body, &allPage) != nil {
+		t.Fatalf("GET /api/v1/tickets?include_retried=1 = %d %s", resp.StatusCode, body)
+	}
+	if allPage.Counts.Failed != 1 || allPage.HiddenRetried != 1 || len(allPage.Tickets) != 2 {
+		t.Fatalf("allPage = %+v", allPage)
+	}
+
+	// Detail endpoints expose retried_from / retried_as.
+	var detailA struct {
+		RetriedAs []retryLinkView `json:"retried_as"`
+	}
+	resp, body = f.call(t, http.MethodGet, "/api/v1/tickets/"+failedA.ID, f.token, nil)
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(body, &detailA) != nil || len(detailA.RetriedAs) != 1 || detailA.RetriedAs[0].ID != jobB.ID {
+		t.Fatalf("GET detail A = %d %s", resp.StatusCode, body)
+	}
+
+	// Soft-delete A -> B's retried_from marks deleted:true, A's run events return 404, stats keep A's cost.
+	if resp, body := f.call(t, http.MethodDelete, "/api/v1/tickets/"+failedA.ID, f.token, nil); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("DELETE A = %d %s", resp.StatusCode, body)
+	}
+	if resp, _ := f.call(t, http.MethodGet, "/api/v1/runs/"+claimA.ID+"/events", f.token, nil); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET events for deleted ticket run = %d, want 404", resp.StatusCode)
+	}
+	var detailB struct {
+		RetriedFrom *retryLinkView `json:"retried_from"`
+	}
+	resp, body = f.call(t, http.MethodGet, "/api/v1/tickets/"+jobB.ID, f.token, nil)
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(body, &detailB) != nil || detailB.RetriedFrom == nil || !detailB.RetriedFrom.Deleted || detailB.RetriedFrom.ID != failedA.ID {
+		t.Fatalf("GET detail B after A deleted = %d %s", resp.StatusCode, body)
+	}
+	var stats tickets.Stats
+	resp, body = f.call(t, http.MethodGet, "/api/v1/stats?days=14", f.token, nil)
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(body, &stats) != nil {
+		t.Fatalf("GET /api/v1/stats = %d %s", resp.StatusCode, body)
+	}
+	if stats.Cost != costA || stats.Tokens != tokensA {
+		t.Fatalf("stats after soft-delete = cost %.2f tokens %d, want %.2f and %d", stats.Cost, stats.Tokens, costA, tokensA)
+	}
+}

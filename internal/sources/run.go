@@ -35,15 +35,16 @@ func ResolvePipelineAlias(pipeline, preset string) (string, error) {
 
 // RunRequest starts a job. Any system can send one: a tracker, a schedule or curl.
 type RunRequest struct {
-	Key        string            `json:"key"`
-	Pipeline   string            `json:"pipeline,omitempty"`
-	Preset     string            `json:"preset,omitempty"`
-	BaseBranch string            `json:"base_branch,omitempty"`
-	Vars       map[string]string `json:"vars"`
-	Prompt     string            `json:"prompt"`
-	Harness    string            `json:"harness,omitempty"`
-	Model      string            `json:"model,omitempty"`
-	RunsOn     []string          `json:"runs_on,omitempty"`
+	Key                 string            `json:"key"`
+	Pipeline            string            `json:"pipeline,omitempty"`
+	Preset              string            `json:"preset,omitempty"`
+	BaseBranch          string            `json:"base_branch,omitempty"`
+	Vars                map[string]string `json:"vars"`
+	Prompt              string            `json:"prompt"`
+	Harness             string            `json:"harness,omitempty"`
+	Model               string            `json:"model,omitempty"`
+	RunsOn              []string          `json:"runs_on,omitempty"`
+	RetriedFromTicketID string            `json:"retried_from_ticket_id,omitempty"`
 	// Origin is where the request came from: tickets.OriginWeb for the web
 	// app, and tickets.OriginAPI otherwise. The caller sets it, not the body.
 	Origin string `json:"-"`
@@ -76,18 +77,19 @@ func (i *Intake) Run(ctx context.Context, request RunRequest, by string) (ticket
 		origin = tickets.OriginAPI
 	}
 	return i.start(ctx, start{
-		source:     "run",
-		origin:     origin,
-		key:        "run:" + request.Key,
-		preset:     pipeline,
-		repo:       request.Vars[repoVar],
-		baseBranch: request.BaseBranch,
-		vars:       request.Vars,
-		prompt:     request.Prompt,
-		harness:    harnessName,
-		model:      model,
-		runsOn:     runsOn,
-		by:         by,
+		source:              "run",
+		origin:              origin,
+		key:                 "run:" + request.Key,
+		preset:              pipeline,
+		repo:                request.Vars[repoVar],
+		baseBranch:          request.BaseBranch,
+		vars:                request.Vars,
+		prompt:              request.Prompt,
+		harness:             harnessName,
+		model:               model,
+		runsOn:              runsOn,
+		retriedFromTicketID: strings.TrimSpace(request.RetriedFromTicketID),
+		by:                  by,
 	})
 }
 
@@ -138,7 +140,7 @@ func (i *Intake) Trigger(ctx context.Context, request TriggerRequest) (tickets.T
 // of the original issue or message, if there is one.
 type start struct {
 	source, origin, link, key, preset, repo, baseBranch, prompt, harness, model, by string
-	parentTicketID, mergeSHA                                                        string
+	parentTicketID, retriedFromTicketID, mergeSHA                                   string
 	vars                                                                            map[string]string
 	runsOn                                                                          []string
 	// preResolved skips re-looking up the preset and resolving its vars when
@@ -200,23 +202,33 @@ func (i *Intake) start(ctx context.Context, job start) (tickets.Ticket, bool, er
 	if prompt == "" {
 		return tickets.Ticket{}, false, invalid("prompt is required")
 	}
+	retriedFrom := strings.TrimSpace(job.retriedFromTicketID)
+	if retriedFrom != "" {
+		if _, err := i.Store.Ticket(ctx, retriedFrom); err != nil {
+			if errors.Is(err, tickets.ErrNotFound) {
+				return tickets.Ticket{}, false, invalid("retried_from_ticket_id %q does not exist", retriedFrom)
+			}
+			return tickets.Ticket{}, false, err
+		}
+	}
 	return i.Store.CreateTicket(ctx, tickets.NewTicket{
-		Source:         job.source,
-		Origin:         job.origin,
-		SourceURL:      job.link,
-		Repo:           repository,
-		BaseBranch:     job.baseBranch,
-		Title:          title(prompt),
-		Body:           prompt,
-		Agent:          job.preset,
-		Harness:        job.harness,
-		Model:          job.model,
-		RunsOn:         job.runsOn,
-		Vars:           resolvedVars,
-		ParentTicketID: job.parentTicketID,
-		MergeSHA:       job.mergeSHA,
-		CreatedBy:      job.by,
-		SourceKey:      job.key,
+		Source:              job.source,
+		Origin:              job.origin,
+		SourceURL:           job.link,
+		Repo:                repository,
+		BaseBranch:          job.baseBranch,
+		Title:               title(prompt),
+		Body:                prompt,
+		Agent:               job.preset,
+		Harness:             job.harness,
+		Model:               job.model,
+		RunsOn:              job.runsOn,
+		Vars:                resolvedVars,
+		ParentTicketID:      job.parentTicketID,
+		RetriedFromTicketID: retriedFrom,
+		MergeSHA:            job.mergeSHA,
+		CreatedBy:           job.by,
+		SourceKey:           job.key,
 	})
 }
 

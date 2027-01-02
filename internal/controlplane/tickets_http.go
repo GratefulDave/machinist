@@ -96,6 +96,7 @@ func (s *Server) listTickets(w http.ResponseWriter, r *http.Request, _ string) {
 	}
 
 	filter.AsksOwner = query.Get("asks_owner") == "1"
+	filter.IncludeRetried = query.Get("include_retried") == "1"
 
 	view := strings.TrimSpace(query.Get("view"))
 	if view != "" && view != "board" && view != "list" {
@@ -189,6 +190,25 @@ func (s *Server) getTicket(w http.ResponseWriter, r *http.Request, _ string) {
 	if ticket.ParentTicketID != "" {
 		detail["parent_id"] = ticket.ParentTicketID
 	}
+	if ticket.RetriedFromTicketID != "" {
+		prev, err := s.store.Ticket(r.Context(), ticket.RetriedFromTicketID)
+		if errors.Is(err, tickets.ErrNotFound) {
+			detail["retried_from"] = retryLinkView{ID: ticket.RetriedFromTicketID, Deleted: true}
+		} else if err != nil {
+			writeTicketError(w, err)
+			return
+		} else {
+			detail["retried_from"] = retryLinkView{ID: prev.ID, Title: prev.Title, State: prev.State}
+		}
+	}
+	retriedAs, err := s.store.RetriedAsTickets(r.Context(), id)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	if len(retriedAs) > 0 {
+		detail["retried_as"] = retryLinkViews(retriedAs)
+	}
 	if len(children) > 0 {
 		detail["children"] = children
 	}
@@ -262,6 +282,26 @@ func (s *Server) ticketScores(w http.ResponseWriter, r *http.Request, _ string) 
 		scores = []tickets.ScorerObservation{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"scores": scores})
+}
+
+// retryLinkView describes a ticket linked via retry lineage.
+type retryLinkView struct {
+	ID      string `json:"id"`
+	Title   string `json:"title,omitempty"`
+	State   string `json:"state,omitempty"`
+	Deleted bool   `json:"deleted,omitempty"`
+}
+
+func retryLinkViews(items []tickets.Ticket) []retryLinkView {
+	views := make([]retryLinkView, 0, len(items))
+	for _, item := range items {
+		views = append(views, retryLinkView{
+			ID:    item.ID,
+			Title: item.Title,
+			State: item.State,
+		})
+	}
+	return views
 }
 
 // childStepView is one step in a triggered child job's current/latest pipeline.
@@ -951,7 +991,12 @@ func (s *Server) deleteTicket(w http.ResponseWriter, r *http.Request, tokenName 
 
 func (s *Server) runEvents(w http.ResponseWriter, r *http.Request, _ string) {
 	id := r.PathValue("id")
-	if _, err := s.store.Run(r.Context(), id); err != nil {
+	run, err := s.store.Run(r.Context(), id)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	if _, err := s.store.Ticket(r.Context(), run.TicketID); err != nil {
 		writeTicketError(w, err)
 		return
 	}
@@ -977,6 +1022,10 @@ func (s *Server) runEvents(w http.ResponseWriter, r *http.Request, _ string) {
 func (s *Server) runPatch(w http.ResponseWriter, r *http.Request, _ string) {
 	run, err := s.store.Run(r.Context(), r.PathValue("id"))
 	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	if _, err := s.store.Ticket(r.Context(), run.TicketID); err != nil {
 		writeTicketError(w, err)
 		return
 	}

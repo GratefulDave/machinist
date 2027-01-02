@@ -401,6 +401,10 @@ span.retry-as-new { display: inline-flex; }
 .merge-confirm p { width: 100%; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 .run-again, .cancel-job, .delete-job { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .run-again-buttons, .delete-job-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.delete-job-note { color: var(--muted-foreground); font-size: 12px; line-height: 16px; }
+.job-retry-list { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; }
+.job-retry-deleted, .merged-job-deleted { color: var(--muted-foreground); }
+.merged-job-deleted .muted { color: var(--faint); font-weight: 400; }
 .run-again-form { display: grid; gap: 8px; width: min(320px, 100%); }
 
 /* The pipeline: one node per step, left to right, compact so 6-7 steps fit cleanly on desktop. */

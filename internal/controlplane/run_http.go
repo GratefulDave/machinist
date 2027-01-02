@@ -43,10 +43,12 @@ type job struct {
 	State      string            `json:"state"`
 	// Gate holds the active approval gate while waiting, or the most recent
 	// gate decision metadata once decided.
-	Gate     *tickets.Gate  `json:"gate,omitempty"`
-	ParentID string         `json:"parent_id,omitempty"`
-	Children []childJobView `json:"children,omitempty"`
-	PRNumber int            `json:"pr_number,omitempty"`
+	Gate                *tickets.Gate   `json:"gate,omitempty"`
+	ParentID            string          `json:"parent_id,omitempty"`
+	RetriedFromTicketID string          `json:"retried_from_ticket_id,omitempty"`
+	RetriedAs           []retryLinkView `json:"retried_as,omitempty"`
+	Children            []childJobView  `json:"children,omitempty"`
+	PRNumber            int             `json:"pr_number,omitempty"`
 	// PRState is open, merged or closed, once the job has a pull request.
 	PRState string `json:"pr_state,omitempty"`
 	// MergeGateDecision, MergeGateRisk and MergeGateReason are the merge
@@ -97,31 +99,32 @@ func (s *Server) buildJob(ticket tickets.Ticket, runs []tickets.Run, key, curren
 	maps.Copy(vars, ticket.Vars)
 	vars["repo"] = ticket.Repo
 	view := job{
-		ID:                ticket.ID,
-		Key:               key,
-		Source:            ticket.Origin,
-		SourceURL:         ticket.SourceURL,
-		Pipeline:          ticket.Agent,
-		Preset:            ticket.Agent,
-		BaseBranch:        ticket.BaseBranch,
-		Harness:           ticket.Harness,
-		Model:             ticket.Model,
-		Vars:              vars,
-		RunsOn:            effectiveRunsOnFrom(s.factoryForTicket(ticket), ticket),
-		Title:             ticket.Title,
-		State:             jobState(ticket, runs),
-		CurrentStep:       currentStep,
-		Gate:              ticket.Gate,
-		ParentID:          ticket.ParentTicketID,
-		PRNumber:          ticket.PRNumber,
-		PRState:           ticket.PRState,
-		MergeGateDecision: ticket.MergeGateDecision,
-		MergeGateRisk:     ticket.MergeGateRisk,
-		MergeGateReason:   ticket.MergeGateReason,
-		MergeView:         ticket.MergeView,
-		CreatedBy:         ticket.CreatedBy,
-		CreatedAt:         ticket.CreatedAt,
-		UpdatedAt:         ticket.UpdatedAt,
+		ID:                  ticket.ID,
+		Key:                 key,
+		Source:              ticket.Origin,
+		SourceURL:           ticket.SourceURL,
+		Pipeline:            ticket.Agent,
+		Preset:              ticket.Agent,
+		BaseBranch:          ticket.BaseBranch,
+		Harness:             ticket.Harness,
+		Model:               ticket.Model,
+		Vars:                vars,
+		RunsOn:              effectiveRunsOnFrom(s.factoryForTicket(ticket), ticket),
+		Title:               ticket.Title,
+		State:               jobState(ticket, runs),
+		CurrentStep:         currentStep,
+		Gate:                ticket.Gate,
+		ParentID:            ticket.ParentTicketID,
+		RetriedFromTicketID: ticket.RetriedFromTicketID,
+		PRNumber:            ticket.PRNumber,
+		PRState:             ticket.PRState,
+		MergeGateDecision:   ticket.MergeGateDecision,
+		MergeGateRisk:       ticket.MergeGateRisk,
+		MergeGateReason:     ticket.MergeGateReason,
+		MergeView:           ticket.MergeView,
+		CreatedBy:           ticket.CreatedBy,
+		CreatedAt:           ticket.CreatedAt,
+		UpdatedAt:           ticket.UpdatedAt,
 	}
 	for _, run := range runs {
 		if run.Tokens != nil {
@@ -197,7 +200,7 @@ func requestOrigin(r *http.Request) string {
 func (s *Server) listJobs(w http.ResponseWriter, r *http.Request, _ string) {
 	ctx := r.Context()
 	query := r.URL.Query()
-	found, err := s.store.ListTickets(ctx, tickets.TicketFilter{Repo: query.Get("repo"), Source: query.Get("source")})
+	found, err := s.store.ListTickets(ctx, tickets.TicketFilter{Repo: query.Get("repo"), Source: query.Get("source"), IncludeRetried: query.Get("include_retried") == "1"})
 	if err != nil {
 		writeTicketError(w, err)
 		return
@@ -248,6 +251,14 @@ func (s *Server) getJob(w http.ResponseWriter, r *http.Request, _ string) {
 	if view.Children, err = s.childJobViews(r.Context(), ticket.ID, jobState); err != nil {
 		writeTicketError(w, err)
 		return
+	}
+	retriedAs, err := s.store.RetriedAsTickets(r.Context(), ticket.ID)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	if len(retriedAs) > 0 {
+		view.RetriedAs = retryLinkViews(retriedAs)
 	}
 	if scores, err := s.store.ScorerObservationsForTicket(r.Context(), ticket.ID); err == nil && len(scores) > 0 {
 		view.Scores = scores

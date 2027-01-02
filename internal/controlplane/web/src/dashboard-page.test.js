@@ -151,13 +151,17 @@ test("Dashboard Overview omits merge gate from detailed metrics summary and body
 test("Dashboard lists merged jobs with what they come to", { timeout: 30000 }, async context => {
   await mountDashboard(context, makeStats({ merged_jobs: [
     { id: "t_1", title: "First", repo: "owner/app", merged_in: 50, merged_at: "2026-11-29T10:00:00Z", millis: 3_600_000, cost: 2, estimated_cost: 0, priced: true },
-    { id: "t_2", title: "Second", repo: "owner/app", pr_number: 7, merged_at: "2026-11-28T10:00:00Z", millis: 7_200_000, cost: 0, estimated_cost: 0, priced: false },
+    { id: "t_2", title: "Second", repo: "owner/app", pr_number: 7, merged_at: "2026-11-28T10:00:00Z", millis: 7_200_000, cost: 0, estimated_cost: 0, priced: false, deleted: true },
   ] }));
   const section = document.querySelector("#merged-jobs-heading").parentElement;
   assert.match(section.textContent, /2 jobs merged in the last 14 days/);
   assert.match(section.textContent, /\$2\.00/);
   assert.match(section.textContent, /1 job with no known price left out/);
   assert.match(section.textContent, /Merged in #50.*Price not known/);
+  const rows = section.querySelectorAll("table.merged-jobs tbody tr");
+  assert.ok(rows[0].querySelector('a[href="#/jobs/t_1"]'), "live merged job links to its detail page");
+  assert.equal(rows[1].querySelector("a"), null, "deleted merged job must not render a broken link");
+  assert.match(rows[1].textContent, /Second \(deleted\)/);
 });
 
 test("Dashboard renders job cost metrics, sparse over-time chart, by-pipeline cost comparison, and pipeline/step timing", { timeout: 30000 }, async context => {

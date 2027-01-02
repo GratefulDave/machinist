@@ -823,3 +823,85 @@ test("Failed quick filter opens bounded history in one click, including failures
   assert.equal(document.querySelector(".board") !== null, true);
   assert.equal(requests.at(-1).searchParams.has("state"), false);
 });
+
+test("Show retried toggle hides superseded multi-hop failures by default and requests include_retried=1", { timeout: 30000 }, async context => {
+  const { dom, cleanup } = setupDOM("board");
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  context.after(async () => {
+    await act(async () => root.unmount());
+    await server.close();
+    cleanup();
+  });
+
+  const { ticketsPath, supersededRetryIDs } = await server.ssrLoadModule("/src/jobs.js");
+  assert.equal(ticketsPath({ view: "list", includeRetried: true }).includes("include_retried=1"), true);
+  assert.equal(ticketsPath({ view: "list", includeRetried: false }).includes("include_retried=1"), false);
+  const chain = [
+    { id: "t_a", state: "failed", repo: "o/r", title: "Attempt A", updated_at: "2026-11-29T10:00:00Z", created_at: "2026-11-29T10:00:00Z" },
+    { id: "t_b", state: "failed", retried_from_ticket_id: "t_a", repo: "o/r", title: "Attempt B", updated_at: "2026-11-29T10:05:00Z", created_at: "2026-11-29T10:05:00Z" },
+    { id: "t_c", state: "done", retried_from_ticket_id: "t_b", repo: "o/r", title: "Attempt C", updated_at: "2026-11-29T10:10:00Z", created_at: "2026-11-29T10:10:00Z" },
+  ];
+  assert.deepEqual([...supersededRetryIDs(chain)].sort(), ["t_a", "t_b"]);
+
+  const { JobsPage } = await server.ssrLoadModule("/src/jobs-page.jsx");
+
+  // Controlled mode hides t_a and t_b until toggled on.
+  await act(async () => root.render(React.createElement(JobsPage, { tickets: chain, loaded: true, role: "viewer" })));
+  assert.equal(document.body.textContent.includes("Attempt A"), false);
+  assert.equal(document.body.textContent.includes("Attempt B"), false);
+  assert.equal(document.body.textContent.includes("Attempt C"), true);
+  const toggle = () => document.querySelector(".retried-toggle");
+  assert.equal(toggle().getAttribute("aria-pressed"), "false");
+  assert.equal(toggle().querySelector(".filter-chip-count").textContent, "2");
+  await act(async () => toggle().click());
+  assert.equal(toggle().getAttribute("aria-pressed"), "true");
+  assert.equal(document.body.textContent.includes("Attempt A"), true);
+  assert.equal(document.body.textContent.includes("Attempt B"), true);
+
+  // Server mode passes include_retried=1 when toggled on.
+  const requests = [];
+  globalThis.fetch = async url => {
+    const parsed = new URL(url, "http://localhost");
+    requests.push(parsed);
+    const include = parsed.searchParams.get("include_retried") === "1";
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: name => (name.toLowerCase() === "content-type" ? "application/json" : null) },
+      json: async () => ({
+        tickets: include ? chain : [chain[2]],
+        total: include ? 3 : 1,
+        limit: 20,
+        offset: 0,
+        has_more: false,
+        done_total: include ? 3 : 1,
+        hidden_retried: 2,
+        counts: { queued: 0, running: 0, waiting: 0, done: 1, failed: include ? 2 : 0, needs_person: 0, cancelled: 0 },
+        sources: ["web"],
+        repos: ["o/r"],
+        running: [],
+      }),
+      text: async () => JSON.stringify({
+        tickets: include ? chain : [chain[2]],
+        total: include ? 3 : 1,
+        limit: 20,
+        offset: 0,
+        has_more: false,
+        done_total: include ? 3 : 1,
+        hidden_retried: 2,
+        counts: { queued: 0, running: 0, waiting: 0, done: 1, failed: include ? 2 : 0, needs_person: 0, cancelled: 0 },
+        sources: ["web"],
+        repos: ["o/r"],
+        running: [],
+      }),
+    };
+  };
+  await act(async () => root.render(React.createElement(JobsPage, { key: "server", runners: [], role: "viewer" })));
+  await eventually(() => assert.ok(document.querySelector(".retried-toggle")));
+  assert.equal(requests.at(-1).searchParams.get("include_retried"), null);
+  await act(async () => toggle().click());
+  await eventually(() => assert.equal(requests.at(-1).searchParams.get("include_retried"), "1"));
+  void dom;
+});
