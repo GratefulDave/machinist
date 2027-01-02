@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"math"
 	"path"
 	"slices"
 	"sort"
@@ -160,10 +161,77 @@ type StatsGroup struct {
 	Tokens    int64   `json:"tokens"`
 	Cost      float64 `json:"cost"`
 	// EstimatedCost is list price for tokens with no reported cost.
-	EstimatedCost float64 `json:"estimated_cost"`
-	HasCost       bool    `json:"has_cost"`
-	CostUnknown   int     `json:"cost_unknown"`
-	MergedPRs     int     `json:"merged_prs"`
+	EstimatedCost float64        `json:"estimated_cost"`
+	HasCost       bool           `json:"has_cost"`
+	CostUnknown   int            `json:"cost_unknown"`
+	MergedPRs     int            `json:"merged_prs"`
+	JobCost       JobCostMetrics `json:"job_cost"`
+}
+
+// JobCostMetrics summarises finished job outcomes, spend, and per-job cost
+// averages. Cancelled jobs are tracked separately and excluded from
+// FinishedJobs, FailedJobs, TotalSpend, and all four averages. Unpriced jobs
+// are excluded from spend totals and denominators so missing prices never
+// deflate averages.
+type JobCostMetrics struct {
+	FinishedJobs       int     `json:"finished_jobs"`
+	SuccessJobs        int     `json:"success_jobs"`
+	FailedJobs         int     `json:"failed_jobs"`
+	CancelledJobs      int     `json:"cancelled_jobs"`
+	PricedJobs         int     `json:"priced_jobs"`
+	PricedSuccessJobs  int     `json:"priced_success_jobs"`
+	PricedFailedJobs   int     `json:"priced_failed_jobs"`
+	UnknownJobs        int     `json:"unknown_jobs"`
+	UnknownSuccessJobs int     `json:"unknown_success_jobs"`
+	UnknownFailedJobs  int     `json:"unknown_failed_jobs"`
+	TotalSpend         float64 `json:"total_spend"`
+	SuccessSpend       float64 `json:"success_spend"`
+	FailedSpend        float64 `json:"failed_spend"`
+	CancelledSpend     float64 `json:"cancelled_spend"`
+	// TotalSpendPerSuccess is (SuccessSpend + FailedSpend) / PricedSuccessJobs.
+	TotalSpendPerSuccess *float64 `json:"total_spend_per_success"`
+	// AvgCostPerJob is (SuccessSpend + FailedSpend) / PricedJobs.
+	AvgCostPerJob *float64 `json:"avg_cost_per_job"`
+	// AvgCostPerSuccess is SuccessSpend / PricedSuccessJobs.
+	AvgCostPerSuccess *float64 `json:"avg_cost_per_success"`
+	// AvgCostPerFailed is FailedSpend / PricedFailedJobs.
+	AvgCostPerFailed *float64 `json:"avg_cost_per_failed"`
+}
+
+// DailyJobCost is one UTC day's finished job cost metrics.
+type DailyJobCost struct {
+	Day string `json:"day"`
+	JobCostMetrics
+}
+
+// TimingBucket summarises a set of measured durations in milliseconds.
+type TimingBucket struct {
+	Count        int    `json:"count"`
+	TotalMillis  int64  `json:"total_millis"`
+	AvgMillis    *int64 `json:"avg_millis"`
+	MedianMillis *int64 `json:"median_millis"`
+}
+
+// TimingSplit groups timing buckets by overall finished, successful, and
+// failed jobs. Cancelled jobs are excluded.
+type TimingSplit struct {
+	Total      TimingBucket `json:"total"`
+	Successful TimingBucket `json:"successful"`
+	Failed     TimingBucket `json:"failed"`
+}
+
+// StepTiming summarises duration metrics for one pipeline step.
+type StepTiming struct {
+	Step   string      `json:"step"`
+	Timing TimingSplit `json:"timing"`
+}
+
+// PipelineTiming summarises overall and per-step duration metrics for one
+// pipeline.
+type PipelineTiming struct {
+	Pipeline string       `json:"pipeline"`
+	Overall  TimingSplit  `json:"overall"`
+	Steps    []StepTiming `json:"steps"`
 }
 
 // MonthSpend summarises calendar UTC month-to-date spend, tokens and unknown
@@ -260,6 +328,16 @@ type Stats struct {
 	Steward    StewardStats `json:"steward"`
 	// Steps names every step that ran in the range, the most run first.
 	Steps []string `json:"steps"`
+	// JobCost summarises finished job spend and cost-per-job averages.
+	JobCost JobCostMetrics `json:"job_cost"`
+	// DailyJobCost lists one UTC day's finished job cost metrics in order.
+	DailyJobCost []DailyJobCost `json:"daily_job_cost"`
+	// PipelineDailyCost maps each pipeline name to its DailyJobCost series.
+	PipelineDailyCost map[string][]DailyJobCost `json:"pipeline_daily_cost"`
+	// PipelineTimings summarises overall and per-step timings per pipeline.
+	PipelineTimings []PipelineTiming `json:"pipeline_timings"`
+	// StepTimings summarises overall timings per step across pipelines.
+	StepTimings []StepTiming `json:"step_timings"`
 }
 
 func countJob(counts *JobCounts, state string) {
@@ -293,18 +371,24 @@ func (s *Store) Stats(ctx context.Context, days int, repo string) (Stats, error)
 	today := now.Truncate(24 * time.Hour)
 	first := today.AddDate(0, 0, 1-days)
 	stats := Stats{
-		Days:         days,
-		Repo:         repo,
-		Repositories: []string{},
-		Daily:        make([]StatsDay, 0, days),
-		Models:       []ModelStats{},
-		ModelSteps:   []ModelStats{},
-		MergedJobs:   []MergedJob{},
+		Days:              days,
+		Repo:              repo,
+		Repositories:      []string{},
+		Daily:             make([]StatsDay, 0, days),
+		DailyJobCost:      make([]DailyJobCost, 0, days),
+		PipelineDailyCost: map[string][]DailyJobCost{},
+		PipelineTimings:   []PipelineTiming{},
+		StepTimings:       []StepTiming{},
+		Models:            []ModelStats{},
+		ModelSteps:        []ModelStats{},
+		MergedJobs:        []MergedJob{},
 	}
 	index := map[string]int{}
 	for day := first; !day.After(today); day = day.AddDate(0, 0, 1) {
-		index[day.Format(time.DateOnly)] = len(stats.Daily)
-		stats.Daily = append(stats.Daily, StatsDay{Day: day.Format(time.DateOnly), Steps: map[string]int{}})
+		dayKey := day.Format(time.DateOnly)
+		index[dayKey] = len(stats.Daily)
+		stats.Daily = append(stats.Daily, StatsDay{Day: dayKey, Steps: map[string]int{}})
+		stats.DailyJobCost = append(stats.DailyJobCost, DailyJobCost{Day: dayKey})
 	}
 
 	repoRows, err := s.q().QueryContext(ctx, `SELECT DISTINCT repo FROM tickets WHERE repo<>'' ORDER BY repo`)
@@ -476,6 +560,9 @@ func (s *Store) Stats(ctx context.Context, days int, repo string) (Stats, error)
 	}
 	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 	if err := s.ciStats(ctx, &stats, first, month, repo, index, presets, repos, sources); err != nil {
+		return Stats{}, err
+	}
+	if err := s.jobCostAndTimingStats(ctx, &stats, first, repo, index, presets, repos, sources); err != nil {
 		return Stats{}, err
 	}
 	stats.Presets = groups(presets, presetLengths)
@@ -1169,4 +1256,439 @@ func groups(found map[string]*StatsGroup, lengths map[string][]int64) []StatsGro
 		return list[a].Name < list[b].Name
 	})
 	return list
+}
+
+const finishedAtExpr = "COALESCE(t.merged_at,(SELECT MAX(r2.ended_at) FROM runs r2 WHERE r2.ticket_id=t.id),t.updated_at)"
+
+const (
+	finishedTicketsBaseQuery = `SELECT t.id,t.state,t.agent,t.repo,t.origin,` + finishedAtExpr + `
+FROM tickets t
+WHERE t.state IN (?,?,?) AND ` + finishedAtExpr + `>=?`
+	finishedRunsBaseQuery = `SELECT r.id,r.ticket_id,r.started_at,r.ended_at,
+  COALESCE(r.cost,(SELECT SUM(s.cost) FROM run_stages s WHERE s.run=r.id)),
+  COALESCE((SELECT SUM(s.estimated_cost) FROM run_stages s WHERE s.run=r.id),0),
+  EXISTS (SELECT 1 FROM run_stages s WHERE s.run=r.id AND ` + unpricedStage + `)
+FROM runs r JOIN tickets t ON t.id=r.ticket_id
+WHERE t.state IN (?,?,?) AND ` + finishedAtExpr + `>=?`
+	finishedStagesBaseQuery = `SELECT r.ticket_id,r.id,s.name,s.position,s.duration_millis
+FROM run_stages s JOIN runs r ON r.id=s.run JOIN tickets t ON t.id=r.ticket_id
+WHERE t.state IN (?,?,?) AND s.state<>? AND ` + finishedAtExpr + `>=?`
+	branchCICostBaseQuery = `SELECT repo,branch,COALESCE(SUM(usd),0)
+FROM ci_runs
+WHERE usd>0 AND branch LIKE 'machinist/%'`
+)
+
+type finishedJobAgg struct {
+	id            string
+	state         string
+	preset        string
+	repo          string
+	source        string
+	dayIndex      int
+	runIDs        []string
+	runCount      int
+	reportedCost  float64
+	hasReported   bool
+	estimatedCost float64
+	ciCost        float64
+	unpriced      bool
+	stepMillis    map[string]int64
+}
+
+type timingSplitAgg struct {
+	total      []int64
+	successful []int64
+	failed     []int64
+}
+
+func (a *timingSplitAgg) add(state string, ms int64) {
+	a.total = append(a.total, ms)
+	switch state {
+	case StateDone:
+		a.successful = append(a.successful, ms)
+	case StateFailed:
+		a.failed = append(a.failed, ms)
+	}
+}
+
+func (a *timingSplitAgg) finalize() TimingSplit {
+	return TimingSplit{
+		Total:      timingBucket(a.total),
+		Successful: timingBucket(a.successful),
+		Failed:     timingBucket(a.failed),
+	}
+}
+
+func timingBucket(values []int64) TimingBucket {
+	if len(values) == 0 {
+		return TimingBucket{}
+	}
+	var total int64
+	for _, v := range values {
+		total += v
+	}
+	sorted := slices.Clone(values)
+	slices.Sort(sorted)
+	median := percentile(sorted, 50)
+	avg := int64(math.Round(float64(total) / float64(len(values))))
+	return TimingBucket{
+		Count:        len(values),
+		TotalMillis:  total,
+		AvgMillis:    &avg,
+		MedianMillis: &median,
+	}
+}
+
+func addJobCost(m *JobCostMetrics, state string, priced bool, spend float64) {
+	switch state {
+	case StateDone:
+		m.SuccessJobs++
+		m.FinishedJobs++
+		if priced {
+			m.PricedSuccessJobs++
+			m.PricedJobs++
+			m.SuccessSpend += spend
+			m.TotalSpend += spend
+		} else {
+			m.UnknownSuccessJobs++
+			m.UnknownJobs++
+		}
+	case StateFailed:
+		m.FailedJobs++
+		m.FinishedJobs++
+		if priced {
+			m.PricedFailedJobs++
+			m.PricedJobs++
+			m.FailedSpend += spend
+			m.TotalSpend += spend
+		} else {
+			m.UnknownFailedJobs++
+			m.UnknownJobs++
+		}
+	case StateCancelled:
+		m.CancelledJobs++
+		if priced {
+			m.CancelledSpend += spend
+		}
+	}
+}
+
+func finalizeJobCostMetrics(m *JobCostMetrics) {
+	if m.PricedSuccessJobs > 0 {
+		totalPerSuccess := m.TotalSpend / float64(m.PricedSuccessJobs)
+		avgSuccess := m.SuccessSpend / float64(m.PricedSuccessJobs)
+		m.TotalSpendPerSuccess = &totalPerSuccess
+		m.AvgCostPerSuccess = &avgSuccess
+	}
+	if m.PricedJobs > 0 {
+		avgJob := m.TotalSpend / float64(m.PricedJobs)
+		m.AvgCostPerJob = &avgJob
+	}
+	if m.PricedFailedJobs > 0 {
+		avgFailed := m.FailedSpend / float64(m.PricedFailedJobs)
+		m.AvgCostPerFailed = &avgFailed
+	}
+}
+
+func (s *Store) jobCostAndTimingStats(
+	ctx context.Context,
+	stats *Stats,
+	first time.Time,
+	repo string,
+	index map[string]int,
+	presets, repos, sources map[string]*StatsGroup,
+) error {
+	since := stamp(first)
+	group := func(groups map[string]*StatsGroup, name string) *StatsGroup {
+		if groups[name] == nil {
+			groups[name] = &StatsGroup{Name: name}
+		}
+		return groups[name]
+	}
+
+	// 1. Finished tickets in range (done, failed, cancelled).
+	ticketsWhere, ticketsArgs := repoClause("t.repo", repo, []any{StateDone, StateFailed, StateCancelled, since})
+	ticketRows, err := s.q().QueryContext(ctx, finishedTicketsBaseQuery+ticketsWhere, ticketsArgs...)
+	if err != nil {
+		return err
+	}
+
+	finished := map[string]*finishedJobAgg{}
+	for ticketRows.Next() {
+		var id, state, preset, repoName, source string
+		var finishedAt sql.NullString
+		if err := ticketRows.Scan(&id, &state, &preset, &repoName, &source, &finishedAt); err != nil {
+			ticketRows.Close()
+			return err
+		}
+		dayIdx := -1
+		if t := parseTime(finishedAt); t != nil {
+			if i, ok := index[t.UTC().Format(time.DateOnly)]; ok {
+				dayIdx = i
+			}
+		}
+		finished[id] = &finishedJobAgg{
+			id:         id,
+			state:      state,
+			preset:     preset,
+			repo:       repoName,
+			source:     source,
+			dayIndex:   dayIdx,
+			stepMillis: map[string]int64{},
+		}
+	}
+	err = ticketRows.Err()
+	ticketRows.Close()
+	if err != nil {
+		return err
+	}
+	if len(finished) == 0 {
+		return nil
+	}
+
+	// 2. All runs for those finished tickets.
+	runsWhere, runsArgs := repoClause("t.repo", repo, []any{StateDone, StateFailed, StateCancelled, since})
+	runRows, err := s.q().QueryContext(ctx, finishedRunsBaseQuery+runsWhere, runsArgs...)
+	if err != nil {
+		return err
+	}
+
+	runWallMs := map[string]int64{}
+	runStageSumMs := map[string]int64{}
+	for runRows.Next() {
+		var runID, ticketID string
+		var started, ended sql.NullString
+		var cost sql.NullFloat64
+		var estimated float64
+		var unpriced bool
+		if err := runRows.Scan(&runID, &ticketID, &started, &ended, &cost, &estimated, &unpriced); err != nil {
+			runRows.Close()
+			return err
+		}
+		job := finished[ticketID]
+		if job == nil {
+			continue
+		}
+		job.runIDs = append(job.runIDs, runID)
+		job.runCount++
+		job.reportedCost += cost.Float64
+		job.hasReported = job.hasReported || cost.Valid
+		job.estimatedCost += estimated
+		job.unpriced = job.unpriced || unpriced
+		startedAt, endedAt := parseTime(started), parseTime(ended)
+		if startedAt != nil && endedAt != nil {
+			runWallMs[runID] = max(endedAt.Sub(*startedAt).Milliseconds(), 0)
+		}
+	}
+	err = runRows.Err()
+	runRows.Close()
+	if err != nil {
+		return err
+	}
+
+	// 3. Non-skipped stages for those finished tickets.
+	stagesWhere, stagesArgs := repoClause("t.repo", repo, []any{StateDone, StateFailed, StateCancelled, protocol.StageSkipped, since})
+	stageRows, err := s.q().QueryContext(ctx, finishedStagesBaseQuery+stagesWhere, stagesArgs...)
+	if err != nil {
+		return err
+	}
+
+	pipelineStepPos := map[string]map[string]int{}
+	overallStepPos := map[string]int{}
+	recordPos := func(m map[string]int, step string, pos int) {
+		if prev, ok := m[step]; !ok || pos < prev {
+			m[step] = pos
+		}
+	}
+	for stageRows.Next() {
+		var ticketID, runID, stepName string
+		var pos int
+		var durationMillis int64
+		if err := stageRows.Scan(&ticketID, &runID, &stepName, &pos, &durationMillis); err != nil {
+			stageRows.Close()
+			return err
+		}
+		job := finished[ticketID]
+		if job == nil {
+			continue
+		}
+		if durationMillis > 0 {
+			runStageSumMs[runID] += durationMillis
+		}
+		if (job.state == StateDone || job.state == StateFailed) && durationMillis > 0 {
+			job.stepMillis[stepName] += durationMillis
+			if pipelineStepPos[job.preset] == nil {
+				pipelineStepPos[job.preset] = map[string]int{}
+			}
+			recordPos(pipelineStepPos[job.preset], stepName, pos)
+			recordPos(overallStepPos, stepName, pos)
+		}
+	}
+	err = stageRows.Err()
+	stageRows.Close()
+	if err != nil {
+		return err
+	}
+
+	// 4. Branch CI cost across finished tickets in one grouped query.
+	ciWhere, ciArgs := repoClause("repo", repo, nil)
+	ciRows, err := s.q().QueryContext(ctx, branchCICostBaseQuery+ciWhere+` GROUP BY repo,branch`, ciArgs...)
+	if err != nil {
+		return err
+	}
+
+	ciByBranch := map[[2]string]float64{}
+	for ciRows.Next() {
+		var repoName, branch string
+		var usd float64
+		if err := ciRows.Scan(&repoName, &branch, &usd); err != nil {
+			ciRows.Close()
+			return err
+		}
+		ciByBranch[[2]string{repoName, branch}] = usd
+	}
+	err = ciRows.Err()
+	ciRows.Close()
+	if err != nil {
+		return err
+	}
+
+	// Aggregate cost and timing across all finished jobs.
+	type pipelineTimingAgg struct {
+		overall timingSplitAgg
+		steps   map[string]*timingSplitAgg
+	}
+	pTimings := map[string]*pipelineTimingAgg{}
+	overallSteps := map[string]*timingSplitAgg{}
+	getPipelineTiming := func(name string) *pipelineTimingAgg {
+		if pTimings[name] == nil {
+			pTimings[name] = &pipelineTimingAgg{steps: map[string]*timingSplitAgg{}}
+		}
+		return pTimings[name]
+	}
+	getStepTiming := func(m map[string]*timingSplitAgg, step string) *timingSplitAgg {
+		if m[step] == nil {
+			m[step] = &timingSplitAgg{}
+		}
+		return m[step]
+	}
+	ensurePipelineDaily := func(preset string) []DailyJobCost {
+		if stats.PipelineDailyCost[preset] == nil {
+			series := make([]DailyJobCost, len(stats.DailyJobCost))
+			for i := range stats.DailyJobCost {
+				series[i] = DailyJobCost{Day: stats.DailyJobCost[i].Day}
+			}
+			stats.PipelineDailyCost[preset] = series
+		}
+		return stats.PipelineDailyCost[preset]
+	}
+
+	for _, job := range finished {
+		job.ciCost = ciByBranch[[2]string{job.repo, "machinist/" + job.id}]
+		jobSpend := job.reportedCost + job.estimatedCost + job.ciCost
+		priced := !job.unpriced && (job.hasReported || job.estimatedCost > 0 || (job.runCount == 0 && job.ciCost > 0))
+
+		addJobCost(&stats.JobCost, job.state, priced, jobSpend)
+		addJobCost(&group(presets, job.preset).JobCost, job.state, priced, jobSpend)
+		addJobCost(&group(repos, job.repo).JobCost, job.state, priced, jobSpend)
+		addJobCost(&group(sources, job.source).JobCost, job.state, priced, jobSpend)
+		if job.dayIndex >= 0 {
+			addJobCost(&stats.DailyJobCost[job.dayIndex].JobCostMetrics, job.state, priced, jobSpend)
+			addJobCost(&ensurePipelineDaily(job.preset)[job.dayIndex].JobCostMetrics, job.state, priced, jobSpend)
+		}
+
+		// Timing excludes cancelled jobs.
+		if job.state != StateDone && job.state != StateFailed {
+			continue
+		}
+		var jobDurationMs int64
+		var hasTiming bool
+		for _, runID := range job.runIDs {
+			if w := runWallMs[runID]; w > 0 {
+				jobDurationMs += w
+				hasTiming = true
+			} else if ss := runStageSumMs[runID]; ss > 0 {
+				jobDurationMs += ss
+				hasTiming = true
+			}
+		}
+		pt := getPipelineTiming(job.preset)
+		if hasTiming {
+			pt.overall.add(job.state, jobDurationMs)
+		}
+		for stepName, ms := range job.stepMillis {
+			if ms <= 0 {
+				continue
+			}
+			getStepTiming(pt.steps, stepName).add(job.state, ms)
+			getStepTiming(overallSteps, stepName).add(job.state, ms)
+		}
+	}
+
+	finalizeJobCostMetrics(&stats.JobCost)
+	for i := range stats.DailyJobCost {
+		finalizeJobCostMetrics(&stats.DailyJobCost[i].JobCostMetrics)
+	}
+	for _, g := range presets {
+		finalizeJobCostMetrics(&g.JobCost)
+	}
+	for _, g := range repos {
+		finalizeJobCostMetrics(&g.JobCost)
+	}
+	for _, g := range sources {
+		finalizeJobCostMetrics(&g.JobCost)
+	}
+	for _, series := range stats.PipelineDailyCost {
+		for i := range series {
+			finalizeJobCostMetrics(&series[i].JobCostMetrics)
+		}
+	}
+
+	sortStepTimings := func(list []StepTiming, pos map[string]int) {
+		sort.Slice(list, func(a, b int) bool {
+			pa, oka := pos[list[a].Step]
+			pb, okb := pos[list[b].Step]
+			if oka && okb && pa != pb {
+				return pa < pb
+			}
+			if oka != okb {
+				return oka
+			}
+			oa, ob := stepOrder(list[a].Step), stepOrder(list[b].Step)
+			if oa != ob {
+				return oa < ob
+			}
+			return list[a].Step < list[b].Step
+		})
+	}
+
+	stats.PipelineTimings = make([]PipelineTiming, 0, len(pTimings))
+	for name, pt := range pTimings {
+		steps := make([]StepTiming, 0, len(pt.steps))
+		for stepName, agg := range pt.steps {
+			steps = append(steps, StepTiming{Step: stepName, Timing: agg.finalize()})
+		}
+		sortStepTimings(steps, pipelineStepPos[name])
+		stats.PipelineTimings = append(stats.PipelineTimings, PipelineTiming{
+			Pipeline: name,
+			Overall:  pt.overall.finalize(),
+			Steps:    steps,
+		})
+	}
+	sort.Slice(stats.PipelineTimings, func(a, b int) bool {
+		if stats.PipelineTimings[a].Overall.Total.Count != stats.PipelineTimings[b].Overall.Total.Count {
+			return stats.PipelineTimings[a].Overall.Total.Count > stats.PipelineTimings[b].Overall.Total.Count
+		}
+		if stats.PipelineTimings[a].Overall.Total.TotalMillis != stats.PipelineTimings[b].Overall.Total.TotalMillis {
+			return stats.PipelineTimings[a].Overall.Total.TotalMillis > stats.PipelineTimings[b].Overall.Total.TotalMillis
+		}
+		return stats.PipelineTimings[a].Pipeline < stats.PipelineTimings[b].Pipeline
+	})
+
+	stats.StepTimings = make([]StepTiming, 0, len(overallSteps))
+	for stepName, agg := range overallSteps {
+		stats.StepTimings = append(stats.StepTimings, StepTiming{Step: stepName, Timing: agg.finalize()})
+	}
+	sortStepTimings(stats.StepTimings, overallStepPos)
+	return nil
 }

@@ -10,11 +10,13 @@ import { Source } from "./source-mark.jsx";
 import { formatDuration } from "./jobs.js";
 import { jobHref } from "./routes.js";
 import {
-  autoMergeRate, availableRepos, dailyTouchTrend, dashboardEmptyState, dayLabel, doneRate, formatCostPerPR, formatCount,
-  ciAmount, formatMedianCost, mergedTotals, formatMillis, formatPercent, formatRatio, formatSpend, formatTokens, formatUSD,
-  handsFreeDetail, handsFreeMerges, jobsDetail, linePoints, mergeGateRiskParts, mergedWindow, modelLabel, monthLabel, monthSpendOf,
-  niceMax, outcomes, plural, ranges, runsActiveDetail, runsOn, sortBySpend, sparkPoints, spendShare, statsPath, stepDays,
-  stepSeries, tabs, touchParts,
+  autoMergeRate, availableRepos, ciAmount, cumulativeJobCostDays, dailyTouchTrend, dashboardEmptyState, dayLabel,
+  doneRate, formatCostPerPR, formatCount, formatJobCostMetric, formatMedianCost, formatMillis, formatPercent,
+  formatRatio, formatSpend, formatTokens, formatUSD, handsFreeDetail, handsFreeMerges, hasJobCostData,
+  jobCostSeries, jobsDetail, linePoints, mergeGateRiskParts, mergedTotals, mergedWindow, modelLabel, monthLabel,
+  monthSpendOf, niceMax, outcomes, pipelineCostRows, plural, ranges, runsActiveDetail, runsOn, sortBySpend,
+  sparseLinePoints, sparkPoints, spendShare, statsPath, stepColorMap, stepDays, stepSeries, tabs,
+  timingBucketOf, timingMetricValue, touchParts,
 } from "./dashboard.js";
 
 const refreshMillis = 15_000;
@@ -305,6 +307,420 @@ function DetailedMetrics({ current }) {
   </details>;
 }
 
+function costMetricUnknown(day, key) {
+  if (!day) return 0;
+  if (key === "total_spend_per_success" || key === "avg_cost_per_success") return day.unknown_success_jobs || 0;
+  if (key === "avg_cost_per_failed") return day.unknown_failed_jobs || 0;
+  return day.unknown_jobs || 0;
+}
+
+function JobCostSummaryTiles({ jobCost = {} }) {
+  const successJobs = jobCost.success_jobs || 0;
+  const failedJobs = jobCost.failed_jobs || 0;
+  const cancelledJobs = jobCost.cancelled_jobs || 0;
+  const finishedJobs = jobCost.finished_jobs || 0;
+  const unknownJobs = jobCost.unknown_jobs || 0;
+  const unknownSuccess = jobCost.unknown_success_jobs || 0;
+  const unknownFailed = jobCost.unknown_failed_jobs || 0;
+  const totalSpend = jobCost.total_spend || 0;
+  const successSpend = jobCost.success_spend || 0;
+  const failedSpend = jobCost.failed_spend || 0;
+  const unpricedPart = count => count > 0 ? [`${formatCount(count)} unpriced left out`] : [];
+  const cancelledPart = cancelledJobs > 0 ? [`${formatCount(cancelledJobs)} cancelled excl.`] : [];
+
+  const totalPerSuccessDetail = [
+    totalSpend > 0 || jobCost.priced_jobs > 0 ? `Success ${formatUSD(successSpend)} · Failed ${formatUSD(failedSpend)}` : "No priced finished jobs",
+    ...unpricedPart(unknownJobs),
+  ].join(" · ");
+
+  const avgJobDetail = [
+    `${formatCount(finishedJobs)} finished (${formatCount(successJobs)} ok · ${formatCount(failedJobs)} failed)`,
+    ...cancelledPart,
+    ...unpricedPart(unknownJobs),
+  ].join(" · ");
+
+  const avgSuccessDetail = [
+    `${plural(successJobs, "successful job")}${jobCost.priced_success_jobs > 0 ? ` · ${formatUSD(successSpend)} spend` : ""}`,
+    ...unpricedPart(unknownSuccess),
+  ].join(" · ");
+
+  const avgFailedDetail = [
+    `${plural(failedJobs, "failed job")}${jobCost.priced_failed_jobs > 0 ? ` · ${formatUSD(failedSpend)} spend` : ""}`,
+    ...unpricedPart(unknownFailed),
+  ].join(" · ");
+
+  return <div className="stat-tiles stat-tiles-4">
+    <StatTile label="Total spend / successful job"
+      value={formatJobCostMetric(jobCost.total_spend_per_success, { unknown: unknownJobs })}
+      detail={totalPerSuccessDetail} />
+    <StatTile label="Avg cost / job"
+      value={formatJobCostMetric(jobCost.avg_cost_per_job, { unknown: unknownJobs })}
+      detail={avgJobDetail} />
+    <StatTile label="Avg cost / successful job"
+      value={formatJobCostMetric(jobCost.avg_cost_per_success, { unknown: unknownSuccess })}
+      detail={avgSuccessDetail} />
+    <StatTile label="Avg cost / failed job"
+      value={formatJobCostMetric(jobCost.avg_cost_per_failed, { unknown: unknownFailed })}
+      detail={avgFailedDetail} />
+  </div>;
+}
+
+// CostOverTimeChart renders the 4 job-cost averages over time. Null/zero-count
+// days are skipped when drawing polylines so gaps never drop to $0.
+function CostOverTimeChart({ id = "cost-per-job-chart", daily = [], pipelineDaily = {}, daysLabel }) {
+  const [mode, setMode] = useState("daily");
+  const [pipeline, setPipeline] = useState("");
+  const pipelineNames = Object.keys(pipelineDaily || {}).sort((a, b) => a.localeCompare(b));
+  const activePipeline = pipelineNames.includes(pipeline) ? pipeline : "";
+  const rawDays = activePipeline ? (pipelineDaily[activePipeline] || []) : daily;
+  const chartDays = mode === "cumulative" ? cumulativeJobCostDays(rawDays) : rawDays;
+
+  if (!chartDays.length) return null;
+
+  const finiteValues = chartDays.flatMap(day => jobCostSeries.map(({ key }) => day?.[key]).filter(Number.isFinite));
+  const hasPricedPoints = finiteValues.length > 0;
+  const top = niceMax(hasPricedPoints ? Math.max(...finiteValues) : 0);
+  const lines = jobCostSeries.map(({ key, color }) => ({
+    key,
+    color,
+    points: sparseLinePoints(chartDays.map(day => day?.[key]), top),
+  }));
+
+  const formatMetric = (_, day, key) => {
+    const value = day?.[key];
+    if (Number.isFinite(value)) return formatUSD(value);
+    return costMetricUnknown(day, key) > 0 ? "Price not known" : "—";
+  };
+
+  return <section className="dashboard-section" aria-labelledby={`${id}-section`}>
+    <div className="dashboard-section-head">
+      <h2 id={`${id}-section`} className="label">Job cost trend{daysLabel ? `, last ${daysLabel} days` : ""}</h2>
+      <div className="chart-controls">
+        {pipelineNames.length > 0 && <Select className="pipeline-filter" value={activePipeline} onChange={setPipeline} aria-label="Pipeline filter">
+          <option value="">All pipelines</option>
+          {pipelineNames.map(name => <option key={name} value={name}>{name}</option>)}
+        </Select>}
+        <div className="dashboard-toggle" role="group" aria-label="Cost trend mode">
+          <button type="button" aria-pressed={mode === "daily"} onClick={() => setMode("daily")}>Daily</button>
+          <button type="button" aria-pressed={mode === "cumulative"} onClick={() => setMode("cumulative")}>Cumulative</button>
+        </div>
+      </div>
+    </div>
+    <DayChart id={id} title="Cost per job over time" days={chartDays} series={jobCostSeries} top={top} flush
+      formatTick={tick => formatUSD(tick)}
+      formatValue={formatMetric}
+      note={!hasPricedPoints ? <p className="chart-note">No priced finished jobs in this range</p> : (activePipeline ? <p className="chart-note">Pipeline: <b>{activePipeline}</b></p> : undefined)}
+      tooltipExtra={day => <>
+        <span className="chart-tooltip-sep">Jobs <b>{formatCount(day.success_jobs || 0)} ok · {formatCount(day.failed_jobs || 0)} failed</b></span>
+        {(day.cancelled_jobs || 0) > 0 && <span>Cancelled (excl.) <b>{formatCount(day.cancelled_jobs)}</b></span>}
+        {(day.unknown_jobs || 0) > 0 && <span>Unpriced (excl.) <b>{formatCount(day.unknown_jobs)}</b></span>}
+        {(day.priced_jobs || 0) > 0 && <span>Total spend <b>{formatUSD(day.total_spend || 0)}</b></span>}
+      </>}
+      overlay={active => {
+        const activeDay = chartDays[active];
+        return <>
+          <svg className="chart-lines" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+            {lines.map(({ key, color, points }) => points.length >= 2
+              ? <polyline key={key} points={points.map(point => `${point.x},${point.y}`).join(" ")} style={{ stroke: color }} vectorEffect="non-scaling-stroke" />
+              : null)}
+          </svg>
+          {lines.map(({ key, color, points }) => points.map(point => (
+            <span key={`${key}:${point.index}`} className="chart-dot" aria-hidden="true" style={{ left: `${point.x}%`, top: `${point.y}%`, background: color }} />
+          )))}
+          {activeDay && lines.map(({ key, color, points }) => {
+            const point = points.find(p => p.index === active);
+            return point
+              ? <span key={`marker:${key}`} className="chart-marker" aria-hidden="true" style={{ left: `${point.x}%`, top: `${point.y}%`, background: color }} />
+              : null;
+          })}
+        </>;
+      }} />
+  </section>;
+}
+
+function JobCostSection({ current, showChart = true }) {
+  if (!hasJobCostData(current)) return null;
+  return <>
+    <JobCostSummaryTiles jobCost={current.job_cost} />
+    {showChart && <CostOverTimeChart daily={current.daily_job_cost || []} pipelineDaily={current.pipeline_daily_cost || {}} daysLabel={current.days} />}
+  </>;
+}
+
+function PipelineCostSection({ current }) {
+  const rows = pipelineCostRows(current);
+  const pricedRows = rows.filter(row => Number.isFinite(row.job_cost?.total_spend_per_success));
+  const maxPerSuccess = pricedRows.reduce((maxVal, row) => Math.max(maxVal, row.job_cost.total_spend_per_success), 0);
+  const totalFinished = rows.reduce((sum, row) => sum + (row.job_cost?.finished_jobs || 0), 0);
+  const totalUnknown = rows.reduce((sum, row) => sum + (row.job_cost?.unknown_jobs || 0), 0);
+  const noteText = totalFinished > 0
+    ? `${plural(totalFinished, "finished job")}${totalUnknown > 0 ? ` · ${formatCount(totalUnknown)} unpriced left out` : ""}`
+    : "";
+
+  return <section className="panel group-table spend-group-table pipeline-cost-section" aria-labelledby="spend-pipelines-table">
+    <div className="chart-head">
+      <h2 id="spend-pipelines-table" className="chart-title">Spend by pipeline</h2>
+      {noteText && <p className="chart-note">{noteText}</p>}
+    </div>
+    {rows.length ? <>
+      {pricedRows.length > 0 && <div className="pipeline-cost-bars" aria-label="Total spend per successful job by pipeline">
+        {pricedRows.map(row => {
+          const jc = row.job_cost;
+          const totalPerSuccess = jc.total_spend_per_success;
+          const widthPct = maxPerSuccess > 0 ? (totalPerSuccess / maxPerSuccess) * 100 : 0;
+          const totalSpendVal = jc.total_spend || 0;
+          const successShare = totalSpendVal > 0 ? ((jc.success_spend || 0) / totalSpendVal) * 100 : 100;
+          const failedShare = totalSpendVal > 0 ? ((jc.failed_spend || 0) / totalSpendVal) * 100 : 0;
+          return <div key={row.name} className="pipeline-cost-row">
+            <span className="pipeline-cost-name">{row.name}</span>
+            <span className="cost-bar-track" aria-hidden="true">
+              <span className="cost-bar-fill" style={{ width: `${Math.max(widthPct, 2)}%` }}>
+                {successShare > 0 && <span className="cost-bar-success" style={{ width: `${successShare}%` }} />}
+                {failedShare > 0 && <span className="cost-bar-failed" style={{ width: `${failedShare}%` }} />}
+              </span>
+            </span>
+            <span className="pipeline-cost-val">{formatUSD(totalPerSuccess)}</span>
+          </div>;
+        })}
+        <ul className="legend pipeline-cost-legend">
+          <li><span className="swatch" style={{ background: "var(--success)" }} aria-hidden="true" />Successful spend</li>
+          <li><span className="swatch" style={{ background: "var(--danger)" }} aria-hidden="true" />Failed spend</li>
+        </ul>
+      </div>}
+      <div className="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Pipeline</th>
+              <th scope="col">Jobs (ok / failed)</th>
+              <th scope="col">Total spend</th>
+              <th scope="col">Total / successful</th>
+              <th scope="col">Avg / job</th>
+              <th scope="col">Avg / successful</th>
+              <th scope="col">Avg / failed</th>
+            </tr>
+          </thead>
+          <tbody>{rows.map(group => {
+            const jc = group.job_cost || {};
+            const hasFinished = (jc.finished_jobs || 0) > 0;
+            const totalText = jc.priced_jobs > 0
+              ? formatUSD(jc.total_spend || 0)
+              : (jc.unknown_jobs > 0 ? "Price not known" : formatSpend(group));
+            const subParts = [];
+            if (jc.priced_jobs > 0 && ((jc.success_spend || 0) > 0 || (jc.failed_spend || 0) > 0)) {
+              subParts.push(`Ok ${formatUSD(jc.success_spend || 0)} · Failed ${formatUSD(jc.failed_spend || 0)}`);
+            }
+            if ((jc.cancelled_jobs || 0) > 0) subParts.push(`${formatCount(jc.cancelled_jobs)} cancelled`);
+            if ((jc.unknown_jobs || 0) > 0) subParts.push(`${formatCount(jc.unknown_jobs)} unpriced`);
+            const jobsCell = hasFinished
+              ? `${formatCount(jc.success_jobs || 0)} / ${formatCount(jc.failed_jobs || 0)}`
+              : formatCount(group.jobs?.total || 0);
+            const barRatio = Number.isFinite(jc.total_spend_per_success) && maxPerSuccess > 0
+              ? jc.total_spend_per_success / maxPerSuccess
+              : NaN;
+            return <tr key={group.name}>
+              <th scope="row">{group.name}</th>
+              <td>{jobsCell}</td>
+              <td>
+                <span className="spend-cell">
+                  <span>{totalText}</span>
+                  {subParts.length > 0 && <span className="spend-sub">{subParts.join(" · ")}</span>}
+                </span>
+              </td>
+              <td>
+                <span className="cost-inline-cell">
+                  {Number.isFinite(barRatio) && <span className="rate-track" aria-hidden="true"><span className="rate-fill cost-inline-fill" style={{ width: `${Math.max(Math.min(barRatio, 1) * 100, 3)}%` }} /></span>}
+                  {formatJobCostMetric(jc.total_spend_per_success, { unknown: jc.unknown_jobs })}
+                </span>
+              </td>
+              <td>{formatJobCostMetric(jc.avg_cost_per_job, { unknown: jc.unknown_jobs })}</td>
+              <td>{formatJobCostMetric(jc.avg_cost_per_success, { unknown: jc.unknown_success_jobs })}</td>
+              <td>{formatJobCostMetric(jc.avg_cost_per_failed, { unknown: jc.unknown_failed_jobs })}</td>
+            </tr>;
+          })}</tbody>
+        </table>
+      </div>
+    </> : <p className="page-note">No spend in this range.</p>}
+  </section>;
+}
+
+const timingOutcomes = [
+  ["total", "Total"],
+  ["successful", "Successful"],
+  ["failed", "Failed"],
+];
+
+const timingMetrics = [
+  ["avg", "Avg"],
+  ["median", "Median"],
+  ["total", "Total"],
+];
+
+function PipelineTimingSection({ pipelineTimings = [], stepTimings = [] }) {
+  const [outcome, setOutcome] = useState("total");
+  const [metric, setMetric] = useState("avg");
+
+  if (!pipelineTimings.length && !stepTimings.length) return null;
+
+  const allStepNames = [...new Set([
+    ...stepTimings.map(s => s.step),
+    ...pipelineTimings.flatMap(p => (p.steps || []).map(s => s.step)),
+  ].filter(Boolean))];
+  const colorByStep = stepColorMap(allStepNames);
+  const stepLegend = allStepNames.map(name => ({
+    key: name,
+    label: name,
+    color: colorByStep[name] || "var(--faint)",
+  }));
+
+  const pipelineValues = pipelineTimings.map(p => {
+    const overallBucket = timingBucketOf(p.overall, outcome);
+    const stepSum = (p.steps || []).reduce((sum, s) => sum + (timingMetricValue(timingBucketOf(s.timing, outcome), metric) || 0), 0);
+    const overallVal = timingMetricValue(overallBucket, metric);
+    return Math.max(overallVal || 0, stepSum);
+  });
+  const maxBar = Math.max(0, ...pipelineValues);
+
+  const outcomeLabel = timingOutcomes.find(([k]) => k === outcome)?.[1]?.toLowerCase() || outcome;
+
+  return <section className="panel timing-section" aria-labelledby="pipeline-timing-heading">
+    <div className="chart-head">
+      <div>
+        <h2 id="pipeline-timing-heading" className="chart-title">Pipeline &amp; step timing</h2>
+        <p className="chart-note">Cancelled jobs excluded · Median, average, and total duration</p>
+      </div>
+      <div className="chart-controls">
+        <div className="dashboard-toggle" role="group" aria-label="Timing outcome">
+          {timingOutcomes.map(([key, label]) => (
+            <button key={key} type="button" aria-pressed={outcome === key} onClick={() => setOutcome(key)}>{label}</button>
+          ))}
+        </div>
+        <div className="dashboard-toggle" role="group" aria-label="Timing bar metric">
+          {timingMetrics.map(([key, label]) => (
+            <button key={key} type="button" aria-pressed={metric === key} onClick={() => setMetric(key)}>{label}</button>
+          ))}
+        </div>
+      </div>
+    </div>
+
+    {pipelineTimings.length > 0 && <div className="timing-bars">
+      {stepLegend.length > 0 && <Legend series={stepLegend} />}
+      {pipelineTimings.map((pipeline, idx) => {
+        const overall = timingBucketOf(pipeline.overall, outcome);
+        const stepRows = (pipeline.steps || []).map(s => ({
+          step: s.step,
+          bucket: timingBucketOf(s.timing, outcome),
+          value: timingMetricValue(timingBucketOf(s.timing, outcome), metric) || 0,
+        })).filter(s => s.value > 0);
+        const barTotal = pipelineValues[idx];
+        const trackWidth = maxBar > 0 ? (barTotal / maxBar) * 100 : 0;
+        const stepSum = stepRows.reduce((sum, s) => sum + s.value, 0);
+        return <div key={pipeline.pipeline} className="timing-bar-row">
+          <div className="timing-bar-head">
+            <span className="timing-pipeline-name">{pipeline.pipeline}</span>
+            <span className="timing-bar-meta">
+              {overall.count > 0
+                ? `${plural(overall.count, "job")} · Median ${formatMillis(overall.median_millis)} · Avg ${formatMillis(overall.avg_millis)} · Total ${formatMillis(overall.total_millis)}`
+                : `No ${outcomeLabel} jobs`}
+            </span>
+          </div>
+          {overall.count > 0 && stepRows.length > 0 && <div className="timing-bar-track" aria-hidden="true">
+            <div className="timing-bar-fill" style={{ width: `${Math.max(trackWidth, 2)}%` }}>
+              {stepRows.map(s => (
+                <span key={s.step} className="timing-bar-segment"
+                  title={`${s.step}: Median ${formatMillis(s.bucket.median_millis)} · Avg ${formatMillis(s.bucket.avg_millis)} · Total ${formatMillis(s.bucket.total_millis)} (${plural(s.bucket.count, "job")})`}
+                  style={{ width: `${(s.value / (stepSum || 1)) * 100}%`, background: colorByStep[s.step] || "var(--faint)" }} />
+              ))}
+            </div>
+          </div>}
+        </div>;
+      })}
+    </div>}
+
+    {pipelineTimings.length > 0 && <div className="table-scroll">
+      <table className="timing-table">
+        <thead>
+          <tr>
+            <th scope="col">Pipeline / Step</th>
+            <th scope="col">Jobs</th>
+            <th scope="col">Median</th>
+            <th scope="col">Avg</th>
+            <th scope="col">Total</th>
+            <th scope="col">Share</th>
+          </tr>
+        </thead>
+        <tbody>
+          {pipelineTimings.flatMap(pipeline => {
+            const overall = timingBucketOf(pipeline.overall, outcome);
+            const stepTotalSum = (pipeline.steps || []).reduce((sum, s) => sum + (timingBucketOf(s.timing, outcome).total_millis || 0), 0);
+            const denom = overall.total_millis > 0 ? overall.total_millis : stepTotalSum;
+            return [
+              <tr key={`p:${pipeline.pipeline}`} className="timing-pipeline-row">
+                <th scope="row">{pipeline.pipeline}</th>
+                <td>{formatCount(overall.count)}</td>
+                <td>{formatMillis(overall.median_millis)}</td>
+                <td>{formatMillis(overall.avg_millis)}</td>
+                <td>{overall.count > 0 ? formatMillis(overall.total_millis) : "None yet"}</td>
+                <td>{overall.count > 0 ? "100%" : "—"}</td>
+              </tr>,
+              ...(pipeline.steps || []).map(step => {
+                const sb = timingBucketOf(step.timing, outcome);
+                const share = sb.count > 0 && denom > 0 ? sb.total_millis / denom : NaN;
+                return <tr key={`p:${pipeline.pipeline}:s:${step.step}`} className="timing-step-row">
+                  <th scope="row">
+                    <span className="timing-step-indent">
+                      <span className="swatch" style={{ background: colorByStep[step.step] || "var(--faint)" }} aria-hidden="true" />
+                      <span className="step-tag">{step.step}</span>
+                    </span>
+                  </th>
+                  <td>{formatCount(sb.count)}</td>
+                  <td>{formatMillis(sb.median_millis)}</td>
+                  <td>{formatMillis(sb.avg_millis)}</td>
+                  <td>{sb.count > 0 ? formatMillis(sb.total_millis) : "None yet"}</td>
+                  <td>{Number.isFinite(share) ? formatPercent(share) : "—"}</td>
+                </tr>;
+              }),
+            ];
+          })}
+        </tbody>
+      </table>
+    </div>}
+
+    {stepTimings.length > 0 && <div className="timing-overall-steps">
+      <h3 id="step-timing-heading" className="label">Overall step timing ({outcomeLabel})</h3>
+      <div className="table-scroll">
+        <table className="timing-table" aria-labelledby="step-timing-heading">
+          <thead>
+            <tr>
+              <th scope="col">Step</th>
+              <th scope="col">Jobs</th>
+              <th scope="col">Median</th>
+              <th scope="col">Avg</th>
+              <th scope="col">Total</th>
+            </tr>
+          </thead>
+          <tbody>
+            {stepTimings.map(step => {
+              const sb = timingBucketOf(step.timing, outcome);
+              return <tr key={step.step}>
+                <th scope="row">
+                  <span className="timing-step-indent">
+                    <span className="swatch" style={{ background: colorByStep[step.step] || "var(--faint)" }} aria-hidden="true" />
+                    <span className="step-tag">{step.step}</span>
+                  </span>
+                </th>
+                <td>{formatCount(sb.count)}</td>
+                <td>{formatMillis(sb.median_millis)}</td>
+                <td>{formatMillis(sb.avg_millis)}</td>
+                <td>{sb.count > 0 ? formatMillis(sb.total_millis) : "None yet"}</td>
+              </tr>;
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>}
+  </section>;
+}
+
 function OverviewTab({ current }) {
   const steps = stepSeries(current.steps || []);
   const merged = mergedWindow(current.daily);
@@ -326,6 +742,7 @@ function OverviewTab({ current }) {
         trend={current.daily.map(day => day.jobs)} />
     </div>
     <MergedJobs jobs={current.merged_jobs} days={current.days} />
+    <JobCostSection current={current} showChart />
     <div className="chart-row">
       <LineChart id="prs-chart" title="Pull requests per day" days={current.daily} series={prSeries}
         note={<p className="chart-note">Merge rate <b>{formatPercent(current.prs?.merge_rate)}</b>{current.prs?.opened ? ` of ${plural(current.prs.opened, "opened PR")}` : ""}</p>} />
@@ -341,6 +758,7 @@ function OverviewTab({ current }) {
       <GroupTable id="repos-table" title="By repository" groups={current.repos} />
     </div>
     <GroupTable id="sources-table" title="By source" groups={current.sources} name={group => <Source source={group.name} />} />
+    <PipelineTimingSection pipelineTimings={current.pipeline_timings || []} stepTimings={current.step_timings || []} />
     <DetailedMetrics current={current} />
   </>;
 }
@@ -454,6 +872,7 @@ function SpendingTab({ current }) {
       <StatTile label={`Tokens (${current.days} days)`} value={formatTokens(current.tokens)} detail={tokensDetail} />
     </div>
     {current.ci_outside > 0 && <p className="chart-note">CI outside jobs: {ciAmount(current.ci_outside)}, not in the totals.</p>}
+    <JobCostSection current={current} showChart />
     <ColumnChart id="spend-chart" title="Daily spend" days={current.daily.map(day => ({ ...day, spend: totalSpend(day) }))} series={spendSeries}
       formatTick={tick => formatUSD(tick)}
       formatValue={(_, day) => formatSpend(day)}
@@ -461,6 +880,7 @@ function SpendingTab({ current }) {
       tooltipExtra={day => <>
         {day.tokens > 0 && <span>Tokens <b>{formatTokens(day.tokens)}</b></span>}
       </>} />
+    <PipelineCostSection current={current} />
     <section className="panel model-table" aria-labelledby="spend-models-table">
       <h2 id="spend-models-table" className="chart-title">Spend by model</h2>
       {modelsBySpend.length ? <div className="table-scroll">
@@ -477,10 +897,7 @@ function SpendingTab({ current }) {
         </table>
       </div> : <p className="page-note">No model spend in this range.</p>}
     </section>
-    <div className="chart-row">
-      <SpendGroupTable id="spend-repos-table" title="Spend by repository" groups={current.repos} />
-      <SpendGroupTable id="spend-pipelines-table" title="Spend by pipeline" groups={current.pipelines || current.presets} />
-    </div>
+    <SpendGroupTable id="spend-repos-table" title="Spend by repository" groups={current.repos} />
   </>;
 }
 
