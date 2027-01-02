@@ -116,7 +116,7 @@ test("harness labels show online status and model placeholders match the selecte
 
   assert.equal(modelPlaceholder(""), "Pipeline / harness default");
   assert.match(modelPlaceholder("claude"), /sonnet|opus/);
-  assert.match(modelPlaceholder("codex"), /gpt-5-codex/);
+  assert.match(modelPlaceholder("codex"), /gpt-6\.3-astra/);
   assert.match(modelPlaceholder("agy"), /gemini/);
   assert.match(modelPlaceholder("omp"), /Harness default/);
   assert.match(modelPlaceholder("pi"), /Harness default/);
@@ -270,7 +270,7 @@ test("NewJobPage lets you pick an optional harness and model and clears model wh
   // Switching harness clears model and updates placeholder.
   await choose("#new-job-harness", "codex");
   assert.equal(modelInput().value, "");
-  assert.match(modelInput().placeholder, /gpt-5-codex/);
+  assert.match(modelInput().placeholder, /gpt-6\.3-astra/);
   await type("#new-job-model", "gpt-5-codex");
   await type("#new-job-prompt", "Add tests for harness selection");
 

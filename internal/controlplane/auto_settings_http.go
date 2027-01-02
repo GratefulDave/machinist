@@ -92,10 +92,10 @@ type autoOverrideInput struct {
 func curatedAutoModels() map[string][]string {
 	return map[string][]string{
 		"claude": {"haiku", "sonnet", "opus", "fable"},
-		"agy":    {"gemini-helium-high", "gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-neon-low"},
-		"omp":    {"openai-codex/gpt-6-luna", "openai-codex/gpt-6.1-terra", "openai-codex/gpt-6.2-sol", "openai-codex/gpt-6.3-astra", "openai/gpt-5.2", "grok", "deepseek"},
-		"codex":  {"gpt-5-codex", "gpt-5", "gpt-5.2"},
-		"pi":     {"openai-codex/gpt-6-luna", "openai-codex/gpt-6.1-terra", "openai-codex/gpt-6.2-sol", "openai-codex/gpt-6.3-astra", "claude-sonnet-4-5"},
+		"agy":    {"gemini-helium-high", "gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-neon-low", "gemini-4-hydrogen-high"},
+		"omp":    {"openai-codex/gpt-6-luna", "openai-codex/gpt-6.1-terra", "openai-codex/gpt-6.2-sol", "openai-codex/gpt-6.3-astra", "xai/grok-4.7", "dsh/dsh-harness"},
+		"codex":  {"gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"},
+		"pi":     {"openai-codex/gpt-6-luna", "openai-codex/gpt-6.1-terra", "openai-codex/gpt-6.2-sol", "openai-codex/gpt-6.3-astra", "xai/grok-4.7"},
 	}
 }
 

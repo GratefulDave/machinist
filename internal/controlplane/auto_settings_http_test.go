@@ -146,3 +146,32 @@ func TestAutoSettingsHTTPReadWriteResetAndRBAC(t *testing.T) {
 		t.Fatalf("expected reset audit log, got %s", auditBuf.String())
 	}
 }
+
+func TestCuratedAutoModelsLatestOnly(t *testing.T) {
+	models := curatedAutoModels()
+	wantPresent := map[string][]string{
+		"claude": {"haiku", "sonnet", "opus", "fable"},
+		"agy":    {"gemini-helium-high", "gemini-4-neon-high", "gemini-4-hydrogen-high"},
+		"omp":    {"openai-codex/gpt-6-luna", "openai-codex/gpt-6.1-terra", "openai-codex/gpt-6.2-sol", "openai-codex/gpt-6.3-astra", "xai/grok-4.7", "dsh/dsh-harness"},
+		"codex":  {"gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"},
+		"pi":     {"openai-codex/gpt-6-luna", "openai-codex/gpt-6.1-terra", "openai-codex/gpt-6.2-sol", "openai-codex/gpt-6.3-astra", "xai/grok-4.7"},
+	}
+	for harnessName, wants := range wantPresent {
+		got := models[harnessName]
+		for _, w := range wants {
+			if !strings.Contains(strings.Join(got, ","), w) {
+				t.Fatalf("curatedAutoModels[%q] missing %q: %v", harnessName, w, got)
+			}
+		}
+	}
+	retired := []string{"gpt-5", "gpt-6-sol", "gpt-6-astra", "gpt-6-terra", "claude-sonnet-4-5"}
+	for harnessName, list := range models {
+		for _, m := range list {
+			for _, bad := range retired {
+				if strings.Contains(m, bad) {
+					t.Fatalf("curatedAutoModels[%q] contains retired model %q (matched %q)", harnessName, m, bad)
+				}
+			}
+		}
+	}
+}

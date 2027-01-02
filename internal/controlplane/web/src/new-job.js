@@ -7,8 +7,8 @@ export const supportedHarnesses = automationHarnesses;
 const modelPlaceholders = {
   agy: "Harness default (e.g. gemini-4-neon-high)",
   claude: "Harness default (e.g. sonnet, opus, haiku)",
-  codex: "Harness default (e.g. gpt-5-codex, gpt-5)",
-  omp: "Harness default (e.g. openai/gpt-5.2, grok)",
+  codex: "Harness default (e.g. gpt-6.3-astra, gpt-6.2-sol)",
+  omp: "Harness default (e.g. openai-codex/gpt-6.3-astra, openai-codex/gpt-6.2-sol, xai/grok-4.7)",
   pi: "Harness default (e.g. claude-sonnet-4-5)",
 };
 
