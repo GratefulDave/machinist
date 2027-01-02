@@ -1229,7 +1229,7 @@ test("gate-resumed runs render as one unified pipeline with pre-gate logs, resol
   // Only one Attempt 1 section exists; no Attempt 2 and no stale Waiting status.
   const runSections = [...document.querySelectorAll("section.run")];
   assert.equal(runSections.length, 1, "gate-resumed runs must stitch into one logical execution");
-  assert.equal(runSections[0].querySelector(".run-head h2").textContent, "Attempt 1");
+  assert.equal(runSections[0].querySelector(".run-head .run-title").textContent, "Attempt 1");
   assert.match(runSections[0].querySelector(".run-head").textContent, /succeeded on vm-2/);
   assert.doesNotMatch(runSections[0].textContent, /Attempt 2|waiting on vm-1|Resumed/);
 
@@ -1366,9 +1366,9 @@ test("failed workspace restore auto-expands, denied/timed-out gates resolve clea
       { id: "run_2", status: "succeeded", runner: "vm-2", resume_from_step: "implement", started_at: now, ended_at: now },
     ],
   });
-  assert.match(retryAfterFail, /<h2>Attempt 2<\/h2>/);
+  assert.match(retryAfterFail, /<span class="run-title">Attempt 2<\/span>/);
   assert.match(retryAfterFail, /resumed from implement/);
-  assert.match(retryAfterFail, /<h2>Attempt 1<\/h2>/);
+  assert.match(retryAfterFail, /<span class="run-title">Attempt 1<\/span>/);
 
   // 5. Manual rerun / PR Steward requeue keeps Attempt 2 and Attempt 1 separate.
   const manualRerun = page({
@@ -1379,8 +1379,8 @@ test("failed workspace restore auto-expands, denied/timed-out gates resolve clea
       { id: "run_2", status: "running", runner: "vm-2", started_at: now },
     ],
   });
-  assert.match(manualRerun, /<h2>Attempt 2<\/h2>/);
-  assert.match(manualRerun, /<h2>Attempt 1<\/h2>/);
+  assert.match(manualRerun, /<span class="run-title">Attempt 2<\/span>/);
+  assert.match(manualRerun, /<span class="run-title">Attempt 1<\/span>/);
 });
 
 test("JobPage handles SignedOutError in useRunsEvents, RunAgain, and CancelJob and drops unused useRunEvents", { timeout: 30000 }, async context => {
@@ -1748,4 +1748,225 @@ test("a running step shows the agents the runner named, with their command and m
   assert.deepEqual(node.agents, [agent]);  assert.equal(runsOn(agent), "Oh My Pi");
   assert.match(agentTitle(agent), /Model reported by Oh My Pi/);
   assert.match(agentTitle({ ...agent, model_source: "settings" }), /read from the .* settings file$/);
+});
+
+test("single attempt starts expanded and can be toggled closed and open", { timeout: 30000 }, async context => {
+  const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/#/jobs/t_1" });
+  const previous = new Map();
+  for (const name of ["window", "document", "navigator", "HTMLElement", "MouseEvent", "fetch", "IS_REACT_ACT_ENVIRONMENT"]) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    if (name in dom.window) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: dom.window[name] });
+  }
+  globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ events: [], cursor: 0 }) });
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  context.after(async () => {
+    await act(async () => root.unmount());
+    await server.close();
+    dom.window.close();
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  });
+  const { JobView } = await server.ssrLoadModule("/src/job-page.jsx");
+  const detail = {
+    ticket: { ...ticket, state: "done" },
+    steps: [{ name: "checkout", agents: [] }, { name: "build", agents: [] }],
+    runs: [{
+      id: "run_1",
+      status: "succeeded",
+      runner: "vm-1",
+      started_at: "2026-12-01T10:00:00Z",
+      ended_at: "2026-12-01T10:01:05Z",
+      stages: [
+        { name: "checkout", kind: "step", state: "succeeded", duration_millis: 5000 },
+        { name: "build", kind: "step", state: "succeeded", duration_millis: 60000, tokens: 12000, cost: 0.25 },
+      ],
+    }],
+  };
+  await act(async () => root.render(React.createElement(JobView, { detail })));
+
+  const section = document.querySelector('section.run[aria-label="Attempt 1"]');
+  assert.ok(section);
+  const toggle = section.querySelector("h2.run-heading > button.run-head-toggle");
+  assert.ok(toggle, "header uses accessible button inside h2");
+  assert.equal(toggle.getAttribute("type"), "button");
+  assert.equal(toggle.getAttribute("aria-expanded"), "true");
+  assert.equal(toggle.getAttribute("aria-controls"), "run-body-1");
+  assert.ok(toggle.querySelector("svg.run-chevron"), "toggle includes chevron icon");
+  assert.ok(section.querySelector("#run-body-1 .steps"), "single attempt body is expanded by default");
+  assert.match(toggle.textContent, /Attempt 1.*succeeded on vm-1.*1m 5s.*12k tokens · \$0\.25/);
+
+  // Clicking collapses the body; clicking again re-expands it.
+  await act(async () => toggle.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  assert.equal(toggle.getAttribute("aria-controls"), null);
+  assert.equal(section.querySelector(".run-body"), null);
+  assert.ok(section.classList.contains("run-collapsed"));
+
+  await act(async () => toggle.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  assert.equal(toggle.getAttribute("aria-expanded"), "true");
+  assert.equal(toggle.getAttribute("aria-controls"), "run-body-1");
+  assert.ok(section.querySelector("#run-body-1 .steps"));
+});
+
+test("3 attempts expand only the latest by default, collapse prior attempts, and toggle cleanly across live polls", { timeout: 30000 }, async context => {
+  const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/#/jobs/t_1" });
+  const previous = new Map();
+  for (const name of ["window", "document", "navigator", "HTMLElement", "MouseEvent", "fetch", "IS_REACT_ACT_ENVIRONMENT"]) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    if (name in dom.window) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: dom.window[name] });
+  }
+  const b64 = text => Buffer.from(text).toString("base64");
+  const runEvents = {
+    run_1: [
+      { type: "step.started", message: "name=implement", time: "2026-12-01T09:00:00Z" },
+      { type: "process.output", stream: "stdout", encoding: "base64", data: b64("Attempt 1 output\n") },
+    ],
+    run_2: [
+      { type: "step.started", message: "name=review", time: "2026-12-01T09:10:00Z" },
+      { type: "process.output", stream: "stdout", encoding: "base64", data: b64("Attempt 2 review log\n") },
+    ],
+    run_3: [
+      { type: "step.started", message: "name=publish", time: "2026-12-01T09:20:00Z" },
+      { type: "process.output", stream: "stdout", encoding: "base64", data: b64("Attempt 3 published\n") },
+    ],
+    run_4: [],
+  };
+  globalThis.fetch = async url => {
+    const match = /\/api\/v1\/runs\/([^/]+)\/events/.exec(url);
+    const events = match ? runEvents[match[1]] || [] : [];
+    return { ok: true, status: 200, json: async () => ({ events, cursor: events.length }) };
+  };
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  context.after(async () => {
+    await act(async () => root.unmount());
+    await server.close();
+    dom.window.close();
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  });
+  const { JobView } = await server.ssrLoadModule("/src/job-page.jsx");
+  const presetSteps = [
+    { name: "implement", agents: [] },
+    { name: "review", agents: [] },
+    { name: "publish", agents: [] },
+  ];
+  const makeDetail = runs => ({
+    ticket: { ...ticket, state: "done" },
+    steps: presetSteps,
+    runs,
+  });
+  const baseRuns = [
+    {
+      id: "run_1",
+      status: "failed",
+      runner: "vm-1",
+      started_at: "2026-12-01T09:00:00Z",
+      ended_at: "2026-12-01T09:00:45Z",
+      stages: [{ name: "implement", kind: "step", state: "failed", duration_millis: 45000, tokens: 5000, cost: 0.1 }],
+    },
+    {
+      id: "run_2",
+      status: "failed",
+      runner: "vm-2",
+      resume_from_step: "review",
+      patch: true,
+      started_at: "2026-12-01T09:10:00Z",
+      ended_at: "2026-12-01T09:12:00Z",
+      report: { review_rounds: [{ round: 1, head: "a".repeat(40), verdict: "revision_needed", summary: "Fix edge case", findings: [{ file: "src/app.js", line: 10, text: "Check null" }] }] },
+      stages: [{ name: "review", kind: "step", state: "succeeded", duration_millis: 120000, tokens: 8000, cost: 0.2 }],
+    },
+    {
+      id: "run_3",
+      status: "succeeded",
+      runner: "vm-3",
+      resume_from_step: "publish",
+      started_at: "2026-12-01T09:20:00Z",
+      ended_at: "2026-12-01T09:20:30Z",
+      stages: [{ name: "publish", kind: "step", state: "succeeded", duration_millis: 30000, tokens: 2000, cost: 0.05 }],
+    },
+  ];
+  await act(async () => root.render(React.createElement(JobView, { detail: makeDetail(baseRuns) })));
+  for (let i = 0; i < 40 && !document.querySelector('[aria-label="Attempt 3"] .step-row:not(:disabled)'); i++) {
+    await act(() => new Promise(resolve => setTimeout(resolve, 20)));
+  }
+
+  const section = num => document.querySelector(`section.run[aria-label="Attempt ${num}"]`);
+  const toggle = num => section(num).querySelector("h2.run-heading > button.run-head-toggle");
+
+  // Order is latest first: Attempt 3, Attempt 2, Attempt 1.
+  assert.deepEqual(
+    [...document.querySelectorAll("section.run .run-title")].map(el => el.textContent),
+    ["Attempt 3", "Attempt 2", "Attempt 1"],
+  );
+
+  // Attempt 3 expanded by default; Attempt 2 and Attempt 1 collapsed by default.
+  assert.equal(toggle(3).getAttribute("aria-expanded"), "true");
+  assert.ok(section(3).querySelector(".pipeline"));
+  assert.ok(section(3).querySelector(".steps"));
+
+  assert.equal(toggle(2).getAttribute("aria-expanded"), "false");
+  assert.equal(section(2).querySelector(".run-body"), null);
+  assert.equal(section(2).querySelector(".run-patch"), null);
+  assert.equal(document.querySelector("#review-history-2"), null, "collapsed prior attempt hides its review history");
+  assert.match(toggle(2).textContent, /Attempt 2.*failed on vm-2.*resumed from review.*2m 0s.*8\.0k tokens · \$0\.20/);
+  assert.ok(toggle(2).querySelector("svg.run-chevron"));
+
+  assert.equal(toggle(1).getAttribute("aria-expanded"), "false");
+  assert.equal(section(1).querySelector(".run-body"), null);
+  assert.match(toggle(1).textContent, /Attempt 1.*failed on vm-1.*45s.*5\.0k tokens · \$0\.10/);
+  assert.doesNotMatch(toggle(1).textContent, /resumed from/);
+  assert.ok(toggle(1).querySelector("svg.run-chevron"));
+
+  // Expanding Attempt 2 shows its review history, patch banner, and steps with already-fetched output.
+  await act(async () => toggle(2).dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  assert.equal(toggle(2).getAttribute("aria-expanded"), "true");
+  assert.equal(toggle(2).getAttribute("aria-controls"), "run-body-2");
+  assert.ok(section(2).querySelector("#review-history-2"), "review history appears inside expanded prior attempt");
+  assert.match(section(2).querySelector(".run-patch a").getAttribute("href"), /\/api\/v1\/runs\/run_2\/patch/);
+  const reviewBtn = section(2).querySelector(".steps button.step-row");
+  await act(async () => reviewBtn.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  assert.match(section(2).querySelector(".step-output").textContent, /Attempt 2 review log/);
+
+  // Re-rendering during live polling preserves user-expanded Attempt 2.
+  await act(async () => root.render(React.createElement(JobView, { detail: makeDetail([...baseRuns]) })));
+  assert.equal(toggle(2).getAttribute("aria-expanded"), "true");
+  assert.equal(toggle(3).getAttribute("aria-expanded"), "true");
+  assert.equal(toggle(1).getAttribute("aria-expanded"), "false");
+
+  // When Attempt 4 starts, Attempt 4 mounts expanded, Attempt 3 auto-collapses, and user-expanded Attempt 2 stays open.
+  await act(async () => root.render(React.createElement(JobView, {
+    detail: makeDetail([
+      ...baseRuns,
+      { id: "run_4", status: "running", runner: "vm-4", started_at: "2026-12-01T09:30:00Z" },
+    ]),
+  })));
+  assert.equal(toggle(4).getAttribute("aria-expanded"), "true");
+  assert.equal(toggle(3).getAttribute("aria-expanded"), "false", "former latest auto-collapses when a new attempt starts");
+  assert.equal(toggle(2).getAttribute("aria-expanded"), "true", "user-expanded prior attempt remains open");
+  assert.equal(toggle(1).getAttribute("aria-expanded"), "false");
+
+  // Collapsing Attempt 2 hides its review history, patch banner, and steps without affecting others.
+  await act(async () => toggle(2).dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  assert.equal(toggle(2).getAttribute("aria-expanded"), "false");
+  assert.equal(section(2).querySelector(".run-body"), null);
+  assert.equal(section(2).querySelector(".run-patch"), null);
+  assert.equal(document.querySelector("#review-history-2"), null);
+  assert.equal(toggle(4).getAttribute("aria-expanded"), "true");
+  assert.equal(toggle(3).getAttribute("aria-expanded"), "false");
+
+  // Latest attempt (Attempt 4) can also be collapsed and re-expanded.
+  await act(async () => toggle(4).dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  assert.equal(toggle(4).getAttribute("aria-expanded"), "false");
+  await act(async () => toggle(4).dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  assert.equal(toggle(4).getAttribute("aria-expanded"), "true");
 });

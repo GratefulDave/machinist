@@ -443,14 +443,20 @@ span.retry-as-new { display: inline-flex; }
 .prompt-body { max-height: 440px; overflow: auto; }
 .prompt-raw { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .run { display: flex; flex-direction: column; gap: 10px; }
+.run-heading { margin: 0; }
 .run-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; color: var(--muted-foreground); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.run-head-toggle { display: flex; width: 100%; flex-wrap: wrap; align-items: center; gap: 4px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); box-shadow: var(--specular); padding: 10px 14px; color: var(--muted-foreground); font-size: 12.5px; line-height: 1.5; font-weight: 400; font-variant-numeric: tabular-nums; text-align: left; transition: border-color .14s ease, background-color .12s ease; }
+.run-head-toggle:hover { border-color: color-mix(in srgb, var(--foreground) 20%, var(--border)); background: var(--surface-raised); }
+.run-chevron { flex: none; color: var(--faint); transition: transform .15s ease; }
+.run-head-toggle[aria-expanded="true"] .run-chevron { transform: rotate(90deg); }
+.run-title { color: var(--foreground); font-size: 14.5px; font-weight: 600; letter-spacing: -.015em; }
+.run-body { display: flex; flex-direction: column; gap: 10px; }
 .run-now { display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0; color: var(--muted-foreground); font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; line-height: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .run-now-step { flex: none; font-family: var(--font-sans, inherit); font-size: 12.5px; line-height: 18px; color: var(--info, var(--primary)); font-weight: 500; }
 .run-patch { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 0; padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--muted-foreground); font-size: 12.5px; }
 .run-patch a { display: inline-flex; align-items: center; gap: 6px; color: var(--foreground); font-weight: 500; }
 .run-patch a:hover { text-decoration: underline; }
 .run-patch code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
-.run-head h2 { color: var(--foreground); font-size: 14.5px; font-weight: 600; letter-spacing: -.015em; }
 .steps { overflow: hidden; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); box-shadow: var(--specular); list-style: none; }
 .step + .step { border-top: 1px solid var(--border-subtle); }
 .step-row { display: grid; width: 100%; grid-template-columns: auto auto minmax(0, 1fr) auto minmax(58px, auto) auto; align-items: center; gap: 12px; padding: 10px 14px; font-size: 13px; text-align: left; transition: background-color .12s ease; }

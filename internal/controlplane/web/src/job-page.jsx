@@ -372,7 +372,7 @@ function markMergeHandoff(list, held, awaitingCI) {
     : step);
 }
 
-function Run({ runs, number, presetSteps, knownSteps = [], waitingFor, waitingForLabels = [], held = false, awaitingCI = false, ticket = null, entries = [], isLatest = false, nextExecutionStartedAt = "", onSignedOut }) {
+function Run({ runs, number, presetSteps, knownSteps = [], waitingFor, waitingForLabels = [], held = false, awaitingCI = false, ticket = null, entries = [], isLatest = false, nextExecutionStartedAt = "", rounds = [], onSignedOut }) {
   const { eventsByRun, error, loaded } = useRunsEvents(runs, onSignedOut);
   const stitched = stitchExecution(runs, eventsByRun, { ticket, entries, isLatest, nextExecutionStartedAt });
   // Each row takes its planned agents and shell script from the preset.
@@ -389,6 +389,7 @@ function Run({ runs, number, presetSteps, knownSteps = [], waitingFor, waitingFo
   const nodes = presetSteps ? markMergeHandoff(pipeline(presetSteps, stitched.list, stitched.status), held, awaitingCI) : [];
   const allStages = runs.flatMap(run => run.stages || []);
   const duration = executionDuration(runs, now);
+  const attemptSpend = runSpend(allStages);
   const patchRun = [...runs].reverse().find(run => run.patch);
   const statusText = stitched.status === "queued"
     ? waitingForRunner(waitingFor, waitingForLabels)
@@ -402,29 +403,51 @@ function Run({ runs, number, presetSteps, knownSteps = [], waitingFor, waitingFo
   // chosen counts each choice, so choosing the same step twice still opens it.
   const [chosen, setChosen] = useState({ name: "", times: 0 });
   const choose = name => setChosen(previous => ({ name, times: previous.times + 1 }));
-  return <section className="run" aria-label={`Attempt ${number}`}>
-    <div className="run-head">
-      <h2>Attempt {number}</h2>
-      <span>{statusText}</span>
-      {firstRun.resume_from_step && <span>resumed from {firstRun.resume_from_step}</span>}
-      {duration && <span>{duration}</span>}
-      {runSpend(allStages) && <span>{runSpend(allStages)}</span>}
-    </div>
-    {patchRun && <p className="run-patch">
-      <a href={`/api/v1/runs/${encodeURIComponent(patchRun.id)}/patch`} download><Download className="size-3.5" aria-hidden="true" />Download the change as a patch</a>
-      <span>This attempt could not push its work. Apply it with <code>git am</code>.</span>
-    </p>}
-    {current
-      ? <p className="run-now" aria-live="polite"><span className="run-now-step">{current.name}</span>{action || "Working"}</p>
-      : stitched.activeRestore && <p className="run-now" aria-live="polite"><span className="run-now-step">restore</span>Restoring workspace</p>}
-    {error && <ErrorBanner message={error} />}
-    {nodes.length > 0 && <Pipeline nodes={nodes} onChoose={choose} now={now} />}
-    {stitched.orphanRestores?.map(restore => <WorkspaceRestore key={restore.run_id} restore={restore} now={now} />)}
-    {list.length > 0
-      ? <ol className="steps">{list.map(step => <Step key={step.name} step={step} chosen={chosen.name === step.name ? chosen.times : 0} now={now} eventsLoaded={loaded} />)}</ol>
-      : (!loaded && stitched.status !== "queued")
-        ? (!error && <StepListSkeleton count={Math.max(2, Math.min(presetSteps?.length || 3, 5))} />)
-        : <p className="page-note">{noStepsNote(stitched.status, loaded)}</p>}
+  const [open, setOpen] = useState(isLatest);
+  const prevIsLatest = useRef(isLatest);
+  useEffect(() => {
+    if (prevIsLatest.current && !isLatest) setOpen(false);
+    prevIsLatest.current = isLatest;
+  }, [isLatest]);
+  const bodyID = `run-body-${number}`;
+  return <section className={`run${open ? "" : " run-collapsed"}`} aria-label={`Attempt ${number}`}>
+    <h2 className="run-heading">
+      <button
+        type="button"
+        className="run-head run-head-toggle"
+        aria-expanded={open}
+        aria-controls={open ? bodyID : undefined}
+        onClick={() => setOpen(value => !value)}
+      >
+        <ChevronRight className="run-chevron size-4 shrink-0" aria-hidden="true" />
+        <span className="run-title">Attempt {number}</span>
+        <span>{statusText}</span>
+        {firstRun.resume_from_step && <span>resumed from {firstRun.resume_from_step}</span>}
+        {duration && <span>{duration}</span>}
+        {attemptSpend && <span>{attemptSpend}</span>}
+      </button>
+    </h2>
+    {open && <div id={bodyID} className="run-body">
+      {rounds.length > 0 && <section className="panel" aria-labelledby={`review-history-${number}`}>
+        <h2 id={`review-history-${number}`} className="label">Review history · Attempt {number}</h2>
+        <ReviewRounds rounds={rounds} />
+      </section>}
+      {patchRun && <p className="run-patch">
+        <a href={`/api/v1/runs/${encodeURIComponent(patchRun.id)}/patch`} download><Download className="size-3.5" aria-hidden="true" />Download the change as a patch</a>
+        <span>This attempt could not push its work. Apply it with <code>git am</code>.</span>
+      </p>}
+      {current
+        ? <p className="run-now" aria-live="polite"><span className="run-now-step">{current.name}</span>{action || "Working"}</p>
+        : stitched.activeRestore && <p className="run-now" aria-live="polite"><span className="run-now-step">restore</span>Restoring workspace</p>}
+      {error && <ErrorBanner message={error} />}
+      {nodes.length > 0 && <Pipeline nodes={nodes} onChoose={choose} now={now} />}
+      {stitched.orphanRestores?.map(restore => <WorkspaceRestore key={restore.run_id} restore={restore} now={now} />)}
+      {list.length > 0
+        ? <ol className="steps">{list.map(step => <Step key={step.name} step={step} chosen={chosen.name === step.name ? chosen.times : 0} now={now} eventsLoaded={loaded} />)}</ol>
+        : (!loaded && stitched.status !== "queued")
+          ? (!error && <StepListSkeleton count={Math.max(2, Math.min(presetSteps?.length || 3, 5))} />)
+          : <p className="page-note">{noStepsNote(stitched.status, loaded)}</p>}
+    </div>}
   </section>;
 }
 
@@ -1052,10 +1075,6 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       {prompt && <Prompt text={prompt} />}
       {executions.length ? executions.map(({ runs: execRuns, number, nextExecutionStartedAt, rounds }, index) => (
         <Fragment key={execRuns[0].id}>
-          {rounds.length > 0 && !(revisionGate && index === 0) && <section className="panel" aria-labelledby={`review-history-${number}`}>
-            <h2 id={`review-history-${number}`} className="label">Review history · Attempt {number}</h2>
-            <ReviewRounds rounds={rounds} />
-          </section>}
           <Run
             runs={execRuns}
             number={number}
@@ -1069,6 +1088,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
             entries={entries}
             isLatest={index === 0}
             nextExecutionStartedAt={nextExecutionStartedAt}
+            rounds={revisionGate && index === 0 ? [] : rounds}
             onSignedOut={onSignedOut}
           />
           {index === 0 && <ChainedPipelines children={children} parentTitle={ticket.title} />}
