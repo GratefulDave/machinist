@@ -159,8 +159,10 @@ func restoreCheckpoint(ctx context.Context, workspace Workspace, checkpoint *pro
 			}
 			appliedCommits = true
 		}
-		if err := restoreTestsFirstCommit(cmdCtx, workspace, checkpoint, env); err != nil {
-			return err
+		// HEAD is restored. Only a history repair needs this commit, and it
+		// says when it is missing, so a failure here must not stop the retry.
+		if err := restoreTestsFirstCommit(cmdCtx, workspace, checkpoint, env); err != nil && log != nil {
+			_ = log.append("checkpoint.authored_commit_missing", "", err.Error())
 		}
 	} else if checkpoint.HeadSHA == "" || currentHead != checkpoint.HeadSHA {
 		switch {

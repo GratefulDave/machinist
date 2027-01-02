@@ -8,6 +8,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -325,40 +326,58 @@ func captureExactHead(ctx context.Context, workspace Workspace, cp *protocol.Che
 	if head != base {
 		tips = []string{"HEAD"}
 	}
-	// A step that rewrote history can leave HEAD without the authored test
-	// commit, which the history repair needs.
-	if authored := testsFirstCommit(cp); authored != "" && isGitCommit(ctx, dir, env, authored) {
-		kept, err := isGitAncestor(ctx, dir, env, authored, head)
-		if err != nil {
-			return fmt.Errorf("find the authored test commit in HEAD: %w", err)
-		}
-		// With commits to restore, carry it only when it adds no prerequisite
-		// beyond base: a shallow checkout must still be able to read the bundle.
-		needed := !kept
-		if needed && head != base {
-			if needed, err = isGitAncestor(ctx, dir, env, base, authored); err != nil {
-				return fmt.Errorf("find the checkpoint base in the authored test commit: %w", err)
-			}
-		}
-		if needed {
-			// A bundle carries only named tips.
-			if _, err := gitStdout(ctx, dir, env, "-c", "core.hooksPath=/dev/null", "update-ref", "--no-deref", testsFirstRef, authored); err != nil {
-				return fmt.Errorf("name the authored test commit: %w", err)
-			}
-			defer func() {
-				_, _ = gitStdout(ctx, dir, env, "-c", "core.hooksPath=/dev/null", "update-ref", "--no-deref", "-d", testsFirstRef)
-			}()
-			tips = append(tips, testsFirstRef)
+	// The authored commit is an extra: when it cannot be bundled, such as past
+	// the size limit, the checkpoint still saves HEAD.
+	if authored := lostTestCommit(ctx, dir, env, cp); authored != "" {
+		if patch, err := bundleWithTestCommit(ctx, dir, env, remaining, base, authored, tips); err == nil {
+			cp.Patch = patch
+			return nil
 		}
 	}
 	if len(tips) > 0 {
-		args := append([]string{"bundle", "create", "-"}, tips...)
-		cp.Patch, err = gitStdoutLimited(ctx, dir, env, remaining, append(args, "^"+base)...)
+		cp.Patch, err = bundleTips(ctx, dir, env, remaining, base, tips)
 		if err != nil {
 			return fmt.Errorf("save exact checkpoint HEAD: %w", err)
 		}
 	}
 	return nil
+}
+
+func bundleTips(ctx context.Context, dir string, env []string, limit int, base string, tips []string) ([]byte, error) {
+	args := append([]string{"bundle", "create", "-"}, tips...)
+	return gitStdoutLimited(ctx, dir, env, limit, append(args, "^"+base)...)
+}
+
+// bundleWithTestCommit bundles tips and the authored test commit, which needs a
+// name because a bundle carries only named tips.
+func bundleWithTestCommit(ctx context.Context, dir string, env []string, limit int, base, authored string, tips []string) ([]byte, error) {
+	if _, err := gitStdout(ctx, dir, env, "-c", "core.hooksPath=/dev/null", "update-ref", "--no-deref", testsFirstRef, authored); err != nil {
+		return nil, err
+	}
+	defer func() {
+		_, _ = gitStdout(ctx, dir, env, "-c", "core.hooksPath=/dev/null", "update-ref", "--no-deref", "-d", testsFirstRef)
+	}()
+	return bundleTips(ctx, dir, env, limit, base, slices.Concat(tips, []string{testsFirstRef}))
+}
+
+// lostTestCommit returns the authored test commit when a step rewrote history so
+// that HEAD no longer contains it, and the history repair needs it; else "".
+func lostTestCommit(ctx context.Context, dir string, env []string, cp *protocol.Checkpoint) string {
+	authored := testsFirstCommit(cp)
+	if authored == "" || !isGitCommit(ctx, dir, env, authored) {
+		return ""
+	}
+	if kept, err := isGitAncestor(ctx, dir, env, authored, cp.HeadSHA); err != nil || kept {
+		return ""
+	}
+	// With commits to restore, carry it only when it adds no prerequisite
+	// beyond base: a shallow checkout must still be able to read the bundle.
+	if cp.HeadSHA != cp.BaseSHA {
+		if descends, err := isGitAncestor(ctx, dir, env, cp.BaseSHA, authored); err != nil || !descends {
+			return ""
+		}
+	}
+	return authored
 }
 
 // testsFirstRef names the authored test commit inside a checkpoint bundle.

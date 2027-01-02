@@ -299,6 +299,55 @@ test -z "$(git for-each-ref refs/machinist)"
 	}
 }
 
+// The authored commit is an extra: when it does not fit, or cannot be read
+// back, the checkpoint still saves and restores HEAD.
+func TestCheckpointSurvivesAnUnusableAuthoredTestCommit(t *testing.T) {
+	bare := initBareRemote(t)
+	first := stepsRequest(
+		Step{Name: "checkout", Run: checkoutScript(bare)},
+		Step{Name: "test-author", Run: `
+base=$(git rev-parse HEAD)
+head -c 5000000 /dev/urandom > fixture.bin
+git add fixture.bin
+git commit -qm "Write regression test first"
+printf '{"base":"%s","test_commit":"%s","branch":"%s"}\n' "$base" "$(git rev-parse HEAD)" "$MACHINIST_BRANCH" > "$MACHINIST_DIR/tests-first-proof.json"
+`},
+		Step{Name: "implement", Run: `
+git reset -q --hard HEAD~1
+printf 'feature implementation\n' > feature.txt
+git add feature.txt
+git commit -qm "Implement feature"
+exit 1
+`},
+	)
+	failed, _ := run(t, first)
+	if failed.State != StateFailed || failed.Checkpoint == nil || len(failed.Checkpoint.Patch) == 0 {
+		t.Fatalf("oversized authored commit lost the checkpoint: %s %s", failed.State, failed.Error)
+	}
+	retry := stepsRequest(
+		Step{Name: "checkout", Run: checkoutScript(bare)},
+		Step{Name: "test-author", Run: `exit 99`},
+		Step{Name: "implement", Run: `test "$(git rev-parse HEAD)" = "` + failed.Checkpoint.HeadSHA + `"`},
+	)
+	retry.ResumeFromStep = "implement"
+	retry.Checkpoint = failed.Checkpoint
+	if resumed, _ := run(t, retry); resumed.State != StateSucceeded {
+		t.Fatalf("retry = %+v", resumed)
+	}
+
+	// A HEAD already in the checkout restores even if the bundle cannot be read.
+	dir := t.TempDir()
+	runTestGit(t, dir, "clone", "--quiet", bare, ".")
+	head := runTestGit(t, dir, "rev-parse", "HEAD")
+	checkpoint := &protocol.Checkpoint{
+		Exact: true, HeadSHA: head, BaseSHA: head, Patch: []byte("unreadable"),
+		ControlFiles: map[string]string{protocol.TestsFirstProofFile: `{"test_commit":"` + strings.Repeat("a", 40) + `"}`},
+	}
+	if err := restoreCheckpoint(context.Background(), Workspace{Directory: dir, Control: t.TempDir()}, checkpoint, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRevisionGateRestoresExactTestsFirstProof(t *testing.T) {
 	bare := initBareRemote(t)
 	checkout := Step{Name: "checkout", Run: checkoutScript(bare)}
