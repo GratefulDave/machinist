@@ -339,3 +339,138 @@ export function mergedTotals(jobs = []) {
     meanSpend: { cost: cost / (priced.length || 1), has_cost: cost > 0 || estimated === 0, estimated_cost: estimated / (priced.length || 1) },
   };
 }
+
+export const jobCostSeries = [
+  { key: "total_spend_per_success", label: "Total / successful", color: "var(--chart-1)" },
+  { key: "avg_cost_per_job", label: "Avg / job", color: "var(--chart-4)" },
+  { key: "avg_cost_per_success", label: "Avg / successful", color: "var(--success)" },
+  { key: "avg_cost_per_failed", label: "Avg / failed", color: "var(--danger)" },
+];
+
+// sparseLinePoints places only finite values on a 0 to 100 box. Null/missing
+// days are skipped so sparse series never draw misleading drops to zero.
+export function sparseLinePoints(values = [], top = 0) {
+  if (!values.length) return [];
+  const most = top > 0 ? top : 1;
+  const points = [];
+  for (let index = 0; index < values.length; index++) {
+    const value = values[index];
+    if (!Number.isFinite(value)) continue;
+    points.push({
+      index,
+      value,
+      x: Math.round(((index + 0.5) / values.length) * 10000) / 100,
+      y: Math.round((100 - (value / most) * 100) * 100) / 100,
+    });
+  }
+  return points;
+}
+
+// cumulativeJobCostDays computes running cumulative sums and derived per-job
+// averages across a DailyJobCost series.
+export function cumulativeJobCostDays(days = []) {
+  let finished = 0;
+  let success = 0;
+  let failed = 0;
+  let cancelled = 0;
+  let priced = 0;
+  let pricedSuccess = 0;
+  let pricedFailed = 0;
+  let unknown = 0;
+  let unknownSuccess = 0;
+  let unknownFailed = 0;
+  let successSpend = 0;
+  let failedSpend = 0;
+  let cancelledSpend = 0;
+  return days.map(day => {
+    finished += day?.finished_jobs || 0;
+    success += day?.success_jobs || 0;
+    failed += day?.failed_jobs || 0;
+    cancelled += day?.cancelled_jobs || 0;
+    priced += day?.priced_jobs || 0;
+    pricedSuccess += day?.priced_success_jobs || 0;
+    pricedFailed += day?.priced_failed_jobs || 0;
+    unknown += day?.unknown_jobs || 0;
+    unknownSuccess += day?.unknown_success_jobs || 0;
+    unknownFailed += day?.unknown_failed_jobs || 0;
+    successSpend += day?.success_spend || 0;
+    failedSpend += day?.failed_spend || 0;
+    cancelledSpend += day?.cancelled_spend || 0;
+    const totalSpend = successSpend + failedSpend;
+    return {
+      day: day?.day || "",
+      finished_jobs: finished,
+      success_jobs: success,
+      failed_jobs: failed,
+      cancelled_jobs: cancelled,
+      priced_jobs: priced,
+      priced_success_jobs: pricedSuccess,
+      priced_failed_jobs: pricedFailed,
+      unknown_jobs: unknown,
+      unknown_success_jobs: unknownSuccess,
+      unknown_failed_jobs: unknownFailed,
+      total_spend: totalSpend,
+      success_spend: successSpend,
+      failed_spend: failedSpend,
+      cancelled_spend: cancelledSpend,
+      total_spend_per_success: pricedSuccess > 0 ? totalSpend / pricedSuccess : null,
+      avg_cost_per_job: priced > 0 ? totalSpend / priced : null,
+      avg_cost_per_success: pricedSuccess > 0 ? successSpend / pricedSuccess : null,
+      avg_cost_per_failed: pricedFailed > 0 ? failedSpend / pricedFailed : null,
+    };
+  });
+}
+
+// formatJobCostMetric formats a cost-per-job metric, showing "Price not known"
+// when matching jobs exist with no price, or "None yet" when none exist.
+export function formatJobCostMetric(value, { unknown = 0 } = {}) {
+  if (Number.isFinite(value)) return formatUSD(value);
+  return unknown > 0 ? "Price not known" : "None yet";
+}
+
+// hasJobCostData reports whether /api/v1/stats contains finished jobs for the
+// job-cost metrics and over-time chart.
+export function hasJobCostData(stats) {
+  if (!stats) return false;
+  return (stats.job_cost?.finished_jobs || 0) > 0
+    || (stats.daily_job_cost || []).some(day => (day?.finished_jobs || 0) > 0);
+}
+
+// pipelineCostRows returns pipeline groups sorted by finished-job spend, then
+// finished count, legacy cost, and name.
+export function pipelineCostRows(stats) {
+  const rows = stats?.pipelines || stats?.presets || [];
+  return [...rows].sort((a, b) =>
+    (b?.job_cost?.total_spend || 0) - (a?.job_cost?.total_spend || 0)
+    || (b?.job_cost?.finished_jobs || 0) - (a?.job_cost?.finished_jobs || 0)
+    || (b?.cost || 0) - (a?.cost || 0)
+    || (a?.name || "").localeCompare(b?.name || "")
+  );
+}
+
+// timingBucketOf selects the TimingBucket for total, successful, or failed jobs.
+export function timingBucketOf(split, outcome = "total") {
+  return split?.[outcome] || { count: 0, total_millis: 0, avg_millis: null, median_millis: null };
+}
+
+// timingMetricValue extracts avg, median, or total duration in ms from a bucket,
+// returning null when no jobs were measured.
+export function timingMetricValue(bucket, metric = "avg") {
+  if (!bucket || !(bucket.count > 0)) return null;
+  if (metric === "median") return Number.isFinite(bucket.median_millis) ? bucket.median_millis : null;
+  if (metric === "total") return Number.isFinite(bucket.total_millis) ? bucket.total_millis : null;
+  return Number.isFinite(bucket.avg_millis) ? bucket.avg_millis : null;
+}
+
+// stepColorMap maps each step name to the same CSS color variable used by
+// stepSeries so timing bars match the Step runs per day chart.
+export function stepColorMap(stepNames = []) {
+  const series = stepSeries(stepNames);
+  const colors = {};
+  for (const item of series) {
+    for (const name of item.names || []) {
+      colors[name] = item.color;
+    }
+  }
+  return colors;
+}

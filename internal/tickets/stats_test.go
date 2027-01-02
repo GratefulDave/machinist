@@ -3,7 +3,9 @@ package tickets
 import (
 	"fmt"
 	"math"
+	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -853,3 +855,247 @@ func TestStatsMergeGateBreakdown(t *testing.T) {
 }
 
 const hour = int64(time.Hour / time.Millisecond)
+
+func timedRunWithStages(t *testing.T, store *Store, at *time.Time, ticket Ticket, status string, transition Transition, waitMinutes, runMinutes int, stages ...protocol.StageResult) {
+	t.Helper()
+	if _, err := store.QueueRun(t.Context(), ticket.ID, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	*at = at.Add(time.Duration(waitMinutes) * time.Minute)
+	claim, err := store.ClaimRun(t.Context(), "runner", []string{"claude"}, at.Add(time.Hour), nil)
+	if err != nil || claim == nil {
+		t.Fatalf("claim = %v, err = %v", claim, err)
+	}
+	*at = at.Add(time.Duration(runMinutes) * time.Minute)
+	tokens, cost := protocol.Totals(stages)
+	if _, _, err := store.CompleteRun(t.Context(), RunCompletion{
+		RunID:  claim.Run.ID,
+		Status: status,
+		Tokens: tokens,
+		Cost:   cost,
+		Stages: stages,
+	}, func(Ticket, string) Transition {
+		return transition
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertStatsJobCostAndTiming(t *testing.T, store *Store) {
+	t.Helper()
+	ctx := t.Context()
+
+	createWith := func(key, repo, preset string) Ticket {
+		t.Helper()
+		req := request(key)
+		req.Repo = repo
+		req.Agent = preset
+		tk, _, err := store.CreateTicket(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tk
+	}
+
+	// Job 1 (2026-07-08): coding, owner/app, done merged PR, 2 runs + CI.
+	// Spend = 0.40 + 0.10 + 0.20 + 0.30 + 0.50 = 1.50. Duration = 120s + 60s = 180s.
+	at := time.Date(2026, 7, 8, 9, 0, 0, 0, time.UTC)
+	store.SetClock(func() time.Time { return at })
+	j1 := createWith("api:jct-1", "owner/app", "coding")
+	timedRunWithStages(t, store, &at, j1, RunSucceeded, Transition{State: StatePRReady, PRNumber: 101}, 1, 2,
+		protocol.StageResult{Name: "implement", State: RunSucceeded, DurationMillis: 60_000, Cost: float64Ptr(0.40), EstimatedCost: float64Ptr(0.10)},
+		protocol.StageResult{Name: "review", State: RunSucceeded, DurationMillis: 30_000, Cost: float64Ptr(0.20)},
+		protocol.StageResult{Name: "publish", State: protocol.StageSkipped, DurationMillis: 99_000})
+	if _, err := store.Reply(ctx, j1.ID, "alice", []Comment{{Body: "Please revise"}}); err != nil {
+		t.Fatal(err)
+	}
+	j1Merged := at.Add(5 * time.Minute)
+	timedRunWithStages(t, store, &at, j1, RunSucceeded, Transition{State: StateDone, PRNumber: 101, MergedAt: &j1Merged}, 1, 1,
+		protocol.StageResult{Name: "revise", State: RunSucceeded, DurationMillis: 40_000, Cost: float64Ptr(0.30)})
+	if err := store.SaveCIRun(ctx, CIRun{Repo: j1.Repo, ID: 1001, Attempt: 1, Branch: j1.Branch(), Created: at, Minutes: 5, USD: 0.50}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Job 6 (2026-07-09): fast, owner/api, done no-PR.
+	// Spend = 2.00. Duration = 120s.
+	at = time.Date(2026, 7, 9, 9, 0, 0, 0, time.UTC)
+	j6 := createWith("api:jct-6", "owner/api", "fast")
+	timedRunWithStages(t, store, &at, j6, RunSucceeded, Transition{State: StateDone}, 1, 2,
+		protocol.StageResult{Name: "implement", State: RunSucceeded, DurationMillis: 100_000, Cost: float64Ptr(2.00)})
+
+	// Job 2 (2026-07-10): coding, owner/app, done no-PR (reported + estimated).
+	// Spend = 0.50 + 0.25 = 0.75. Duration = 60s.
+	at = time.Date(2026, 7, 10, 9, 0, 0, 0, time.UTC)
+	j2 := createWith("api:jct-2", "owner/app", "coding")
+	timedRunWithStages(t, store, &at, j2, RunSucceeded, Transition{State: StateDone}, 1, 1,
+		protocol.StageResult{Name: "implement", State: RunSucceeded, DurationMillis: 40_000, Cost: float64Ptr(0.50)},
+		protocol.StageResult{Name: "review", State: RunSucceeded, DurationMillis: 20_000, EstimatedCost: float64Ptr(0.25), CostUnknown: true})
+
+	// Job 3 (2026-07-10): coding, owner/app, failed + CI.
+	// Spend = 0.90 + 0.35 = 1.25. Duration = 180s.
+	j3 := createWith("api:jct-3", "owner/app", "coding")
+	timedRunWithStages(t, store, &at, j3, RunFailed, Transition{State: StateFailed}, 1, 3,
+		protocol.StageResult{Name: "implement", State: RunFailed, DurationMillis: 120_000, Cost: float64Ptr(0.90)})
+	if err := store.SaveCIRun(ctx, CIRun{Repo: j3.Repo, ID: 1002, Attempt: 1, Branch: j3.Branch(), Created: at, Minutes: 3, USD: 0.35}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Job 4 (2026-07-10): coding, owner/app, done unpriced (must NOT deflate averages).
+	j4 := createWith("api:jct-4", "owner/app", "coding")
+	timedRunWithStages(t, store, &at, j4, RunSucceeded, Transition{State: StateDone}, 1, 1,
+		protocol.StageResult{Name: "implement", State: RunSucceeded, DurationMillis: 50_000, CostUnknown: true})
+
+	// Job 5 (2026-07-10): coding, owner/app, cancelled with spend (excluded from failed, averages, timing).
+	j5 := createWith("api:jct-5", "owner/app", "coding")
+	timedRunWithStages(t, store, &at, j5, RunCancelled, Transition{State: StateCancelled}, 1, 5,
+		protocol.StageResult{Name: "implement", State: RunCancelled, DurationMillis: 250_000, Cost: float64Ptr(5.00)})
+
+	// Job 7 (2026-07-10): fast, owner/api, failed partially unpriced (no_list_price).
+	j7 := createWith("api:jct-7", "owner/api", "fast")
+	timedRunWithStages(t, store, &at, j7, RunFailed, Transition{State: StateFailed}, 1, 1,
+		protocol.StageResult{Name: "implement", State: RunFailed, DurationMillis: 30_000, EstimatedCost: float64Ptr(0.10), CostUnknown: true, NoListPrice: true})
+
+	stats, err := store.Stats(ctx, 7, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Overall JobCost checks.
+	jc := stats.JobCost
+	if jc.FinishedJobs != 6 || jc.SuccessJobs != 4 || jc.FailedJobs != 2 || jc.CancelledJobs != 1 {
+		t.Fatalf("job counts = %+v", jc)
+	}
+	if jc.PricedJobs != 4 || jc.PricedSuccessJobs != 3 || jc.PricedFailedJobs != 1 || jc.UnknownJobs != 2 || jc.UnknownSuccessJobs != 1 || jc.UnknownFailedJobs != 1 {
+		t.Fatalf("priced/unknown counts = %+v", jc)
+	}
+	if !approx(jc.TotalSpend, 5.50) || !approx(jc.SuccessSpend, 4.25) || !approx(jc.FailedSpend, 1.25) || !approx(jc.CancelledSpend, 5.00) {
+		t.Fatalf("spend totals = %+v", jc)
+	}
+	if jc.TotalSpendPerSuccess == nil || !approx(*jc.TotalSpendPerSuccess, 5.50/3.0) {
+		t.Fatalf("total_spend_per_success = %v, want %v", jc.TotalSpendPerSuccess, 5.50/3.0)
+	}
+	if jc.AvgCostPerJob == nil || !approx(*jc.AvgCostPerJob, 5.50/4.0) {
+		t.Fatalf("avg_cost_per_job = %v, want %v", jc.AvgCostPerJob, 5.50/4.0)
+	}
+	if jc.AvgCostPerSuccess == nil || !approx(*jc.AvgCostPerSuccess, 4.25/3.0) {
+		t.Fatalf("avg_cost_per_success = %v, want %v", jc.AvgCostPerSuccess, 4.25/3.0)
+	}
+	if jc.AvgCostPerFailed == nil || !approx(*jc.AvgCostPerFailed, 1.25) {
+		t.Fatalf("avg_cost_per_failed = %v, want 1.25", jc.AvgCostPerFailed)
+	}
+
+	// DailyJobCost checks: gap day 2026-07-07 has nil averages (not $0).
+	if len(stats.DailyJobCost) != 7 {
+		t.Fatalf("len(daily_job_cost) = %d, want 7", len(stats.DailyJobCost))
+	}
+	gap := stats.DailyJobCost[3]
+	if gap.Day != "2026-07-07" || gap.FinishedJobs != 0 || gap.TotalSpendPerSuccess != nil || gap.AvgCostPerJob != nil || gap.AvgCostPerSuccess != nil || gap.AvgCostPerFailed != nil {
+		t.Fatalf("gap day = %+v", gap)
+	}
+	day8 := stats.DailyJobCost[4]
+	if day8.Day != "2026-07-08" || day8.SuccessJobs != 1 || day8.AvgCostPerSuccess == nil || !approx(*day8.AvgCostPerSuccess, 1.50) || day8.AvgCostPerFailed != nil {
+		t.Fatalf("2026-07-08 = %+v", day8)
+	}
+	day10 := stats.DailyJobCost[6]
+	if day10.Day != "2026-07-10" || day10.PricedJobs != 2 || day10.UnknownJobs != 2 || day10.CancelledJobs != 1 ||
+		day10.TotalSpendPerSuccess == nil || !approx(*day10.TotalSpendPerSuccess, 2.00) ||
+		day10.AvgCostPerJob == nil || !approx(*day10.AvgCostPerJob, 1.00) ||
+		day10.AvgCostPerSuccess == nil || !approx(*day10.AvgCostPerSuccess, 0.75) ||
+		day10.AvgCostPerFailed == nil || !approx(*day10.AvgCostPerFailed, 1.25) {
+		t.Fatalf("2026-07-10 = %+v", day10)
+	}
+
+	// Per-pipeline StatsGroup.JobCost and PipelineDailyCost.
+	presetByName := map[string]StatsGroup{}
+	for _, g := range stats.Presets {
+		presetByName[g.Name] = g
+	}
+	codingJC := presetByName["coding"].JobCost
+	if codingJC.FinishedJobs != 4 || codingJC.PricedSuccessJobs != 2 || codingJC.PricedFailedJobs != 1 || codingJC.UnknownSuccessJobs != 1 || codingJC.CancelledJobs != 1 || !approx(codingJC.TotalSpend, 3.50) {
+		t.Fatalf("coding job_cost = %+v", codingJC)
+	}
+	fastJC := presetByName["fast"].JobCost
+	if fastJC.FinishedJobs != 2 || fastJC.PricedSuccessJobs != 1 || fastJC.UnknownFailedJobs != 1 || !approx(fastJC.TotalSpend, 2.00) || fastJC.AvgCostPerFailed != nil {
+		t.Fatalf("fast job_cost = %+v", fastJC)
+	}
+	if len(stats.PipelineDailyCost["coding"]) != 7 || len(stats.PipelineDailyCost["fast"]) != 7 {
+		t.Fatalf("pipeline_daily_cost keys = %v", stats.PipelineDailyCost)
+	}
+
+	// Repo filter restricts job cost and timing cleanly.
+	appOnly, err := store.Stats(ctx, 7, "owner/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if appOnly.JobCost.FinishedJobs != 4 || !approx(appOnly.JobCost.TotalSpend, 3.50) || len(appOnly.PipelineTimings) != 1 || appOnly.PipelineTimings[0].Pipeline != "coding" {
+		t.Fatalf("owner/app filtered = job_cost:%+v timings:%+v", appOnly.JobCost, appOnly.PipelineTimings)
+	}
+
+	// PipelineTimings: coding first (4 finished jobs), fast second (2 finished jobs).
+	if len(stats.PipelineTimings) != 2 || stats.PipelineTimings[0].Pipeline != "coding" || stats.PipelineTimings[1].Pipeline != "fast" {
+		t.Fatalf("pipeline_timings = %+v", stats.PipelineTimings)
+	}
+	codingTiming := stats.PipelineTimings[0]
+	// Coding durations: success=[60s, 60s, 180s] (sum=300s, avg=100s, med=60s), failed=[180s], total=[60s, 60s, 180s, 180s] (sum=480s, avg=120s, med=60s).
+	if codingTiming.Overall.Total.Count != 4 || codingTiming.Overall.Total.TotalMillis != 480_000 || *codingTiming.Overall.Total.AvgMillis != 120_000 || *codingTiming.Overall.Total.MedianMillis != 60_000 {
+		t.Fatalf("coding overall total = %+v", codingTiming.Overall.Total)
+	}
+	if codingTiming.Overall.Successful.Count != 3 || codingTiming.Overall.Successful.TotalMillis != 300_000 || *codingTiming.Overall.Successful.AvgMillis != 100_000 || *codingTiming.Overall.Successful.MedianMillis != 60_000 {
+		t.Fatalf("coding overall success = %+v", codingTiming.Overall.Successful)
+	}
+	if codingTiming.Overall.Failed.Count != 1 || codingTiming.Overall.Failed.TotalMillis != 180_000 || *codingTiming.Overall.Failed.AvgMillis != 180_000 || *codingTiming.Overall.Failed.MedianMillis != 180_000 {
+		t.Fatalf("coding overall failed = %+v", codingTiming.Overall.Failed)
+	}
+	// Cancelled job 5 (250s implement) and skipped publish must NOT appear in steps.
+	stepByName := map[string]StepTiming{}
+	for _, st := range codingTiming.Steps {
+		stepByName[st.Step] = st
+	}
+	if _, skippedPresent := stepByName["publish"]; skippedPresent {
+		t.Fatalf("skipped publish step leaked into timing: %+v", codingTiming.Steps)
+	}
+	// coding implement: success=[40s, 50s, 60s], failed=[120s], total=[40s, 50s, 60s, 120s] (sum=270s, avg=67500, med=50s).
+	implTiming := stepByName["implement"].Timing
+	if implTiming.Total.Count != 4 || implTiming.Total.TotalMillis != 270_000 || *implTiming.Total.AvgMillis != 67_500 || *implTiming.Total.MedianMillis != 50_000 {
+		t.Fatalf("coding implement total = %+v", implTiming.Total)
+	}
+	if implTiming.Failed.Count != 1 || implTiming.Failed.TotalMillis != 120_000 {
+		t.Fatalf("coding implement failed = %+v", implTiming.Failed)
+	}
+	// Overall StepTimings includes both coding and fast (implement total count = 6, sum = 270s + 130s = 400s).
+	overallStepByName := map[string]StepTiming{}
+	for _, st := range stats.StepTimings {
+		overallStepByName[st.Step] = st
+	}
+	if overallStepByName["implement"].Timing.Total.Count != 6 || overallStepByName["implement"].Timing.Total.TotalMillis != 400_000 {
+		t.Fatalf("overall implement = %+v", overallStepByName["implement"])
+	}
+}
+
+func TestStatsJobCostAndTiming(t *testing.T) {
+	assertStatsJobCostAndTiming(t, openStore(t))
+}
+
+func TestStatsJobCostAndTimingPostgresDialect(t *testing.T) {
+	queries := []string{
+		finishedTicketsBaseQuery,
+		finishedRunsBaseQuery,
+		finishedStagesBaseQuery,
+		branchCICostBaseQuery,
+	}
+	sqliteOnly := []string{"strftime", "julianday", "IFNULL", "datetime("}
+	for _, q := range queries {
+		rebound := dialectPostgres.rebind(q)
+		if strings.Contains(rebound, "?") {
+			t.Fatalf("postgres rebind left '?' in query:\n%s", rebound)
+		}
+		for _, bad := range sqliteOnly {
+			if strings.Contains(strings.ToLower(q), strings.ToLower(bad)) {
+				t.Fatalf("query uses SQLite-only syntax %q:\n%s", bad, q)
+			}
+		}
+	}
+	if pgURL := strings.TrimSpace(os.Getenv("TEST_POSTGRES_URL")); pgURL != "" {
+		assertStatsJobCostAndTiming(t, openPostgresTestStore(t, pgURL))
+	}
+}

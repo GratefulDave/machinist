@@ -4,11 +4,12 @@ import React, { act } from "react";
 import { JSDOM } from "jsdom";
 import { createServer } from "vite";
 import {
-  autoMergeRate, mergedTotals, availableRepos, dailyTouchTrend, dashboardEmptyState, dayLabel, doneRate, formatCostPerPR,
-  formatMedianCost, formatMillis, formatPercent, formatRatio, formatSpend, formatTokens, formatUSD,
-  handsFreeDetail, handsFreeMerges, hasDashboardActivity, jobsDetail, linePoints, mergeGateRiskParts, mergedWindow, modelLabel, monthLabel, niceMax,
-  runsActiveDetail, runsOn, sortBySpend, sparkPoints, spendShare, statsPath, stepDays, stepSeries,
-  touchParts,
+  autoMergeRate, availableRepos, cumulativeJobCostDays, dailyTouchTrend, dashboardEmptyState, dayLabel, doneRate,
+  formatCostPerPR, formatJobCostMetric, formatMedianCost, formatMillis, formatPercent, formatRatio, formatSpend,
+  formatTokens, formatUSD, handsFreeDetail, handsFreeMerges, hasDashboardActivity, hasJobCostData, jobsDetail,
+  linePoints, mergeGateRiskParts, mergedTotals, mergedWindow, modelLabel, monthLabel, niceMax, pipelineCostRows,
+  runsActiveDetail, runsOn, sortBySpend, sparkPoints, sparseLinePoints, spendShare, statsPath, stepColorMap,
+  stepDays, stepSeries, timingBucketOf, timingMetricValue, touchParts,
 } from "./dashboard.js";
 
 test("chart tops are round numbers above the data", () => {
@@ -593,4 +594,56 @@ test("merged jobs add up, and a job with no known price is left out of the spend
   assert.equal(totals.unknown, 1);
   assert.deepEqual(totals.spend, { cost: 1, has_cost: true, estimated_cost: 3 });
   assert.deepEqual(totals.meanSpend, { cost: 0.5, has_cost: true, estimated_cost: 1.5 });
+});
+
+test("sparseLinePoints skips null gap days and keeps isolated single points", () => {
+  assert.deepEqual(sparseLinePoints([2, null, undefined, 4], 4), [
+    { index: 0, value: 2, x: 12.5, y: 50 },
+    { index: 3, value: 4, x: 87.5, y: 0 },
+  ]);
+  assert.deepEqual(sparseLinePoints([null, 3, null], 6), [
+    { index: 1, value: 3, x: 50, y: 50 },
+  ]);
+  assert.deepEqual(sparseLinePoints([null, null], 0), []);
+});
+
+test("cumulativeJobCostDays, formatJobCostMetric, pipelineCostRows, and timing helpers handle missing values cleanly", () => {
+  const cum = cumulativeJobCostDays([
+    { day: "2026-07-08", finished_jobs: 1, success_jobs: 1, failed_jobs: 0, cancelled_jobs: 0, priced_jobs: 1, priced_success_jobs: 1, priced_failed_jobs: 0, unknown_jobs: 0, unknown_success_jobs: 0, unknown_failed_jobs: 0, success_spend: 2.0, failed_spend: 0, cancelled_spend: 0 },
+    { day: "2026-07-09", finished_jobs: 0, success_jobs: 0, failed_jobs: 0, cancelled_jobs: 0, priced_jobs: 0, priced_success_jobs: 0, priced_failed_jobs: 0, unknown_jobs: 0, unknown_success_jobs: 0, unknown_failed_jobs: 0, success_spend: 0, failed_spend: 0, cancelled_spend: 0 },
+    { day: "2026-07-10", finished_jobs: 2, success_jobs: 1, failed_jobs: 1, cancelled_jobs: 1, priced_jobs: 1, priced_success_jobs: 0, priced_failed_jobs: 1, unknown_jobs: 1, unknown_success_jobs: 1, unknown_failed_jobs: 0, success_spend: 0, failed_spend: 1.0, cancelled_spend: 5.0 },
+  ]);
+  assert.equal(cum[0].total_spend_per_success, 2.0);
+  assert.equal(cum[0].avg_cost_per_failed, null);
+  assert.equal(cum[1].total_spend_per_success, 2.0);
+  assert.equal(cum[2].total_spend_per_success, 3.0);
+  assert.equal(cum[2].avg_cost_per_job, 1.5);
+  assert.equal(cum[2].avg_cost_per_success, 2.0);
+  assert.equal(cum[2].avg_cost_per_failed, 1.0);
+  assert.equal(cum[2].cancelled_jobs, 1);
+
+  assert.equal(formatJobCostMetric(2.5), "$2.50");
+  assert.equal(formatJobCostMetric(null, { unknown: 1 }), "Price not known");
+  assert.equal(formatJobCostMetric(null, { unknown: 0 }), "None yet");
+  assert.equal(hasJobCostData({ job_cost: { finished_jobs: 0 }, daily_job_cost: [] }), false);
+  assert.equal(hasJobCostData({ job_cost: { finished_jobs: 2 } }), true);
+
+  const sortedPipelines = pipelineCostRows({
+    presets: [
+      { name: "alpha", job_cost: { total_spend: 1.0, finished_jobs: 2 } },
+      { name: "beta", job_cost: { total_spend: 4.5, finished_jobs: 1 } },
+    ],
+  });
+  assert.deepEqual(sortedPipelines.map(p => p.name), ["beta", "alpha"]);
+
+  const split = {
+    total: { count: 2, total_millis: 180_000, avg_millis: 90_000, median_millis: 60_000 },
+    successful: { count: 1, total_millis: 60_000, avg_millis: 60_000, median_millis: 60_000 },
+    failed: { count: 0, total_millis: 0, avg_millis: null, median_millis: null },
+  };
+  assert.equal(timingMetricValue(timingBucketOf(split, "total"), "avg"), 90_000);
+  assert.equal(timingMetricValue(timingBucketOf(split, "total"), "median"), 60_000);
+  assert.equal(timingMetricValue(timingBucketOf(split, "total"), "total"), 180_000);
+  assert.equal(timingMetricValue(timingBucketOf(split, "failed"), "avg"), null);
+  assert.equal(stepColorMap(["implement", "review"]).implement, "var(--chart-1)");
 });

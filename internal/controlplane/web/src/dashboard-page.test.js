@@ -159,3 +159,184 @@ test("Dashboard lists merged jobs with what they come to", { timeout: 30000 }, a
   assert.match(section.textContent, /1 job with no known price left out/);
   assert.match(section.textContent, /Merged in #50.*Price not known/);
 });
+
+test("Dashboard renders job cost metrics, sparse over-time chart, by-pipeline cost comparison, and pipeline/step timing", { timeout: 30000 }, async context => {
+  const codingDaily = [
+    { day: "2026-11-27", finished_jobs: 1, success_jobs: 1, failed_jobs: 0, cancelled_jobs: 0, priced_jobs: 1, priced_success_jobs: 1, priced_failed_jobs: 0, unknown_jobs: 0, unknown_success_jobs: 0, unknown_failed_jobs: 0, total_spend: 2.0, success_spend: 2.0, failed_spend: 0, cancelled_spend: 0, total_spend_per_success: 2.0, avg_cost_per_job: 2.0, avg_cost_per_success: 2.0, avg_cost_per_failed: null },
+    { day: "2026-11-28", finished_jobs: 0, success_jobs: 0, failed_jobs: 0, cancelled_jobs: 0, priced_jobs: 0, priced_success_jobs: 0, priced_failed_jobs: 0, unknown_jobs: 0, unknown_success_jobs: 0, unknown_failed_jobs: 0, total_spend: 0, success_spend: 0, failed_spend: 0, cancelled_spend: 0, total_spend_per_success: null, avg_cost_per_job: null, avg_cost_per_success: null, avg_cost_per_failed: null },
+    { day: "2026-11-29", finished_jobs: 3, success_jobs: 1, failed_jobs: 2, cancelled_jobs: 1, priced_jobs: 2, priced_success_jobs: 1, priced_failed_jobs: 1, unknown_jobs: 1, unknown_success_jobs: 0, unknown_failed_jobs: 1, total_spend: 4.0, success_spend: 1.0, failed_spend: 3.0, cancelled_spend: 5.0, total_spend_per_success: 4.0, avg_cost_per_job: 2.0, avg_cost_per_success: 1.0, avg_cost_per_failed: 3.0 },
+  ];
+  const fastDaily = [
+    { day: "2026-11-27", finished_jobs: 0, success_jobs: 0, failed_jobs: 0, cancelled_jobs: 0, priced_jobs: 0, priced_success_jobs: 0, priced_failed_jobs: 0, unknown_jobs: 0, unknown_success_jobs: 0, unknown_failed_jobs: 0, total_spend: 0, success_spend: 0, failed_spend: 0, cancelled_spend: 0, total_spend_per_success: null, avg_cost_per_job: null, avg_cost_per_success: null, avg_cost_per_failed: null },
+    { day: "2026-11-28", finished_jobs: 1, success_jobs: 1, failed_jobs: 0, cancelled_jobs: 0, priced_jobs: 1, priced_success_jobs: 1, priced_failed_jobs: 0, unknown_jobs: 0, unknown_success_jobs: 0, unknown_failed_jobs: 0, total_spend: 1.0, success_spend: 1.0, failed_spend: 0, cancelled_spend: 0, total_spend_per_success: 1.0, avg_cost_per_job: 1.0, avg_cost_per_success: 1.0, avg_cost_per_failed: null },
+    { day: "2026-11-29", finished_jobs: 0, success_jobs: 0, failed_jobs: 0, cancelled_jobs: 0, priced_jobs: 0, priced_success_jobs: 0, priced_failed_jobs: 0, unknown_jobs: 0, unknown_success_jobs: 0, unknown_failed_jobs: 0, total_spend: 0, success_spend: 0, failed_spend: 0, cancelled_spend: 0, total_spend_per_success: null, avg_cost_per_job: null, avg_cost_per_success: null, avg_cost_per_failed: null },
+  ];
+  const combinedDaily = [
+    codingDaily[0],
+    fastDaily[1],
+    codingDaily[2],
+  ];
+
+  const stats = makeStats({
+    job_cost: {
+      finished_jobs: 5, success_jobs: 3, failed_jobs: 2, cancelled_jobs: 1,
+      priced_jobs: 4, priced_success_jobs: 3, priced_failed_jobs: 1,
+      unknown_jobs: 1, unknown_success_jobs: 0, unknown_failed_jobs: 1,
+      total_spend: 7.0, success_spend: 4.0, failed_spend: 3.0, cancelled_spend: 5.0,
+      total_spend_per_success: 7.0 / 3, avg_cost_per_job: 1.75, avg_cost_per_success: 4.0 / 3, avg_cost_per_failed: 3.0,
+    },
+    daily_job_cost: combinedDaily,
+    pipeline_daily_cost: { coding: codingDaily, fast: fastDaily },
+    presets: [
+      {
+        name: "coding",
+        jobs: { total: 5, active: 0, done: 2, failed: 2, cancelled: 1 },
+        run_millis: 120_000,
+        runs: 4, tokens: 30_000, cost: 6.0, has_cost: true, cost_unknown: 1, merged_prs: 2,
+        job_cost: {
+          finished_jobs: 4, success_jobs: 2, failed_jobs: 2, cancelled_jobs: 1,
+          priced_jobs: 3, priced_success_jobs: 2, priced_failed_jobs: 1,
+          unknown_jobs: 1, unknown_success_jobs: 0, unknown_failed_jobs: 1,
+          total_spend: 6.0, success_spend: 3.0, failed_spend: 3.0, cancelled_spend: 5.0,
+          total_spend_per_success: 3.0, avg_cost_per_job: 2.0, avg_cost_per_success: 1.5, avg_cost_per_failed: 3.0,
+        },
+      },
+      {
+        name: "fast",
+        jobs: { total: 1, active: 0, done: 1, failed: 0, cancelled: 0 },
+        run_millis: 45_000,
+        runs: 1, tokens: 10_000, cost: 1.0, has_cost: true, cost_unknown: 0, merged_prs: 1,
+        job_cost: {
+          finished_jobs: 1, success_jobs: 1, failed_jobs: 0, cancelled_jobs: 0,
+          priced_jobs: 1, priced_success_jobs: 1, priced_failed_jobs: 0,
+          unknown_jobs: 0, unknown_success_jobs: 0, unknown_failed_jobs: 0,
+          total_spend: 1.0, success_spend: 1.0, failed_spend: 0, cancelled_spend: 0,
+          total_spend_per_success: 1.0, avg_cost_per_job: 1.0, avg_cost_per_success: 1.0, avg_cost_per_failed: null,
+        },
+      },
+    ],
+    pipeline_timings: [
+      {
+        pipeline: "coding",
+        overall: {
+          total: { count: 4, total_millis: 480_000, avg_millis: 120_000, median_millis: 60_000 },
+          successful: { count: 2, total_millis: 180_000, avg_millis: 90_000, median_millis: 60_000 },
+          failed: { count: 2, total_millis: 300_000, avg_millis: 150_000, median_millis: 120_000 },
+        },
+        steps: [
+          {
+            step: "implement",
+            timing: {
+              total: { count: 4, total_millis: 320_000, avg_millis: 80_000, median_millis: 50_000 },
+              successful: { count: 2, total_millis: 120_000, avg_millis: 60_000, median_millis: 50_000 },
+              failed: { count: 2, total_millis: 200_000, avg_millis: 100_000, median_millis: 90_000 },
+            },
+          },
+          {
+            step: "review",
+            timing: {
+              total: { count: 2, total_millis: 160_000, avg_millis: 80_000, median_millis: 60_000 },
+              successful: { count: 2, total_millis: 160_000, avg_millis: 80_000, median_millis: 60_000 },
+              failed: { count: 0, total_millis: 0, avg_millis: null, median_millis: null },
+            },
+          },
+        ],
+      },
+      {
+        pipeline: "fast",
+        overall: {
+          total: { count: 1, total_millis: 45_000, avg_millis: 45_000, median_millis: 45_000 },
+          successful: { count: 1, total_millis: 45_000, avg_millis: 45_000, median_millis: 45_000 },
+          failed: { count: 0, total_millis: 0, avg_millis: null, median_millis: null },
+        },
+        steps: [
+          {
+            step: "implement",
+            timing: {
+              total: { count: 1, total_millis: 45_000, avg_millis: 45_000, median_millis: 45_000 },
+              successful: { count: 1, total_millis: 45_000, avg_millis: 45_000, median_millis: 45_000 },
+              failed: { count: 0, total_millis: 0, avg_millis: null, median_millis: null },
+            },
+          },
+        ],
+      },
+    ],
+    step_timings: [
+      {
+        step: "implement",
+        timing: {
+          total: { count: 5, total_millis: 365_000, avg_millis: 73_000, median_millis: 50_000 },
+          successful: { count: 3, total_millis: 165_000, avg_millis: 55_000, median_millis: 45_000 },
+          failed: { count: 2, total_millis: 200_000, avg_millis: 100_000, median_millis: 90_000 },
+        },
+      },
+    ],
+  });
+
+  await mountDashboard(context, stats);
+
+  // Overview shows the 4 job-cost tiles + Cost per job over time chart + Pipeline & step timing.
+  const overview = document.querySelector("#panel-overview");
+  assert.match(overview.textContent, /Total spend \/ successful job.*\$2\.33/);
+  assert.match(overview.textContent, /Avg cost \/ job.*\$1\.75.*1 cancelled excl\..*1 unpriced left out/);
+  assert.match(overview.textContent, /Avg cost \/ successful job.*\$1\.33/);
+  assert.match(overview.textContent, /Avg cost \/ failed job.*\$3\.00/);
+
+  const costChart = overview.querySelector('[aria-labelledby="cost-per-job-chart"]');
+  assert.ok(costChart, "Cost per job over time chart renders on Overview");
+  // Isolated single point on coding's avg_cost_per_failed renders as a dot, not a polyline dropping to $0.
+  const pipelineSelect = overview.querySelector('select[aria-label="Pipeline filter"]');
+  assert.ok(pipelineSelect);
+  await act(async () => {
+    pipelineSelect.value = "coding";
+    pipelineSelect.dispatchEvent(new window.Event("change", { bubbles: true }));
+  });
+  // On coding, day 2 (2026-11-28) has null values; total_spend_per_success connects day 1 ($2.00) directly to day 3 ($4.00) with NO y=100 point!
+  const polylines = [...costChart.querySelectorAll("svg.chart-lines polyline")];
+  assert.ok(polylines.length >= 3);
+  for (const poly of polylines) {
+    assert.doesNotMatch(poly.getAttribute("points"), /,100(\s|$)/, "sparse polyline must not drop to $0 on gap days");
+  }
+  assert.ok(costChart.querySelectorAll(".chart-dot").length >= 7);
+
+  // Hovering day 3 shows all 4 metrics and job counts.
+  const cols = costChart.querySelectorAll(".chart-column");
+  await act(async () => cols[2].dispatchEvent(new window.MouseEvent("mouseover", { bubbles: true })));
+  const tooltipText = costChart.querySelector(".chart-tooltip")?.textContent || "";
+  assert.match(tooltipText, /\$4\.00/);
+  assert.match(tooltipText, /\$2\.00/);
+  assert.match(tooltipText, /\$1\.00/);
+  assert.match(tooltipText, /\$3\.00/);
+  assert.match(tooltipText, /1 ok · 2 failed/);
+  assert.match(tooltipText, /Cancelled \(excl\.\).*1/);
+
+  // Toggle Cumulative mode on cost chart.
+  const cumBtn = [...overview.querySelectorAll('[aria-label="Cost trend mode"] button')].find(b => b.textContent === "Cumulative");
+  await act(async () => cumBtn.click());
+  await act(async () => cols[1].dispatchEvent(new window.MouseEvent("mouseover", { bubbles: true })));
+  assert.match(costChart.querySelector(".chart-tooltip")?.textContent || "", /Total \/ successful.*\$2\.00/);
+
+  // Pipeline & step timing section: toggles between Total / Successful / Failed.
+  const timingSection = overview.querySelector('[aria-labelledby="pipeline-timing-heading"]');
+  assert.ok(timingSection, "Pipeline & step timing section renders on Overview");
+  assert.match(timingSection.textContent, /coding.*4 jobs.*Median 1m 0s.*Avg 2m 0s.*Total 8m 0s/);
+  assert.match(timingSection.textContent, /fast.*1 job.*Median 45s/);
+  const failedOutcomeBtn = [...timingSection.querySelectorAll('[aria-label="Timing outcome"] button')].find(b => b.textContent === "Failed");
+  await act(async () => failedOutcomeBtn.click());
+  assert.match(timingSection.textContent, /coding.*2 jobs.*Median 2m 0s.*Avg 2m 30s.*Total 5m 0s/);
+  assert.match(timingSection.textContent, /fast.*No failed jobs/);
+
+  // Toggle bar metric to Total.
+  const totalMetricBtn = [...timingSection.querySelectorAll('[aria-label="Timing bar metric"] button')].find(b => b.textContent === "Total");
+  await act(async () => totalMetricBtn.click());
+  assert.equal(totalMetricBtn.getAttribute("aria-pressed"), "true");
+
+  // Spending tab displays JobCost section + Spend by pipeline visual bars and all 4 per-pipeline cost columns.
+  await act(async () => document.querySelector("#tab-spending").click());
+  const spending = document.querySelector("#panel-spending");
+  assert.ok(spending.querySelector('[aria-labelledby="cost-per-job-chart"]'));
+  const pipelineCost = spending.querySelector('[aria-labelledby="spend-pipelines-table"]');
+  assert.ok(pipelineCost.querySelector(".pipeline-cost-bars"));
+  assert.match(pipelineCost.textContent, /coding.*2 \/ 2.*\$6\.00.*\$3\.00.*\$2\.00.*\$1\.50.*\$3\.00/);
+  assert.match(pipelineCost.textContent, /fast.*1 \/ 0.*\$1\.00.*\$1\.00.*\$1\.00.*\$1\.00.*None yet/);
+});

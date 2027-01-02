@@ -649,6 +649,44 @@ span.retry-as-new { display: inline-flex; }
 .chart-lines polyline { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .chart-columns.chart-flush, .chart-dates.chart-flush { gap: 0; }
 .chart-marker { position: absolute; width: 8px; height: 8px; transform: translate(-50%, -50%); border-radius: 50%; box-shadow: 0 0 0 2px var(--surface); pointer-events: none; }
+.chart-dot { position: absolute; width: 5px; height: 5px; transform: translate(-50%, -50%); border-radius: 50%; pointer-events: none; }
+.chart-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pipeline-filter { width: 170px; }
+.pipeline-filter .field-control { min-height: 30px; padding-block: 3px; font-size: 12.5px; }
+.chart-tooltip-sep { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--border-subtle); }
+.pipeline-cost-bars { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--border-subtle); }
+.pipeline-cost-row { display: grid; grid-template-columns: minmax(110px, 180px) minmax(0, 1fr) 72px; align-items: center; gap: 10px; font-size: 12.5px; }
+.pipeline-cost-name { overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.pipeline-cost-val { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+.cost-bar-track { display: block; height: 8px; overflow: hidden; border-radius: 4px; background: var(--muted); }
+.cost-bar-fill { display: flex; height: 100%; overflow: hidden; border-radius: 4px; }
+.cost-bar-success { display: block; height: 100%; background: var(--success); }
+.cost-bar-failed { display: block; height: 100%; background: var(--danger); }
+.pipeline-cost-legend { margin-top: 2px; }
+.cost-inline-cell { display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.cost-inline-fill { background: var(--chart-1); }
+.timing-section { display: flex; flex-direction: column; gap: 14px; }
+.timing-bars { display: flex; flex-direction: column; gap: 10px; padding-bottom: 12px; border-bottom: 1px solid var(--border-subtle); }
+.timing-bar-row { display: flex; flex-direction: column; gap: 5px; }
+.timing-bar-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; font-size: 12.5px; }
+.timing-pipeline-name { font-weight: 600; }
+.timing-bar-meta { color: var(--muted-foreground); font-size: 12px; font-variant-numeric: tabular-nums; }
+.timing-bar-track { display: block; height: 12px; overflow: hidden; border-radius: 6px; background: var(--muted); }
+.timing-bar-fill { display: flex; height: 100%; overflow: hidden; border-radius: 6px; }
+.timing-bar-segment { display: block; height: 100%; min-width: 2px; }
+.timing-bar-segment + .timing-bar-segment { border-left: 1px solid var(--surface); }
+.timing-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.timing-table th, .timing-table td { padding: 7px 8px; text-align: right; white-space: nowrap; vertical-align: middle; }
+.timing-table th:first-child, .timing-table td:first-child { padding-left: 0; text-align: left; }
+.timing-table thead th { color: var(--faint); font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; border-bottom: 1px solid var(--border); }
+.timing-table tbody tr + tr > * { border-top: 1px solid var(--border-subtle); }
+.timing-pipeline-row th { font-weight: 600; color: var(--foreground); }
+.timing-pipeline-row td { font-weight: 500; }
+.timing-step-row th { font-weight: 400; color: var(--muted-foreground); }
+.timing-step-indent { display: inline-flex; align-items: center; gap: 7px; }
+.timing-step-row .timing-step-indent { padding-left: 14px; }
+.timing-overall-steps { display: flex; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px solid var(--border-subtle); }
+.timing-overall-steps .label { margin: 0; }
 .chart-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .chart-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 16px; }
 .chart-title { font-size: 14px; font-weight: 600; }
@@ -736,6 +774,8 @@ span.retry-as-new { display: inline-flex; }
   .step-error, .step-note, .step-spend { display: none; }
   .group-table:not(.spend-group-table) th:nth-child(3), .group-table:not(.spend-group-table) td:nth-child(3), .group-table:not(.spend-group-table) th:nth-child(4), .group-table:not(.spend-group-table) td:nth-child(4) { display: none; }
   .rate-track { display: none; }
+  .pipeline-filter { width: 100%; }
+  .pipeline-cost-row { grid-template-columns: minmax(84px, 120px) minmax(0, 1fr) 64px; gap: 8px; }
   /* The last date label is centred on a narrow column, so it needs room past the plot's edge. */
   .chart-body, .chart-dates { padding-right: 20px; }
 }
