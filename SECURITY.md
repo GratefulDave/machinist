@@ -59,6 +59,13 @@ See [Linear](docs/linear.md).
 environments, and the agent has open network access. Use a dedicated OS account. If a runner
 shares an OS user with the control plane, an agent can read and change its database.
 
+**Test amendments.** Only a person signed in to the web app can say that an authored test is wrong,
+and only a runner that offers `test_amendment` gets that retry. An operator token can open a web
+session, so an agent that can read one, or that shares an OS user with the control plane and can
+change `tickets.db`, can forge the statement. Edits to tests that the statement does not name, and
+that keep their names and their results on the base, are caught only by the independent ruling on
+the new tests.
+
 **Kubernetes runners.** Each run is a gVisor Job with no service account token. An init
 container with no credentials proves the network is locked down before the Secret or the
 run's GitHub token enters the Pod. The token goes only to the agent container, once it starts,

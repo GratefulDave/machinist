@@ -21,6 +21,12 @@ const StepsHarness = "steps"
 // no job that sets one.
 const MaxTokensCapability = "max_tokens"
 
+// TestAmendmentCapability is offered beside StepsHarness by a runner that hands
+// an owner's test amendment to the retried step. A retry that carries one is
+// queued under this name instead of StepsHarness, because a runner without it
+// would drop the statement and spend the checkpoint.
+const TestAmendmentCapability = "test_amendment"
+
 // PollRequest offers the harnesses this runner can run. Kind and Slots say
 // where it runs and how many runs it does at once, for the fleet page.
 type PollRequest struct {

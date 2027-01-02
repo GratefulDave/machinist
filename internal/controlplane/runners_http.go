@@ -62,9 +62,11 @@ func (s *Server) listRunners(w http.ResponseWriter, r *http.Request, _ string) {
 		}
 		queue.Blocked = s.blocked(runners, specs)
 	}
-	// The fleet page lists harnesses, and enforcing max_tokens is not one.
+	// The fleet page lists harnesses, and these capabilities are not.
 	for index := range runners {
-		runners[index].Harnesses = slices.DeleteFunc(runners[index].Harnesses, func(name string) bool { return name == protocol.MaxTokensCapability })
+		runners[index].Harnesses = slices.DeleteFunc(runners[index].Harnesses, func(name string) bool {
+			return name == protocol.MaxTokensCapability || name == protocol.TestAmendmentCapability
+		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"runners": runners, "queue": queue})
 }
@@ -76,7 +78,7 @@ func (s *Server) blocked(runners []tickets.Runner, specs []tickets.QueuedSpec) [
 	online := s.onlineRunners(runners)
 	byMissing := map[string]*tickets.HarnessWait{}
 	for _, spec := range specs {
-		missingH, missingL := waitingForFrom(s.state().factory, online, spec.Preset, spec.Harness, spec.Model, spec.RunsOn)
+		missingH, missingL := waitingForFrom(s.state().factory, online, spec.Preset, spec.Harness, spec.Model, spec.RunsOn, spec.Offer)
 		if len(missingH) == 0 && len(missingL) == 0 {
 			continue
 		}
@@ -112,8 +114,9 @@ func (s *Server) onlineRunners(runners []tickets.Runner) []tickets.Runner {
 // waitingForFrom names the harnesses and runs_on labels that keep every online
 // runner from taking a job of this preset and ticket-level overrides. Both are
 // empty when an online runner can take one, when no runner is online, or when
-// the preset is gone, since such a job is claimed only to fail.
-func waitingForFrom(loaded *factory.Factory, online []tickets.Runner, presetName, harnessName, model string, ticketRunsOn []string) (missingH, missingL []string) {
+// the preset is gone, since such a job is claimed only to fail. offer is what the
+// queued run asks a runner to offer, when that is more than StepsHarness.
+func waitingForFrom(loaded *factory.Factory, online []tickets.Runner, presetName, harnessName, model string, ticketRunsOn []string, offer string) (missingH, missingL []string) {
 	if loaded == nil {
 		return nil, nil
 	}
@@ -121,12 +124,19 @@ func waitingForFrom(loaded *factory.Factory, online []tickets.Runner, presetName
 	if !ok {
 		return nil, nil
 	}
-	if preset.HasTokenBudget() && len(online) > 0 {
+	var capabilities []string
+	if preset.HasTokenBudget() {
+		capabilities = append(capabilities, protocol.MaxTokensCapability)
+	}
+	if offer == protocol.TestAmendmentCapability {
+		capabilities = append(capabilities, offer)
+	}
+	if len(capabilities) > 0 && len(online) > 0 {
 		online = slices.DeleteFunc(slices.Clone(online), func(runner tickets.Runner) bool {
-			return !slices.Contains(runner.Harnesses, protocol.MaxTokensCapability)
+			return !engine.HasAll(runner.Harnesses, capabilities)
 		})
 		if len(online) == 0 {
-			return []string{protocol.MaxTokensCapability}, nil
+			return capabilities, nil
 		}
 	}
 	needsHarnesses := loaded.Needs(preset.WithOverride(harnessName, model))

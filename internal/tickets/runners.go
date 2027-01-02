@@ -180,13 +180,15 @@ type QueuedSpec struct {
 	Harness string
 	Model   string
 	RunsOn  []string
+	// Offer is what a runner must offer to claim these runs.
+	Offer   string
 	Waiting int
 }
 
 // QueuedSpecs counts the agent runs no runner has taken yet by preset and
-// ticket-level harness/model/runs_on overrides.
+// ticket-level harness/model/runs_on overrides, and by what claims them.
 func (s *Store) QueuedSpecs(ctx context.Context) ([]QueuedSpec, error) {
-	rows, err := s.q().QueryContext(ctx, `SELECT t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),COALESCE(t.runs_on,''),COUNT(*) FROM runs r JOIN tickets t ON t.id=r.ticket_id WHERE r.status=? AND r.kind=? GROUP BY t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),COALESCE(t.runs_on,'')`, RunQueued, RunKindAgent)
+	rows, err := s.q().QueryContext(ctx, `SELECT t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),COALESCE(t.runs_on,''),r.harness,COUNT(*) FROM runs r JOIN tickets t ON t.id=r.ticket_id WHERE r.status=? AND r.kind=? GROUP BY t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),COALESCE(t.runs_on,''),r.harness`, RunQueued, RunKindAgent)
 	if err != nil {
 		return nil, err
 	}
@@ -195,7 +197,7 @@ func (s *Store) QueuedSpecs(ctx context.Context) ([]QueuedSpec, error) {
 	for rows.Next() {
 		var spec QueuedSpec
 		var runsOn string
-		if err := rows.Scan(&spec.Preset, &spec.Harness, &spec.Model, &runsOn, &spec.Waiting); err != nil {
+		if err := rows.Scan(&spec.Preset, &spec.Harness, &spec.Model, &runsOn, &spec.Offer, &spec.Waiting); err != nil {
 			return nil, err
 		}
 		spec.RunsOn = splitLabels(runsOn)

@@ -2203,8 +2203,12 @@ func (s *Store) RerunFromStepWithTestAmendment(ctx context.Context, ticketID, by
 // TestAmendment returns the statement that the retry of a ticket from a run's
 // checkpoint carried, or "" when it carried none.
 func (s *Store) TestAmendment(ctx context.Context, ticketID, checkpointRunID string) (string, error) {
+	return testAmendment(ctx, s.q(), ticketID, checkpointRunID)
+}
+
+func testAmendment(ctx context.Context, q querier, ticketID, checkpointRunID string) (string, error) {
 	var statement string
-	err := s.q().QueryRowContext(ctx, `SELECT body FROM ticket_entries WHERE ticket_id=? AND kind=? AND source_key=?`, ticketID, EntryComment, testAmendmentKeyPrefix+checkpointRunID).Scan(&statement)
+	err := q.QueryRowContext(ctx, `SELECT body FROM ticket_entries WHERE ticket_id=? AND kind=? AND source_key=?`, ticketID, EntryComment, testAmendmentKeyPrefix+checkpointRunID).Scan(&statement)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -2661,6 +2665,11 @@ func (s *Store) QueueRun(ctx context.Context, ticketID, harness string) (Run, er
 		var resumeFromStep, checkpointRunID string
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(resume_from_step,''),COALESCE(resume_checkpoint_run,'') FROM tickets WHERE id=?`, ticketID).Scan(&resumeFromStep, &checkpointRunID); err != nil {
 			return err
+		}
+		if statement, err := testAmendment(ctx, tx, ticketID, checkpointRunID); err != nil {
+			return err
+		} else if statement != "" {
+			harness = protocol.TestAmendmentCapability
 		}
 		id, err := s.queueRun(ctx, tx, ticketID, RunKindAgent, "", harness, resumeFromStep, checkpointRunID, s.now())
 		if err != nil {

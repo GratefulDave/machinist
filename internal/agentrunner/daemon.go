@@ -173,13 +173,14 @@ func (d *Daemon) availableLabels(ctx context.Context) []string {
 }
 
 // harnesses is what the runner offers besides the agents it found installed.
-// Only a local runner offers to enforce max_tokens: Docker and Kubernetes steps
-// run the image's machinist, whose version this process cannot see.
+// Only a local runner offers to enforce max_tokens and to hand over a test
+// amendment: Docker and Kubernetes steps run the image's machinist, whose version
+// this process cannot see.
 func (d *Daemon) harnesses() []string {
 	if d.config.Kind() != "local" {
 		return d.config.Harnesses()
 	}
-	return append(d.config.Harnesses(), protocol.MaxTokensCapability)
+	return append(d.config.Harnesses(), protocol.MaxTokensCapability, protocol.TestAmendmentCapability)
 }
 
 func (d *Daemon) serveSlot(ctx context.Context) {

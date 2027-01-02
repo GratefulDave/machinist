@@ -207,7 +207,7 @@ func (s *Server) getTicket(w http.ResponseWriter, r *http.Request, _ string) {
 		// waiting_for names the harnesses and waiting_for_labels names the
 		// runs_on labels no online runner has, which keep the queued run from
 		// starting.
-		missingH, missingL := waitingForFrom(loaded, s.onlineRunners(runners), ticket.Agent, ticket.Harness, ticket.Model, ticket.RunsOn)
+		missingH, missingL := waitingForFrom(loaded, s.onlineRunners(runners), ticket.Agent, ticket.Harness, ticket.Model, ticket.RunsOn, runs[len(runs)-1].Harness)
 		if len(missingH) > 0 {
 			detail["waiting_for"] = missingH
 		}

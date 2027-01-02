@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -338,12 +339,13 @@ func TestOnlyASignedInPersonCanAmendAuthoredTestsForOneRetry(t *testing.T) {
 	f.server.engine.Factory = loaded
 	ticket := f.assign(t, "amend-1")
 	path := "/api/v1/tickets/" + ticket.ID + "/rerun"
+	old := []string{protocol.StepsHarness, protocol.MaxTokensCapability}
 	next := func() *runner.RunRequest {
 		t.Helper()
 		if err := f.server.engine.Tick(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		run, err := f.server.engine.Assign(t.Context(), "runner-1", []string{protocol.StepsHarness}, nil, false)
+		run, err := f.server.engine.Assign(t.Context(), "runner-1", append(slices.Clone(old), protocol.TestAmendmentCapability), nil, false)
 		if err != nil || run == nil {
 			t.Fatalf("run = %+v, err = %v", run, err)
 		}
@@ -420,6 +422,29 @@ func TestOnlyASignedInPersonCanAmendAuthoredTestsForOneRetry(t *testing.T) {
 	if status := person(amend(second, statement)); status != http.StatusOK {
 		t.Fatalf("amendment status = %d", status)
 	}
+	// A runner from before test amendments would drop the statement and spend the
+	// checkpoint, so it never gets the retry, and the job says what it waits for.
+	if err := f.server.engine.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, probed := range []bool{false, true} {
+		if run, err := f.server.engine.Assign(t.Context(), "old", old, nil, probed); err != nil || run != nil {
+			t.Fatalf("probed %v: an old runner got %+v, %v", probed, run, err)
+		}
+	}
+	waits := func(offers []string, want bool) {
+		t.Helper()
+		if err := f.store.RecordRunner(t.Context(), "old", "local", offers, nil, 1, false); err != nil {
+			t.Fatal(err)
+		}
+		for page, text := range map[string]string{"/api/v1/tickets/" + ticket.ID: `"waiting_for":["test_amendment"]`, "/api/v1/runners": `"harnesses":["test_amendment"]`} {
+			if _, body := f.call(t, http.MethodGet, page, f.token, nil); strings.Contains(string(body), text) != want {
+				t.Fatalf("%s with %v: want %s %v in %s", page, offers, text, want, body)
+			}
+		}
+	}
+	waits(old, true)
+	waits(append(slices.Clone(old), protocol.TestAmendmentCapability), false)
 	amended := next()
 	if amended.OwnerTestAmendment != statement || amended.ResumeFromStep != "implement" || !strings.Contains(amended.Prompt, statement) {
 		t.Fatalf("amended run = %+v", amended)
