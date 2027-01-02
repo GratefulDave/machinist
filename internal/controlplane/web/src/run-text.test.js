@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -88,4 +89,96 @@ test("Open all and Close all reach nodes a closed one had not drawn", { timeout:
   assert.equal(count(), 32, "a poll keeps what was opened");
   await click("Close all");
   assert.equal(count(), 1);
+});
+
+test("LogText renders Eastern timestamps, +delta gaps, and keeps Raw view and security intact", { timeout: 30000 }, async context => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  context.after(() => server.close());
+  const { LogText, RunFrame } = await server.ssrLoadModule("/src/run-text.jsx");
+  const css = await readFile(new URL("./run-text.css", import.meta.url), "utf8");
+  assert.match(css, /\.run-log-gutter\s*\{[^}]*user-select:\s*none;/);
+
+  const t0 = "2027-01-02T10:10:00Z";
+  const t1 = "2027-01-02T10:10:12Z";
+  const t2 = "2027-01-02T10:10:47Z";
+  const t3 = "2027-01-02T10:12:52Z";
+  const agentText = [
+    `▸ Read ${hostile}`,
+    "Thinking over changes",
+    '{"ok":true}',
+    "▸ Run tests",
+  ].join("\n");
+  const agentDoc = new JSDOM(renderToStaticMarkup(React.createElement(LogText, {
+    agent: true,
+    text: agentText,
+    lineTimes: [t0, t1, t2, t3],
+  }))).window.document;
+
+  assert.equal(agentDoc.querySelector("script, img, iframe"), null);
+  assert.equal([...agentDoc.querySelectorAll("*")].some(node => [...node.attributes].some(attr => attr.name.startsWith("on") || /^\s*(javascript|data):/i.test(attr.value))), false);
+
+  const entries = [...agentDoc.querySelectorAll(".run-log-entry")];
+  assert.equal(entries.length, 4);
+  assert.equal(entries[0].querySelector(".run-log-time").textContent, "01/02 05:10:00");
+  assert.equal(entries[0].querySelector(".run-log-time").getAttribute("title"), "01/02 05:10:00 EST");
+  assert.equal(entries[0].querySelector(".run-log-delta"), null);
+  assert.equal(entries[1].querySelector(".run-log-time").textContent, "01/02 05:10:12");
+  assert.equal(entries[1].querySelector(".run-log-delta").textContent, "+12s");
+  assert.equal(entries[1].getAttribute("data-gap"), null);
+  assert.equal(entries[2].querySelector(".run-log-time").textContent, "01/02 05:10:47");
+  assert.equal(entries[2].querySelector(".run-log-delta").textContent, "+35s");
+  assert.equal(entries[2].getAttribute("data-gap"), "slow");
+  assert.ok(entries[2].querySelector("details.json-node"), "JSON tree preserved inside timestamped entry");
+  assert.equal(entries[3].querySelector(".run-log-time").textContent, "01/02 05:12:52");
+  assert.equal(entries[3].querySelector(".run-log-delta").textContent, "+2m 5s");
+  assert.equal(entries[3].getAttribute("data-gap"), "stall");
+
+  const plainDoc = new JSDOM(renderToStaticMarkup(React.createElement(LogText, {
+    text: "line a\nline b\nline c",
+    lineTimes: [t0, t0, t2],
+  }))).window.document;
+  const plainEntries = [...plainDoc.querySelectorAll(".run-log-entry")];
+  assert.equal(plainEntries.length, 2, "plain lines sharing a timestamp group together");
+  assert.equal(plainEntries[0].querySelector(".run-plain").textContent, "line a\nline b");
+  assert.equal(plainEntries[1].querySelector(".run-log-delta").textContent, "+47s");
+
+  const subSecondDoc = new JSDOM(renderToStaticMarkup(React.createElement(LogText, {
+    text: "line 1\nline 2",
+    lineTimes: ["2027-01-02T10:10:00.900Z", "2027-01-02T10:10:01.100Z"],
+  }))).window.document;
+  assert.equal(subSecondDoc.querySelectorAll(".run-log-entry").length, 1, "plain lines <1s apart stay grouped across second boundary");
+
+  const legacyDoc = new JSDOM(renderToStaticMarkup(React.createElement(LogText, {
+    agent: true,
+    text: "▸ Read README.md\nDone",
+    lineTimes: ["", ""],
+  }))).window.document;
+  assert.equal(legacyDoc.querySelector(".run-log-gutter"), null, "legacy logs without timestamps render no gutter");
+
+  const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/" });
+  const previous = new Map();
+  for (const name of ["window", "document", "navigator", "HTMLElement", "MouseEvent", "IS_REACT_ACT_ENVIRONMENT"]) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    if (name in dom.window) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: dom.window[name] });
+  }
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  context.after(async () => {
+    await React.act(async () => root.unmount());
+    dom.window.close();
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  });
+  await React.act(async () => root.render(React.createElement(
+    RunFrame,
+    { text: "▸ Read a\nb" },
+    React.createElement(LogText, { agent: true, text: "▸ Read a\nb", lineTimes: [t0, t1] }),
+  )));
+  assert.equal(document.querySelectorAll(".run-log-gutter").length, 2);
+  await React.act(async () => [...document.querySelectorAll("button")].find(btn => btn.textContent === "Raw").click());
+  assert.equal(document.querySelector("pre.run-raw").textContent, "▸ Read a\nb");
+  assert.equal(document.querySelector(".run-log-gutter"), null);
 });

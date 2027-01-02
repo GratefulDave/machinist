@@ -14,7 +14,7 @@ import { Blocks, LogText, Result, RunFrame, RunText } from "./run-text.jsx";
 import { jobHref } from "./routes.js";
 import { ciAmount, formatUSD } from "./dashboard.js";
 import { Source } from "./source-mark.jsx";
-import { executionDuration, gateDecisionNote, groupExecutions, latestAction, noStepsNote, pipeline, pollEvents, runSpend, spend, stepTime, steps, stitchExecution } from "./step-log.js";
+import { executionDuration, formatDelta, formatLogTimestamp, formatLogTimestampFull, gapTone, gateDecisionNote, groupExecutions, idleStatus, latestAction, noStepsNote, pipeline, pollEvents, runSpend, spend, stepGapMillis, stepTime, steps, stitchExecution } from "./step-log.js";
 import { Button } from "@/components/ui/button";
 import { CILine } from "./ci-line.jsx";
 import { Decision } from "./decision.jsx";
@@ -203,7 +203,7 @@ function Pipeline({ nodes, onChoose, now = Date.now(), compact = false, ariaLabe
 }
 
 // The output pane follows new lines while the reader is at its end.
-function StepOutput({ text, agent }) {
+function StepOutput({ text, agent, lineTimes, idle }) {
   const pane = useRef(null);
   const following = useRef(true);
   useLayoutEffect(() => {
@@ -213,8 +213,15 @@ function StepOutput({ text, agent }) {
     const node = pane.current;
     following.current = node.scrollHeight - node.scrollTop - node.clientHeight < 24;
   };
-  return <RunFrame text={text} className="run-log">
-    <div ref={pane} className="step-output" onScroll={scrolled} tabIndex={0}><LogText text={text} agent={agent} /></div>
+  const footer = idle ? (
+    <div className="step-output-foot" data-stalled={idle.stalled ? "true" : undefined}>
+      <span className="step-output-idle-dot" aria-hidden="true" />
+      <span className="step-output-idle-text">{idle.label}</span>
+      {idle.since && <time className="step-output-idle-at" dateTime={idle.since} title={formatLogTimestampFull(idle.since)}>Last event {formatLogTimestamp(idle.since)}</time>}
+    </div>
+  ) : null;
+  return <RunFrame text={text} className="run-log" footer={footer}>
+    <div ref={pane} className="step-output" onScroll={scrolled} tabIndex={0}><LogText text={text} agent={agent} lineTimes={lineTimes} /></div>
   </RunFrame>;
 }
 
@@ -255,7 +262,7 @@ function WorkspaceRestore({ restore, now }) {
       {restore.error && <span className="step-restore-error">{restore.error}</span>}
       {duration && <span className="step-restore-time">{duration}</span>}
     </summary>
-    {open && <StepOutput text={restore.output || restore.error} />}
+    {open && <StepOutput text={restore.output || restore.error} lineTimes={restore.output ? restore.line_times : undefined} idle={running ? idleStatus(restore, now) : null} />}
   </details>;
 }
 
@@ -330,7 +337,7 @@ function JobDetailSkeleton() {
   </div>;
 }
 
-function Step({ step, chosen, now, eventsLoaded = true }) {
+function Step({ step, previousStep, chosen, now, eventsLoaded = true }) {
   const [Icon, tone] = stepIcons[step.state] || stepIcons.unknown;
   const empty = !step.output && !step.error;
   const [open, setOpen] = useState(step.state === "failed" || step.state === "running");
@@ -343,20 +350,38 @@ function Step({ step, chosen, now, eventsLoaded = true }) {
   }, [chosen]);
   const gateNote = gateDecisionNote(step);
   const loadingOutput = open && empty && !eventsLoaded && (step.state === "running" || step.state === "failed");
+  const startedLabel = step.started_at ? formatLogTimestamp(step.started_at) : "";
+  const startedFull = step.started_at ? formatLogTimestampFull(step.started_at) : "";
+  const startedISO = startedLabel ? new Date(Date.parse(step.started_at)).toISOString() : "";
+  const gapMs = stepGapMillis(step, previousStep);
+  const gapLabel = gapMs !== null && gapMs >= 1000 ? formatDelta(gapMs) : "";
+  const gapLevel = gapMs !== null ? gapTone(gapMs) : "";
+  const idle = step.state === "running" ? idleStatus(step, now) : null;
+  const timeTooltip = [startedFull ? `Started ${startedFull}` : "", gapLabel ? `${gapLabel} after previous step` : ""].filter(Boolean).join(" · ") || undefined;
   return <li ref={item} className="step" data-state={step.state}>
     <button type="button" className="step-row" aria-expanded={open} disabled={empty} onClick={() => setOpen(value => !value)}>
       <Icon className={`size-4 shrink-0 ${tone}`} aria-hidden="true" />
-      <span className="step-title"><span className="step-name">{step.label || step.name}</span><StepExecutionDetails step={step} /></span>
+      <span className="step-title">
+        <span className="step-title-line">
+          <span className="step-name">{step.label || step.name}</span>
+          {startedLabel && <span className="step-started" title={startedFull}>
+            <time dateTime={startedISO}>{startedLabel}</time>
+            {gapLabel && <span className="step-gap" data-gap={gapLevel || undefined}>{gapLabel}</span>}
+          </span>}
+          {idle && <span className="step-idle" data-stalled={idle.stalled ? "true" : undefined}>{idle.label}</span>}
+        </span>
+        <StepExecutionDetails step={step} />
+      </span>
       {step.error
         ? <span className="step-error">{step.error}</span>
         : gateNote
           ? <span className="step-note" title={gateNote}>{gateNote}</span>
           : <span className="step-error" />}
       <span className="step-spend">{spend(step)}</span>
-      <span className="step-time">{stepStatusText(step, now, false)}</span>
+      <span className="step-time" title={timeTooltip}>{stepStatusText(step, now, false)}</span>
       <ChevronRight className="step-chevron size-4" aria-hidden="true" />
     </button>
-    {open && !empty && <StepOutput text={step.output || step.error} agent={step.kind === "agent"} />}
+    {open && !empty && <StepOutput text={step.output || step.error} agent={step.kind === "agent"} lineTimes={step.output ? step.line_times : undefined} idle={idle} />}
     {loadingOutput && <StepOutputSkeleton />}
     {step.restore && <WorkspaceRestore restore={step.restore} now={now} />}
   </li>;
@@ -386,6 +411,8 @@ function Run({ runs, number, presetSteps, knownSteps = [], waitingFor, waitingFo
   const now = useNow(stitched.status === "running");
   const current = stitched.status === "running" ? list.find(step => step.state === "running") : null;
   const action = current ? latestAction(current.output) : "";
+  const currentIdle = current ? idleStatus(current, now) : null;
+  const restoreIdle = !current && stitched.activeRestore ? idleStatus(stitched.activeRestore, now) : null;
   const nodes = presetSteps ? markMergeHandoff(pipeline(presetSteps, stitched.list, stitched.status), held, awaitingCI) : [];
   const allStages = runs.flatMap(run => run.stages || []);
   const duration = executionDuration(runs, now);
@@ -410,6 +437,7 @@ function Run({ runs, number, presetSteps, knownSteps = [], waitingFor, waitingFo
     prevIsLatest.current = isLatest;
   }, [isLatest]);
   const bodyID = `run-body-${number}`;
+  let previousTimedStep = null;
   return <section className={`run${open ? "" : " run-collapsed"}`} aria-label={`Attempt ${number}`}>
     <h2 className="run-heading">
       <button
@@ -437,13 +465,26 @@ function Run({ runs, number, presetSteps, knownSteps = [], waitingFor, waitingFo
         <span>This attempt could not push its work. Apply it with <code>git am</code>.</span>
       </p>}
       {current
-        ? <p className="run-now" aria-live="polite"><span className="run-now-step">{current.name}</span>{action || "Working"}</p>
-        : stitched.activeRestore && <p className="run-now" aria-live="polite"><span className="run-now-step">restore</span>Restoring workspace</p>}
+        ? <p className="run-now" data-stalled={currentIdle?.stalled ? "true" : undefined} aria-live="polite">
+            <span className="run-now-step">{current.name}</span>
+            <span className="run-now-action">{action || "Working"}</span>
+            {currentIdle && <span className="run-now-idle" data-stalled={currentIdle.stalled ? "true" : undefined}>{currentIdle.label}</span>}
+          </p>
+        : stitched.activeRestore && <p className="run-now" data-stalled={restoreIdle?.stalled ? "true" : undefined} aria-live="polite">
+            <span className="run-now-step">restore</span>
+            <span className="run-now-action">Restoring workspace</span>
+            {restoreIdle && <span className="run-now-idle" data-stalled={restoreIdle.stalled ? "true" : undefined}>{restoreIdle.label}</span>}
+          </p>}
       {error && <ErrorBanner message={error} />}
       {nodes.length > 0 && <Pipeline nodes={nodes} onChoose={choose} now={now} />}
       {stitched.orphanRestores?.map(restore => <WorkspaceRestore key={restore.run_id} restore={restore} now={now} />)}
       {list.length > 0
-        ? <ol className="steps">{list.map(step => <Step key={step.name} step={step} chosen={chosen.name === step.name ? chosen.times : 0} now={now} eventsLoaded={loaded} />)}</ol>
+        ? <ol className="steps">{list.map(step => {
+            const prev = previousTimedStep;
+            if (step.kind === "gate") previousTimedStep = null;
+            else if (step.started_at && Number.isFinite(Date.parse(step.started_at))) previousTimedStep = step;
+            return <Step key={step.name} step={step} previousStep={prev} chosen={chosen.name === step.name ? chosen.times : 0} now={now} eventsLoaded={loaded} />;
+          })}</ol>
         : (!loaded && stitched.status !== "queued")
           ? (!error && <StepListSkeleton count={Math.max(2, Math.min(presetSteps?.length || 3, 5))} />)
           : <p className="page-note">{noStepsNote(stitched.status, loaded)}</p>}

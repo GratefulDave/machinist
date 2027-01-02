@@ -4,6 +4,128 @@ import { formatDuration } from "./jobs.js";
 // A step keeps the end of its output, which is where a failure shows.
 export const outputLimit = 64 * 1024;
 
+// Log and step timestamps use short date + 24-hour Eastern time.
+export const logTimeZone = "America/New_York";
+export const slowGapMillis = 30 * 1000;
+export const stallGapMillis = 2 * 60 * 1000;
+export const hangThresholdMillis = 2 * 60 * 1000;
+
+const timestampParts = new Intl.DateTimeFormat("en-US", {
+  timeZone: logTimeZone,
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
+});
+
+const timestampFullParts = new Intl.DateTimeFormat("en-US", {
+  timeZone: logTimeZone,
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
+  timeZoneName: "short",
+});
+
+function extractTimestampParts(formatter, value) {
+  const ms = typeof value === "number" ? value : Date.parse(value);
+  if (!Number.isFinite(ms)) return null;
+  const parts = {};
+  for (const part of formatter.formatToParts(new Date(ms))) {
+    parts[part.type] = part.value;
+  }
+  const hour = parts.hour === "24" ? "00" : parts.hour;
+  return { month: parts.month, day: parts.day, hour, minute: parts.minute, second: parts.second, timeZoneName: parts.timeZoneName || "" };
+}
+
+// formatLogTimestamp formats a timestamp as short date + 24-hour Eastern time
+// (e.g. "01/02 05:10:24"), or "" for missing/invalid values.
+export function formatLogTimestamp(value) {
+  const parts = extractTimestampParts(timestampParts, value);
+  if (!parts) return "";
+  return `${parts.month}/${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`;
+}
+
+// formatLogTimestampFull formats a timestamp with the EST/EDT timezone suffix
+// (e.g. "01/02 05:10:24 EST"), or "" for missing/invalid values.
+export function formatLogTimestampFull(value) {
+  const parts = extractTimestampParts(timestampFullParts, value);
+  if (!parts) return "";
+  const base = `${parts.month}/${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`;
+  return parts.timeZoneName ? `${base} ${parts.timeZoneName}` : base;
+}
+
+// formatDelta formats an elapsed millisecond gap with a leading "+" (e.g. "+12s", "+2m 5s").
+export function formatDelta(milliseconds) {
+  if (!Number.isFinite(milliseconds) || milliseconds < 0) return "";
+  return `+${formatDuration(milliseconds)}`;
+}
+
+// gapTone classifies a time gap between entries: "" (<30s), "slow" (>=30s), or "stall" (>=2m).
+export function gapTone(milliseconds) {
+  if (!Number.isFinite(milliseconds) || milliseconds < slowGapMillis) return "";
+  if (milliseconds >= stallGapMillis) return "stall";
+  return "slow";
+}
+
+// idleStatus describes how long a running step has been quiet since its last
+// output (or start time if no output has arrived yet).
+export function idleStatus(step, now = Date.now()) {
+  if (step?.state !== "running") return null;
+  const ref = step.last_output_at || step.started_at || "";
+  const refMs = Date.parse(ref);
+  if (!Number.isFinite(refMs)) return null;
+  const idleMillis = Math.max(0, now - refMs);
+  const duration = formatDuration(idleMillis);
+  const stalled = idleMillis >= hangThresholdMillis;
+  const quiet = idleMillis >= slowGapMillis;
+  const hasOutput = Boolean(step.output);
+  const label = (!hasOutput || stalled) ? `No output for ${duration}` : `Last output ${duration} ago`;
+  return { idleMillis, duration, stalled, quiet, tone: stalled ? "warning" : "", label, since: new Date(refMs).toISOString() };
+}
+
+// stepGapMillis returns the gap in milliseconds between when previousStep ended
+// (or last printed output) and when step started.
+export function stepGapMillis(step, previousStep) {
+  const start = Date.parse(step?.started_at || "");
+  if (!Number.isFinite(start) || !previousStep) return null;
+  const prevStart = Date.parse(previousStep.started_at || "");
+  if (!Number.isFinite(prevStart)) return null;
+  let prevEnd = prevStart;
+  if (Number.isFinite(previousStep.duration_millis) && previousStep.duration_millis >= 0) {
+    prevEnd = prevStart + previousStep.duration_millis;
+  } else {
+    const prevLast = Date.parse(previousStep.last_output_at || "");
+    if (Number.isFinite(prevLast) && prevLast > prevEnd) prevEnd = prevLast;
+  }
+  return Math.max(0, start - prevEnd);
+}
+
+// lineTimestamps maps each line of concatenated output chunks to the timestamp
+// of the first chunk that wrote content (or a newline) on that line.
+export function lineTimestamps(chunks = []) {
+  if (!chunks.length) return [];
+  const times = [""];
+  let lineIndex = 0;
+  for (const { text, time } of chunks) {
+    const parts = text.split("\n");
+    for (let i = 0; i < parts.length; i += 1) {
+      if (i > 0) {
+        lineIndex += 1;
+        times.push("");
+      }
+      if (!times[lineIndex] && time && (parts[i].length > 0 || i < parts.length - 1)) {
+        times[lineIndex] = time;
+      }
+    }
+  }
+  return times;
+}
+
 // A step begins at step.started. Runs from before the steps runner marked
 // their stages with stage.started and "name=<name> kind=<kind>".
 function stepName(event) {
@@ -22,7 +144,8 @@ export function steps(events = [], stages = [], runStatus = "") {
   for (const event of events) {
     const name = stepName(event);
     if (name !== null) {
-      current = { name, output: "", started_at: event.time };
+      const validStart = event.time && Number.isFinite(Date.parse(event.time)) ? event.time : "";
+      current = { name, output: "", started_at: event.time, last_output_at: validStart, _chunks: [], _head: 0, _len: 0 };
       found.push(current);
       decoders.clear();
       continue;
@@ -37,14 +160,61 @@ export function steps(events = [], stages = [], runStatus = "") {
       const stream = event.stream || "stdout";
       if (!decoders.has(stream)) decoders.set(stream, new TextDecoder());
       const bytes = Uint8Array.from(atob(event.data), char => char.charCodeAt(0));
-      current.output = (current.output + decoders.get(stream).decode(bytes, { stream: true })).slice(-outputLimit);
+      const decoded = decoders.get(stream).decode(bytes, { stream: true });
+      const eventTime = event.time && Number.isFinite(Date.parse(event.time)) ? event.time : "";
+      if (eventTime) {
+        const prevMs = current.last_output_at ? Date.parse(current.last_output_at) : NaN;
+        if (!Number.isFinite(prevMs) || Date.parse(eventTime) >= prevMs) {
+          current.last_output_at = eventTime;
+        }
+      }
+      if (decoded.length > 0) {
+        const tail = current._chunks.length > current._head ? current._chunks[current._chunks.length - 1] : null;
+        if (tail && tail.time === eventTime) {
+          tail.text += decoded;
+        } else {
+          current._chunks.push({ text: decoded, time: eventTime });
+        }
+        current._len += decoded.length;
+        while (current._len > outputLimit && current._head < current._chunks.length) {
+          const excess = current._len - outputLimit;
+          const first = current._chunks[current._head];
+          if (first.text.length <= excess) {
+            current._len -= first.text.length;
+            current._head += 1;
+          } else {
+            current._chunks[current._head] = { text: first.text.slice(excess), time: first.time };
+            current._len -= excess;
+          }
+        }
+        if (current._head > 64 && current._head * 2 >= current._chunks.length) {
+          current._chunks = current._chunks.slice(current._head);
+          current._head = 0;
+        }
+      }
     } catch { /* One malformed chunk does not hide the rest. */ }
+  }
+  for (const step of found) {
+    const output_chunks = step._chunks.slice(step._head);
+    step.output = output_chunks.map(chunk => chunk.text).join("");
+    step.output_chunks = output_chunks;
+    step.line_times = lineTimestamps(output_chunks);
+    delete step._chunks;
+    delete step._head;
+    delete step._len;
   }
   const going = runStatus === "running" || runStatus === "queued";
   const started = new Map(found.map(step => [step.name, step]));
   const named = stages.length ? stages : found.map(step => ({ name: step.name }));
   return named.map((stage, index) => {
-    const step = started.get(stage.name) || { name: stage.name, output: "" };
+    const step = started.get(stage.name) || {
+      name: stage.name,
+      output: "",
+      output_chunks: [],
+      line_times: [],
+      last_output_at: stage.started_at || "",
+      ...(stage.started_at ? { started_at: stage.started_at } : {}),
+    };
     let state = stage.state;
     if (!state) state = going && index === named.length - 1 ? "running" : going ? "succeeded" : "unknown";
     const result = { ...step, kind: stage.kind || "", state, outcome: stage.outcome || "", duration_millis: stage.duration_millis, error: stage.error || "", tokens: stage.tokens, cost: stage.cost, cost_unknown: !!stage.cost_unknown, estimated_cost: stage.estimated_cost, no_list_price: !!stage.no_list_price };
@@ -277,7 +447,10 @@ export function stitchExecution(runs = [], eventsByRun = {}, { ticket = null, en
           state: checkoutStep.state,
           duration_millis: checkoutStep.duration_millis,
           started_at: checkoutStep.started_at,
+          last_output_at: checkoutStep.last_output_at || "",
           output: checkoutStep.output || "",
+          output_chunks: checkoutStep.output_chunks || [],
+          line_times: checkoutStep.line_times || [],
           error: checkoutStep.error || "",
         };
         const resumeStage = (run.stages || []).find(stage => stage.name === run.resume_from_step);
