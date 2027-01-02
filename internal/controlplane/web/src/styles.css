@@ -715,7 +715,7 @@ span.retry-as-new { display: inline-flex; }
 @keyframes live-pulse { 50% { opacity: .45; } }
 @keyframes skeleton-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 @media (prefers-reduced-motion: reduce) {
-  .board-dot, .live-dot, .board-card[data-state="running"]::before, .board-card[data-state="waiting_for_ci"]::before, .pipeline li[data-state="running"] .pipeline-node::after { animation: none; }
+  .board-dot, .live-dot, .step-output-idle-dot, .board-card[data-state="running"]::before, .board-card[data-state="waiting_for_ci"]::before, .pipeline li[data-state="running"] .pipeline-node::after { animation: none; }
   .board-card:hover { transform: none; }
 }
 

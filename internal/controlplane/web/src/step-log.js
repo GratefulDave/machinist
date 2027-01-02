@@ -162,7 +162,12 @@ export function steps(events = [], stages = [], runStatus = "") {
       const bytes = Uint8Array.from(atob(event.data), char => char.charCodeAt(0));
       const decoded = decoders.get(stream).decode(bytes, { stream: true });
       const eventTime = event.time && Number.isFinite(Date.parse(event.time)) ? event.time : "";
-      if (eventTime) current.last_output_at = eventTime;
+      if (eventTime) {
+        const prevMs = current.last_output_at ? Date.parse(current.last_output_at) : NaN;
+        if (!Number.isFinite(prevMs) || Date.parse(eventTime) >= prevMs) {
+          current.last_output_at = eventTime;
+        }
+      }
       if (decoded.length > 0) {
         const tail = current._chunks.length > current._head ? current._chunks[current._chunks.length - 1] : null;
         if (tail && tail.time === eventTime) {

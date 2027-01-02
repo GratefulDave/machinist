@@ -606,4 +606,11 @@ test("steps remain backward compatible when events lack event.time", () => {
   assert.deepEqual(step.line_times, ["", ""]);
   assert.equal(idleStatus(step, Date.now()), null);
   assert.deepEqual(lineTimestamps([]), []);
+
+  const [skewed] = steps([
+    startedAt("skew", "2027-01-02T10:10:00Z"),
+    outputAt("newer\n", "2027-01-02T10:10:20Z"),
+    outputAt("older\n", "2027-01-02T10:10:05Z"),
+  ], [], "running");
+  assert.equal(skewed.last_output_at, "2027-01-02T10:10:20Z", "out-of-order earlier timestamp does not move last_output_at backward");
 });

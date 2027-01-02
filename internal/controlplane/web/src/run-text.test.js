@@ -142,6 +142,12 @@ test("LogText renders Eastern timestamps, +delta gaps, and keeps Raw view and se
   assert.equal(plainEntries[0].querySelector(".run-plain").textContent, "line a\nline b");
   assert.equal(plainEntries[1].querySelector(".run-log-delta").textContent, "+47s");
 
+  const subSecondDoc = new JSDOM(renderToStaticMarkup(React.createElement(LogText, {
+    text: "line 1\nline 2",
+    lineTimes: ["2027-01-02T10:10:00.900Z", "2027-01-02T10:10:01.100Z"],
+  }))).window.document;
+  assert.equal(subSecondDoc.querySelectorAll(".run-log-entry").length, 1, "plain lines <1s apart stay grouped across second boundary");
+
   const legacyDoc = new JSDOM(renderToStaticMarkup(React.createElement(LogText, {
     agent: true,
     text: "▸ Read README.md\nDone",

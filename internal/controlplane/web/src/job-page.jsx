@@ -214,7 +214,7 @@ function StepOutput({ text, agent, lineTimes, idle }) {
     following.current = node.scrollHeight - node.scrollTop - node.clientHeight < 24;
   };
   const footer = idle ? (
-    <div className="step-output-foot" data-stalled={idle.stalled ? "true" : undefined} aria-live="polite">
+    <div className="step-output-foot" data-stalled={idle.stalled ? "true" : undefined}>
       <span className="step-output-idle-dot" aria-hidden="true" />
       <span className="step-output-idle-text">{idle.label}</span>
       {idle.since && <time className="step-output-idle-at" dateTime={idle.since} title={formatLogTimestampFull(idle.since)}>Last event {formatLogTimestamp(idle.since)}</time>}
@@ -459,7 +459,8 @@ function Run({ runs, number, presetSteps, knownSteps = [], waitingFor, waitingFo
     {list.length > 0
       ? <ol className="steps">{list.map(step => {
           const prev = previousTimedStep;
-          if (step.started_at && Number.isFinite(Date.parse(step.started_at))) previousTimedStep = step;
+          if (step.kind === "gate") previousTimedStep = null;
+          else if (step.started_at && Number.isFinite(Date.parse(step.started_at))) previousTimedStep = step;
           return <Step key={step.name} step={step} previousStep={prev} chosen={chosen.name === step.name ? chosen.times : 0} now={now} eventsLoaded={loaded} />;
         })}</ol>
       : (!loaded && stitched.status !== "queued")

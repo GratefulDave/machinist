@@ -85,21 +85,26 @@ function pushPlainParts(target, text, startOffset, endOffset, lineStarts, lineTi
   let pos = trimStart;
   let groupStart = trimStart;
   let groupTime = "";
-  let groupLabel = "";
+  let groupMs = NaN;
   while (pos < trimEnd) {
     const nl = text.indexOf("\n", pos);
     const lineEnd = nl === -1 || nl >= trimEnd ? trimEnd : nl;
     const rawTime = lineTimes[lineIndexAt(lineStarts, pos)] || "";
-    const label = rawTime ? formatLogTimestamp(rawTime) : "";
+    const ms = rawTime ? Date.parse(rawTime) : NaN;
     if (groupStart === pos) {
       groupTime = rawTime;
-      groupLabel = label;
-    } else if (label && label !== groupLabel) {
-      const slice = text.slice(groupStart, pos).replace(/\n$/, "");
-      target.push({ plain: slice, time: groupTime });
-      groupStart = pos;
-      groupTime = rawTime;
-      groupLabel = label;
+      groupMs = ms;
+    } else if (Number.isFinite(ms)) {
+      if (!Number.isFinite(groupMs)) {
+        groupTime = rawTime;
+        groupMs = ms;
+      } else if (ms - groupMs >= 1000) {
+        const slice = text.slice(groupStart, pos).replace(/\n$/, "");
+        target.push({ plain: slice, time: groupTime });
+        groupStart = pos;
+        groupTime = rawTime;
+        groupMs = ms;
+      }
     }
     pos = lineEnd + 1;
   }
