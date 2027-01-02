@@ -28,7 +28,7 @@ func (f *Factory) Needs(preset Preset) []string {
 	seen := map[string]bool{}
 	for _, step := range preset.Steps {
 		for _, agent := range f.stepResolvedAgents(preset.EffectiveStep(step)) {
-			if agent.Program == "" {
+			if agent.Program == "" && !agent.IsClaudeCloud() {
 				seen[agent.Harness] = true
 			}
 		}
@@ -190,7 +190,7 @@ func (f *Factory) StepAgents(step runner.Step, inputs ...map[string]string) []pr
 	resolved := f.stepResolvedAgents(step, inputs...)
 	agents := make([]protocol.Agent, 0, len(resolved))
 	for _, agent := range resolved {
-		agents = append(agents, protocol.Agent{Name: agent.Name, Harness: agent.Harness, Model: agent.Model, Command: agent.Program})
+		agents = append(agents, protocol.Agent{Name: agent.Name, Harness: agent.Harness, Model: agent.Model, Effort: agent.Effort, Transport: agent.Transport, Command: agent.Program})
 	}
 	return agents
 }
@@ -251,7 +251,7 @@ func (f *Factory) stepResolvedAgents(step runner.Step, inputs ...map[string]stri
 	referenced := f.stepReferencedAgents(step, inputs...)
 	agents := make([]harness.Agent, 0, len(referenced))
 	for _, agent := range referenced {
-		overridden, err := agent.Override(step.Harness, step.Model)
+		overridden, err := agent.OverrideWithOptions(step.Harness, step.Transport, step.Model, step.Effort)
 		if err != nil {
 			continue
 		}
@@ -270,7 +270,7 @@ func (f *Factory) rejectCloudBudgets() error {
 				continue
 			}
 			for _, agent := range f.stepResolvedAgents(preset.EffectiveStep(step)) {
-				if harness.CloudProgram(agent.Program) {
+				if agent.IsClaudeCloud() || harness.CloudProgram(agent.Program) {
 					return fmt.Errorf("%s: step %s: agent %s: %w", name, step.Name, agent.Name, harness.ErrCloudBudget)
 				}
 			}

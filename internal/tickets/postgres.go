@@ -481,6 +481,21 @@ var postgresMigrations = []postgresMigration{
 			`ALTER TABLE run_checkpoints ADD COLUMN IF NOT EXISTS exact BOOLEAN NOT NULL DEFAULT FALSE`,
 		},
 	},
+	{
+		version: 24,
+		statements: []string{
+			`CREATE TABLE IF NOT EXISTS auto_mode_overrides (
+  mode TEXT NOT NULL,
+  stage TEXT NOT NULL,
+  harness TEXT NOT NULL DEFAULT '',
+  transport TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  effort TEXT NOT NULL DEFAULT '',
+  updated_by TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(mode, stage))`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

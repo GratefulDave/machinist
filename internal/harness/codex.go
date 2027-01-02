@@ -31,6 +31,9 @@ func (Codex) Command(request Request) ([]string, string) {
 	if request.Model != "" {
 		args = append(args, "--model", request.Model)
 	}
+	if request.Effort != "" {
+		args = append(args, "--effort", request.Effort)
+	}
 	args = append(args, "-")
 	return args, request.System + "\n\n# The task\n\n" + request.Prompt
 }

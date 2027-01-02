@@ -5,6 +5,7 @@ const settingsPageNames = new Set(settingsPages.map(([page]) => page));
 const legacySettingsPages = new Map([
   ["presets", "factory"],
   ["pipelines", "factory"],
+  ["auto-modes", "auto"],
 ]);
 
 // #/dashboard shows the numbers and is where the app opens, #/jobs lists jobs, #/jobs/<id> opens one, #/automations

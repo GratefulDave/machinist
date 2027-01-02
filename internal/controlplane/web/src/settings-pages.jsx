@@ -11,7 +11,7 @@ import { agentHarness, agentSummary, harnessLabel, ompProfile } from "./agents.j
 import { relativeTime } from "./display.jsx";
 import { HarnessMark } from "./harness-mark.jsx";
 import { pipelineInputs } from "./new-job.js";
-import { agentFrontMatter, agentOverridden, automationsByPipeline, clearSettingsCache, dayLabel, durationShort, factoryEditLocations, factoryLayoutLabel, factorySummaryLine, factoryUpdateLine, githubLine, groupAgents, pollLabel, roleLabel, scopeLabel, settingsCacheGeneration, settingsResourceCache, sortedEntries, stepKind, stepKindLabel, stepNodePreview, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
+import { agentFrontMatter, agentOverridden, autoDraftFromSettings, autoDraftWarnings, autoHarnessValue, autoModeLabel, autoModelOptions, autoRoleLabel, autoStageDefaultSummary, autoStageKey, automationsByPipeline, buildAutoSavePayload, clearSettingsCache, dayLabel, durationShort, factoryEditLocations, factoryLayoutLabel, factorySummaryLine, factoryUpdateLine, githubLine, groupAgents, isAutoDraftDirty, isAutoStageModified, parseAutoHarnessValue, pollLabel, roleLabel, scopeLabel, settingsCacheGeneration, settingsResourceCache, sortedEntries, stepKind, stepKindLabel, stepNodePreview, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
 import { sentence, SettingsHead } from "./setup-page.jsx";
 
 export { clearSettingsCache };
@@ -1048,6 +1048,235 @@ export function FactoryPage({ role = "admin", onSignedOut }) {
             ? "No automations linked to this factory yet."
             : <>No automations linked to this factory yet. Add a Markdown file under <code>{locations.automations}</code> and run <code>machinist reload</code>, or create one in <a className="settings-link" href="#/automations">Automations</a>.</>}</p>}
       </section>
+    </>}
+  </>;
+}
+
+function AutoSkeleton() {
+  return <div className="settings-skeleton" role="status" aria-busy="true">
+    <span className="sr-only">Loading Auto modes</span>
+    {[0, 1].map(cardIndex => <section key={cardIndex} className="panel auto-mode-card" aria-hidden="true">
+      <div className="auto-mode-head">
+        <span className="skeleton skeleton-heading" style={{ width: "120px" }} />
+        <span className="skeleton skeleton-button-sm" style={{ width: "84px" }} />
+      </div>
+      <div className="auto-stage-list">
+        {[0, 1, 2].map(rowIndex => <div key={rowIndex} className="auto-stage-row">
+          <div className="skeleton-stack">
+            <span className="skeleton skeleton-title" style={{ width: "92px" }} />
+            <span className="skeleton skeleton-meta" style={{ width: "136px" }} />
+          </div>
+          <div className="auto-stage-controls">
+            <span className="skeleton skeleton-input" />
+            <span className="skeleton skeleton-input" />
+            <span className="skeleton skeleton-input" />
+          </div>
+        </div>)}
+      </div>
+    </section>)}
+  </div>;
+}
+
+export function AutoModesPage({ role = "admin", onSignedOut }) {
+  const { data, error, refreshing, retrying, retry, setData } = useResource(["/api/v1/settings/auto"], onSignedOut);
+  const settings = data?.[0];
+  const loading = !settings && !error;
+  const [draft, setDraft] = useState({});
+  const [saving, setSaving] = useState(false);
+  const [resetting, setResetting] = useState("");
+  const [saveError, setSaveError] = useState("");
+  const [savedNotice, setSavedNotice] = useState("");
+  const hydratedRef = useRef(false);
+  const dirty = settings ? isAutoDraftDirty(settings, draft) : false;
+
+  useEffect(() => {
+    if (!settings) return;
+    if (!hydratedRef.current || !dirty) {
+      hydratedRef.current = true;
+      setDraft(autoDraftFromSettings(settings));
+    }
+  }, [settings, dirty]);
+
+  const busy = saving || Boolean(resetting);
+  const canEdit = role === "admin";
+  const warnings = settings ? (dirty ? autoDraftWarnings(settings, draft) : (settings.warnings || [])) : [];
+  const overriddenCount = (settings?.modes || []).filter(mode => mode.overridden).length;
+  const sub = settings
+    ? (settings.enabled
+      ? (overriddenCount > 0
+        ? `DB overrides active on ${overriddenCount} ${overriddenCount === 1 ? "mode" : "modes"}. Factory files stay unchanged.`
+        : "Using factory defaults. Changes apply at runtime and survive machinist reload.")
+      : "No Auto routing pipeline is configured in this factory.")
+    : "";
+
+  function updateStage(modeName, stage, patch) {
+    setSavedNotice("");
+    setSaveError("");
+    const key = autoStageKey(modeName, stage.stage);
+    setDraft(prev => {
+      const current = prev[key] || {
+        harness: stage.harness || stage.default_harness || "",
+        transport: stage.transport || stage.default_transport || "",
+        model: stage.model ?? "",
+        effort: stage.effort ?? "",
+      };
+      return { ...prev, [key]: { ...current, ...patch } };
+    });
+  }
+
+  function onHarnessChange(modeName, stage, rawValue) {
+    const { harness, transport } = parseAutoHarnessValue(rawValue);
+    const sameAsDefault = harness === stage.default_harness && (!transport || transport === (stage.default_transport || "local"));
+    const nextModel = sameAsDefault ? (stage.default_model || "") : "";
+    updateStage(modeName, stage, { harness, transport, model: nextModel });
+  }
+
+  async function saveAll() {
+    if (!settings || busy || !canEdit) return;
+    setSaving(true);
+    setSaveError("");
+    setSavedNotice("");
+    try {
+      const payload = buildAutoSavePayload(settings, draft);
+      const updated = await api("/api/v1/settings/auto", { method: "PUT", body: payload });
+      setData([updated]);
+      setDraft(autoDraftFromSettings(updated));
+      setSavedNotice("Saved");
+    } catch (problem) {
+      if (problem instanceof SignedOutError) onSignedOut?.();
+      else setSaveError(sentence(problem.message));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function resetModes(modeName = "") {
+    if (!settings || busy || !canEdit) return;
+    setResetting(modeName || "__all__");
+    setSaveError("");
+    setSavedNotice("");
+    try {
+      const path = modeName ? `/api/v1/settings/auto?mode=${encodeURIComponent(modeName)}` : "/api/v1/settings/auto";
+      const updated = await api(path, { method: "DELETE" });
+      setData([updated]);
+      setDraft(autoDraftFromSettings(updated));
+      setSavedNotice(modeName ? `Reset ${modeName} to factory defaults` : "Reset all modes to factory defaults");
+    } catch (problem) {
+      if (problem instanceof SignedOutError) onSignedOut?.();
+      else setSaveError(sentence(problem.message));
+    } finally {
+      setResetting("");
+    }
+  }
+
+  return <>
+    <SettingsHead
+      title="Auto modes"
+      sub={sub}
+      loading={loading}
+      refreshing={Boolean(settings && refreshing)}
+    >
+      {settings?.enabled && canEdit && <div className="auto-head-actions">
+        <Button type="button" variant="outline" size="sm" onClick={() => resetModes("")} disabled={busy || (!overriddenCount && !dirty)}>
+          {resetting === "__all__" && <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />}
+          Reset all
+        </Button>
+        <Button type="button" size="sm" onClick={saveAll} disabled={busy || !dirty} aria-busy={saving || undefined}>
+          {saving && <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />}
+          {saving ? "Saving" : "Save"}
+        </Button>
+      </div>}
+    </SettingsHead>
+    {error && <ErrorBanner message={error} onRetry={retry} retrying={retrying} />}
+    {saveError && <ErrorBanner message={saveError} />}
+    {savedNotice && !dirty && !saveError && <p className="auto-save-status" role="status"><Check className="size-3.5" aria-hidden="true" />{savedNotice}</p>}
+    {dirty && !saveError && <p className="auto-save-status auto-save-dirty" role="status">Unsaved changes. Click Save to apply.</p>}
+    {loading && <AutoSkeleton />}
+    {settings && !settings.enabled && <p className="empty">No Auto routing pipeline (<code>route_targets</code>) is configured in this factory.</p>}
+    {settings?.enabled && <>
+      {warnings.length > 0 && <section className="auto-warning-banner" role="alert" aria-label="Same-provider warnings">
+        <div className="auto-warning-title">
+          <CircleAlert className="size-4" aria-hidden="true" />
+          <strong>Same-provider warning (non-blocking — you can still save)</strong>
+        </div>
+        <ul>{warnings.map((warning, index) => <li key={`${warning.mode}-${warning.provider}-${index}`}>{warning.message}</li>)}</ul>
+      </section>}
+      <div className="auto-modes-list">
+        {(settings.modes || []).map(mode => {
+          const modeHasOverride = mode.overridden || (mode.stages || []).some(stage => isAutoStageModified(stage, draft[autoStageKey(mode.mode, stage.stage)]));
+          return <section key={mode.mode} className="panel auto-mode-card" aria-labelledby={`auto-mode-${mode.mode}`}>
+            <div className="auto-mode-head">
+              <div className="auto-mode-head-main">
+                <div className="settings-row-main">
+                  <h2 id={`auto-mode-${mode.mode}`} className="chart-title">{autoModeLabel(mode)}</h2>
+                  <code>{mode.mode}</code>
+                  {mode.overridden && <span className="pill pill-info">Overridden</span>}
+                </div>
+                {mode.description && <p className="ticket-meta">{mode.description}</p>}
+              </div>
+              {canEdit && <Button type="button" variant="ghost" size="sm" onClick={() => resetModes(mode.mode)} disabled={busy || !modeHasOverride} aria-label={`Reset ${mode.mode} to defaults`}>
+                {resetting === mode.mode && <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />}
+                Reset mode
+              </Button>}
+            </div>
+            <ul className="auto-stage-list" aria-label={`Stages for ${mode.mode}`}>
+              {(mode.stages || []).map(stage => {
+                const entry = draft[autoStageKey(mode.mode, stage.stage)] || {
+                  harness: stage.harness || stage.default_harness || "",
+                  transport: stage.transport || stage.default_transport || "",
+                  model: stage.model ?? "",
+                  effort: stage.effort ?? "",
+                };
+                const modified = isAutoStageModified(stage, entry);
+                const harnessValue = autoHarnessValue(entry.harness, entry.transport);
+                const models = autoModelOptions(settings.options, entry.harness, entry.model, stage.default_harness === entry.harness ? stage.default_model : "");
+                const efforts = settings.options?.efforts || [
+                  { value: "", label: "Default" },
+                  { value: "low", label: "Low" },
+                  { value: "medium", label: "Medium" },
+                  { value: "high", label: "High" },
+                  { value: "max", label: "Max" },
+                ];
+                const baseId = `auto-${mode.mode}-${stage.stage}`;
+                return <li key={stage.stage} className="auto-stage-row">
+                  <div className="auto-stage-info">
+                    <div className="settings-row-main">
+                      <strong>{stage.stage}</strong>
+                      {stage.role && <span className="pill">{autoRoleLabel(stage.role)}</span>}
+                      {modified && <span className="pill pill-info">Modified</span>}
+                    </div>
+                    <p className="ticket-meta">
+                      <code>{stage.agent_name}</code> · Default: {autoStageDefaultSummary(stage)}
+                    </p>
+                  </div>
+                  <div className="auto-stage-controls">
+                    <div className="auto-field">
+                      <label className="label" htmlFor={`${baseId}-harness`}>Harness</label>
+                      <Select id={`${baseId}-harness`} value={harnessValue} onChange={value => onHarnessChange(mode.mode, stage, value)} disabled={!canEdit || busy}>
+                        {(settings.options?.harnesses || []).map(option => (
+                          <option key={option.value} value={option.value} disabled={Boolean(stage.codex_sandbox && option.harness !== "codex") || Boolean(stage.has_max_tokens && option.value === "claude:vm")}>{option.label}</option>
+                        ))}
+                      </Select>
+                    </div>
+                    <div className="auto-field">
+                      <label className="label" htmlFor={`${baseId}-model`}>Model</label>
+                      <Select id={`${baseId}-model`} value={entry.model ?? ""} onChange={value => updateStage(mode.mode, stage, { model: value })} disabled={!canEdit || busy}>
+                        {models.map(option => <option key={option.value || "__default__"} value={option.value}>{option.label}</option>)}
+                      </Select>
+                    </div>
+                    <div className="auto-field">
+                      <label className="label" htmlFor={`${baseId}-effort`}>Effort</label>
+                      <Select id={`${baseId}-effort`} value={entry.effort ?? ""} onChange={value => updateStage(mode.mode, stage, { effort: value })} disabled={!canEdit || busy}>
+                        {efforts.map(option => <option key={option.value || "__default__"} value={option.value}>{option.label}</option>)}
+                      </Select>
+                    </div>
+                  </div>
+                </li>;
+              })}
+            </ul>
+          </section>;
+        })}
+      </div>
     </>}
   </>;
 }

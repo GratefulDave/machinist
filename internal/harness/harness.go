@@ -68,10 +68,49 @@ type Request struct {
 	Prompt string
 	// Model is the model to ask for. Empty means the harness's default.
 	Model string
+	// Effort is the reasoning effort level to ask for. Empty means default.
+	Effort string
 	// LogFile is where a harness that keeps its own log may write it.
 	LogFile string
 	// CodexWorkspaceWrite opts into the native Codex sandbox, with no approvals.
 	CodexWorkspaceWrite bool
+}
+
+// Transport values select where a harness executes when multiple transports
+// are supported (such as Claude VM via claude-cloud-run vs local claude CLI).
+const (
+	TransportLocal = "local"
+	TransportVM    = "vm"
+)
+
+var validEfforts = []string{"low", "medium", "high", "max"}
+
+// Efforts returns the supported reasoning effort levels in ascending order.
+func Efforts() []string {
+	return slices.Clone(validEfforts)
+}
+
+// ValidateEffort checks that effort is empty or one of the supported levels.
+func ValidateEffort(effort string) error {
+	if effort == "" || slices.Contains(validEfforts, effort) {
+		return nil
+	}
+	return fmt.Errorf("effort must be one of %s, not %q", strings.Join(validEfforts, ", "), effort)
+}
+
+// ValidateTransport checks that transport is empty or valid for harnessName.
+func ValidateTransport(harnessName, transport string) error {
+	switch transport {
+	case "", TransportLocal:
+		return nil
+	case TransportVM:
+		if harnessName == "" || harnessName == "claude" {
+			return nil
+		}
+		return fmt.Errorf("transport %q is only supported for the claude harness, not %q", transport, harnessName)
+	default:
+		return fmt.Errorf("transport must be %s or %s, not %q", TransportLocal, TransportVM, transport)
+	}
 }
 
 // Harness is one coding agent's command line.

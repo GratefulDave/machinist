@@ -277,7 +277,17 @@ CREATE TABLE IF NOT EXISTS scorer_observations (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_scorer_observations_run_scorer ON scorer_observations(parent_run_id, scorer_id);
 CREATE INDEX IF NOT EXISTS idx_scorer_observations_ticket ON scorer_observations(ticket_id, seq, id);
 CREATE INDEX IF NOT EXISTS idx_scorer_observations_status ON scorer_observations(status, seq, id);
-CREATE INDEX IF NOT EXISTS idx_scorer_observations_seq ON scorer_observations(seq DESC);`
+CREATE INDEX IF NOT EXISTS idx_scorer_observations_seq ON scorer_observations(seq DESC);
+CREATE TABLE IF NOT EXISTS auto_mode_overrides (
+  mode TEXT NOT NULL,
+  stage TEXT NOT NULL,
+  harness TEXT NOT NULL DEFAULT '',
+  transport TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  effort TEXT NOT NULL DEFAULT '',
+  updated_by TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(mode, stage));`
 
 type Store struct {
 	db      *sql.DB

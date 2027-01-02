@@ -40,6 +40,8 @@ type Step struct {
 	MaxTokens         int64    `json:"max_tokens,omitempty"`
 	Harness           string   `json:"harness,omitempty"`
 	Model             string   `json:"model,omitempty"`
+	Effort            string   `json:"effort,omitempty"`
+	Transport         string   `json:"transport,omitempty"`
 }
 
 // DefaultIdleTimeout stops a step that has printed nothing for this long. An
