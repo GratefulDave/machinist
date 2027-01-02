@@ -144,3 +144,39 @@ func TestApplyAutoOverridesMultiAgentReviseDoesNotLeak(t *testing.T) {
 		t.Fatalf("reviewer mutated by revise override: %+v err=%v", reviewer, err)
 	}
 }
+
+func TestApplyAutoOverridesSharedReviewerIsolationAndClearModelWarning(t *testing.T) {
+	f := autoTestFactory(t)
+	origSimple := f.Presets["simple"]
+	eff, files, _ := f.ApplyAutoOverrides(origSimple, []AutoStageOverride{
+		{Mode: "simple", Stage: "review", Harness: "codex", Model: "gpt-5-codex", Effort: "high"},
+	})
+	var reviewStepIdx int
+	for i, s := range eff.Steps {
+		if s.Name == "review" {
+			reviewStepIdx = i
+			break
+		}
+	}
+	// review step uses a per-stage alias so revise's shared review-claude-haiku stays untouched.
+	if !strings.Contains(eff.Steps[reviewStepIdx].Run, "review-claude-haiku--review") {
+		t.Fatalf("expected isolated review alias, got run=%q", eff.Steps[reviewStepIdx].Run)
+	}
+	aliasAgent, err := harness.ParseAgent("review-claude-haiku--review", files["agents/review-claude-haiku--review.md"])
+	if err != nil || aliasAgent.Harness != "codex" || aliasAgent.Model != "gpt-5-codex" {
+		t.Fatalf("alias agent = %+v err=%v", aliasAgent, err)
+	}
+	sharedReviewer, err := harness.ParseAgent("review-claude-haiku", files["agents/review-claude-haiku.md"])
+	if err != nil || sharedReviewer.Harness != "claude" {
+		t.Fatalf("shared review-claude-haiku mutated: %+v err=%v", sharedReviewer, err)
+	}
+
+	// Clearing model to "" on same harness (omp) must not retain default model in AutoProviderWarnings.
+	_, modes := f.AutoModes()
+	warnings := AutoProviderWarnings(modes, map[string]AutoStageOverride{
+		"simple\x00implement": {Mode: "simple", Stage: "implement", Harness: "omp", Model: ""},
+	})
+	if len(warnings) != 0 {
+		t.Fatalf("expected no stale default-model warning, got %+v", warnings)
+	}
+}

@@ -88,4 +88,14 @@ func TestParseRenderAndOverrideWithOptions(t *testing.T) {
 	if ompOver.Program != "" || ompOver.Model != "openai-codex/gpt-6.2-sol" || ompOver.Effort != "high" {
 		t.Fatalf("omp over = %+v", ompOver)
 	}
+
+	// Effort-only override on pi+wrapper preserves implied omp harness and model
+	piWrap := Agent{Name: "impl", Harness: "pi", Program: "omp-luna.sh", Prompt: "Build."}
+	effortOnly, err := piWrap.OverrideWithOptions("", "", "", "high")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if effortOnly.Program != "" || effortOnly.Harness != "omp" || effortOnly.Model != "openai-codex/gpt-6-luna" || effortOnly.Effort != "high" {
+		t.Fatalf("effort-only wrapper = %+v", effortOnly)
+	}
 }

@@ -55,7 +55,7 @@ type AutoWarning struct {
 var (
 	tierOrder      = map[string]int{"simple": 0, "standard": 1, "complex": 2, "critical": 3}
 	ompWrapperRe   = regexp.MustCompile(`^omp-(luna|sol|astra|terra)\.sh$`)
-	ompProfileCap  = map[string]string{"luna": "omp-luna", "sol": "omp-sol", "astra": "omp-astra"}
+	ompProfileCap  = map[string]string{"luna": "omp-luna", "terra": "omp-terra", "sol": "omp-sol", "astra": "omp-astra"}
 	ompProfileName = map[string]string{
 		"luna":  "openai-codex/gpt-6-luna",
 		"terra": "openai-codex/gpt-6.1-terra",
@@ -283,10 +283,10 @@ func AutoProviderWarnings(modes []AutoModeSpec, overrides map[string]AutoStageOv
 				if ov.Harness != "" && ov.Harness != effH {
 					effH = ov.Harness
 					effC = ""
-					effM = ov.Model
-				} else if ov.Model != "" {
-					effM = ov.Model
+				} else if ov.Model != stage.DefaultModel {
+					effC = ""
 				}
+				effM = ov.Model
 			}
 			provider := ProviderFamily(effH, effM, effC)
 			if provider == "" {
@@ -383,15 +383,18 @@ func (f *Factory) ApplyAutoOverrides(preset Preset, overrides []AutoStageOverrid
 	out.RunsOn = slices.Clone(preset.RunsOn)
 
 	origCapLabels := map[string]bool{}
+	agentRefCount := map[string]int{}
 	for _, step := range preset.Steps {
 		for _, a := range f.stepResolvedAgents(preset.EffectiveStep(step)) {
+			agentRefCount[a.Name]++
 			if lbl := agentCapabilityLabel(a); lbl != "" {
 				origCapLabels[lbl] = true
 			}
 		}
 	}
 
-	overriddenAgents := map[string]harness.Agent{}
+	overriddenByStage := map[string]harness.Agent{}
+	overriddenAny := false
 	for i, step := range out.Steps {
 		ov, ok := byStage[step.Name]
 		if !ok || step.Gate != nil || step.Trigger != nil {
@@ -442,13 +445,25 @@ func (f *Factory) ApplyAutoOverrides(preset Preset, overrides []AutoStageOverrid
 		updated.Model = ov.Model
 		updated.Effort = ov.Effort
 
+		targetName := primary.Name
+		if agentRefCount[primary.Name] > 1 && len(refs) == 1 {
+			alias := primary.Name + "--" + step.Name
+			re := regexp.MustCompile(`(machinist\s+agent\s+"?)` + regexp.QuoteMeta(primary.Name) + `("?(?:$|\s|;|&|\|))`)
+			replaced := re.ReplaceAllString(out.Steps[i].Run, "${1}"+alias+"${2}")
+			if replaced != out.Steps[i].Run {
+				out.Steps[i].Run = replaced
+				targetName = alias
+				updated.Name = alias
+			}
+		}
 		if rendered, err := updated.Render(); err == nil {
 			if files == nil {
 				files = map[string]string{}
 			}
-			files["agents/"+primary.Name+".md"] = rendered
+			files["agents/"+targetName+".md"] = rendered
 		}
-		overriddenAgents[primary.Name] = updated
+		overriddenByStage[step.Name+"\x00"+primary.Name] = updated
+		overriddenAny = true
 		// Only set step-level env overrides for single-agent steps so multi-agent
 		// steps (such as revise invoking both reviser and reviewer) do not leak
 		// the primary agent's override onto the second agent.
@@ -460,7 +475,7 @@ func (f *Factory) ApplyAutoOverrides(preset Preset, overrides []AutoStageOverrid
 		}
 	}
 
-	if len(overriddenAgents) == 0 {
+	if !overriddenAny {
 		return preset, f.Files, f.Needs(preset)
 	}
 
@@ -468,7 +483,7 @@ func (f *Factory) ApplyAutoOverrides(preset Preset, overrides []AutoStageOverrid
 	needsSet := map[string]bool{}
 	for _, step := range out.Steps {
 		for _, a := range f.stepResolvedAgents(out.EffectiveStep(step)) {
-			if rep, ok := overriddenAgents[a.Name]; ok {
+			if rep, ok := overriddenByStage[step.Name+"\x00"+a.Name]; ok {
 				a = rep
 			}
 			if lbl := agentCapabilityLabel(a); lbl != "" {
@@ -477,6 +492,15 @@ func (f *Factory) ApplyAutoOverrides(preset Preset, overrides []AutoStageOverrid
 			if a.Program == "" && !a.IsClaudeCloud() {
 				needsSet[a.Harness] = true
 			}
+		}
+	}
+	// Include aliased per-stage agents (not present in f.Agents) in effective labels/needs.
+	for _, a := range overriddenByStage {
+		if lbl := agentCapabilityLabel(a); lbl != "" {
+			effCapLabels[lbl] = true
+		}
+		if a.Program == "" && !a.IsClaudeCloud() {
+			needsSet[a.Harness] = true
 		}
 	}
 

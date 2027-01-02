@@ -266,6 +266,12 @@ func (a Agent) OverrideWithOptions(harnessName, transport, model, effort string)
 	}
 	if effort != "" {
 		if a.Effort != effort && isModelWrapperProgram(a.Program) {
+			// Preserve the wrapper's implied omp harness/model before dropping
+			// the wrapper so effort-only overrides do not run bare pi/omp.
+			if h, m := impliedWrapperModel(a.Program); h != "" && a.Model == "" {
+				a.Harness = h
+				a.Model = m
+			}
 			a.Program = ""
 		}
 		a.Effort = effort
@@ -282,6 +288,25 @@ func isModelWrapperProgram(program string) bool {
 		return true
 	}
 	return strings.HasPrefix(base, "omp-") && strings.HasSuffix(base, ".sh")
+}
+
+func impliedWrapperModel(program string) (harnessName, model string) {
+	switch filepath.Base(program) {
+	case "classify-omp.sh", "omp-luna.sh":
+		return "omp", "openai-codex/gpt-6-luna"
+	case "omp-terra.sh":
+		return "omp", "openai-codex/gpt-6.1-terra"
+	case "omp-sol.sh":
+		return "omp", "openai-codex/gpt-6.2-sol"
+	case "omp-astra.sh":
+		return "omp", "openai-codex/gpt-6.3-astra"
+	case "omp-grok.sh":
+		return "omp", "grok"
+	case "omp-deepseek.sh":
+		return "omp", "deepseek"
+	default:
+		return "", ""
+	}
 }
 
 // Command builds the agent's argv and stdin for one turn.
