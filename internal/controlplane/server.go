@@ -675,6 +675,11 @@ func (p pullRequest) RemoveHold(ctx context.Context) error {
 	return errors.Join(failures...)
 }
 
+// MarkReady marks a draft pull request ready for review on GitHub.
+func (p pullRequest) MarkReady(ctx context.Context) error {
+	return githubAnswer(p.client.MarkReady(ctx, p.repository, p.number))
+}
+
 func (p pullRequest) Body(ctx context.Context) (string, error) {
 	body, err := p.client.PRBody(ctx, p.repository, p.number)
 	return body, githubAnswer(err)

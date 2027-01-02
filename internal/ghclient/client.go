@@ -1086,6 +1086,84 @@ func (c *Client) UpdateBranch(ctx context.Context, repository string, number int
 	return err
 }
 
+// MarkReady marks a draft pull request ready for review using GitHub's GraphQL
+// markPullRequestReadyForReview mutation. It is a no-op if the pull request is
+// already ready for review.
+func (c *Client) MarkReady(ctx context.Context, repository string, number int) error {
+	if err := validRepository(repository); err != nil {
+		return err
+	}
+	owner, name, ok := strings.Cut(repository, "/")
+	if !ok {
+		return fmt.Errorf("invalid repository %q", repository)
+	}
+	queryBody, err := json.Marshal(map[string]any{
+		"query": "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){id isDraft}}}",
+		"variables": map[string]any{
+			"owner":  owner,
+			"name":   name,
+			"number": number,
+		},
+	})
+	if err != nil {
+		return err
+	}
+	output, err := c.run(ctx, repository, "read pull request id", queryBody, "api", "--method", "POST", "graphql", "--input", "-")
+	if err != nil {
+		return err
+	}
+	var lookup struct {
+		Data struct {
+			Repository *struct {
+				PullRequest *struct {
+					ID      string `json:"id"`
+					IsDraft bool   `json:"isDraft"`
+				} `json:"pullRequest"`
+			} `json:"repository"`
+		} `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if err := decode("read pull request id", output, &lookup); err != nil {
+		return err
+	}
+	if len(lookup.Errors) > 0 {
+		return &Error{Kind: ErrorCommand, Operation: "read pull request id", Detail: lookup.Errors[0].Message}
+	}
+	if lookup.Data.Repository == nil || lookup.Data.Repository.PullRequest == nil || lookup.Data.Repository.PullRequest.ID == "" {
+		return &Error{Kind: ErrorMalformed, Operation: "read pull request id", Detail: "GitHub did not return the pull request id"}
+	}
+	if !lookup.Data.Repository.PullRequest.IsDraft {
+		return nil
+	}
+	mutationBody, err := json.Marshal(map[string]any{
+		"query": "mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{isDraft}}}",
+		"variables": map[string]any{
+			"id": lookup.Data.Repository.PullRequest.ID,
+		},
+	})
+	if err != nil {
+		return err
+	}
+	output, err = c.run(ctx, repository, "mark pull request ready", mutationBody, "api", "--method", "POST", "graphql", "--input", "-")
+	if err != nil {
+		return err
+	}
+	var result struct {
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if err := decode("mark pull request ready", output, &result); err != nil {
+		return err
+	}
+	if len(result.Errors) > 0 {
+		return &Error{Kind: ErrorCommand, Operation: "mark pull request ready", Detail: result.Errors[0].Message}
+	}
+	return nil
+}
+
 // Review is one submitted review of a PR.
 type Review struct {
 	Login       string

@@ -393,26 +393,42 @@ func TestTheMergeButtonNeverSkipsCI(t *testing.T) {
 	}
 }
 
-// Nothing marks a draft ready that CI classified and no queue was asked for, so
-// approving its merge would wait forever. Merge says so and approves nothing.
-func TestTheMergeButtonRefusesADraftNoQueueHas(t *testing.T) {
+// When CI classified a draft and no merge queue was asked for, Approve and
+// merge marks the draft ready on GitHub automatically after safety checks and
+// waits for green CI before merging.
+func TestTheMergeButtonMarksAnUnqueuedDraftReady(t *testing.T) {
+	j := newPRJob(t)
+	j.work(held)
+	j.check()
+	j.github.SetView(7, view(reviewedSHA, "isDraft", true, "body", "An ordinary description."))
+	j.github.SetChecks([]map[string]string{{"name": "classify", "bucket": "pass"}, {"name": "test", "bucket": "pending"}})
+	j.press()
+	if ready := j.github.MarkedReady(); len(ready) != 1 || ready[0] != "PR_7" {
+		t.Fatalf("marked ready = %v, want [PR_7]", ready)
+	}
+	j.check()
+	j.wantMerged(false)
+	j.wantView(false, "waiting for CI", "runner-1")
+
+	j.github.SetChecks([]map[string]string{{"name": "classify", "bucket": "pass"}, {"name": "test", "bucket": "pass"}})
+	j.check()
+	j.wantMerged(true)
+}
+
+func TestTheMergeButtonReportsMarkReadyFailure(t *testing.T) {
 	j := newPRJob(t)
 	j.work(held)
 	j.check()
 	j.github.SetView(7, view(reviewedSHA, "isDraft", true, "body", "An ordinary description."))
 	j.github.SetChecks([]map[string]string{{"name": "classify", "bucket": "pass"}, {"name": "test", "bucket": "pass"}})
-	if status, body := j.merge(reviewedSHA); status != http.StatusConflict || !strings.Contains(body, "still a draft") {
+	j.github.FailMarkReady("GraphQL: Could not mark pull request ready")
+	if status, body := j.merge(reviewedSHA); status != http.StatusBadGateway || !strings.Contains(body, "approval is saved") || !strings.Contains(body, "marked ready") {
 		t.Fatalf("merge = %d: %s", status, body)
 	}
-	j.check()
 	j.wantMerged(false)
-	j.wantView(true, "held: "+confidence, "")
-
-	// Marked ready, it can be approved.
-	j.github.SetView(7, view(reviewedSHA))
-	j.press()
-	j.check()
-	j.wantMerged(true)
+	if j.ticket().MergeHold.Approval == nil {
+		t.Fatal("expected approval to be saved even when MarkReady failed")
+	}
 }
 
 // Feed CI classifies nothing, and its queue takes drafts that carry no marker.
@@ -425,6 +441,9 @@ func TestTheMergeButtonAcceptsADraftItsQueueMayTake(t *testing.T) {
 	j.github.SetView(7, view(reviewedSHA, "isDraft", true, "body", "An ordinary description."))
 	j.github.SetChecks([]map[string]string{{"name": "route", "bucket": "skipping"}, {"name": "test", "bucket": "cancel"}})
 	j.press()
+	if ready := j.github.MarkedReady(); len(ready) != 0 {
+		t.Fatalf("marked ready = %v, want none for queued draft", ready)
+	}
 	j.check()
 	j.wantMerged(false)
 	j.wantView(false, "waiting for CI", "runner-1")

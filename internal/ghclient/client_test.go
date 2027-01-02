@@ -634,3 +634,34 @@ func TestCheckOutputMustAgreeWithProcessResult(t *testing.T) {
 		})
 	}
 }
+
+func TestMarkReadyUsesGraphQL(t *testing.T) {
+	t.Run("marks draft ready", func(t *testing.T) {
+		github := fakegh.Install(t, "bot")
+		github.SetView(7, map[string]any{"number": 7, "isDraft": true})
+		if err := New().MarkReady(t.Context(), "owner/repo", 7); err != nil {
+			t.Fatal(err)
+		}
+		if ready := github.MarkedReady(); len(ready) != 1 || ready[0] != "PR_7" {
+			t.Fatalf("marked ready = %v, want [PR_7]", ready)
+		}
+	})
+	t.Run("already ready is a no-op", func(t *testing.T) {
+		github := fakegh.Install(t, "bot")
+		github.SetView(7, map[string]any{"number": 7, "isDraft": false})
+		if err := New().MarkReady(t.Context(), "owner/repo", 7); err != nil {
+			t.Fatal(err)
+		}
+		if ready := github.MarkedReady(); len(ready) != 0 {
+			t.Fatalf("marked ready = %v, want none", ready)
+		}
+	})
+	t.Run("graphql mutation failure returns error", func(t *testing.T) {
+		github := fakegh.Install(t, "bot")
+		github.SetView(7, map[string]any{"number": 7, "isDraft": true})
+		github.FailMarkReady("GraphQL: Could not mark pull request ready")
+		if err := New().MarkReady(t.Context(), "owner/repo", 7); err == nil || !strings.Contains(err.Error(), "Could not mark pull request ready") {
+			t.Fatalf("err = %v, want graphql failure", err)
+		}
+	})
+}

@@ -22,6 +22,8 @@ type PullRequest interface {
 	SetBody(ctx context.Context, body string) error
 	// RemoveHold lifts what CheckHold reports.
 	RemoveHold(ctx context.Context) error
+	// MarkReady marks a draft pull request ready for review on GitHub.
+	MarkReady(ctx context.Context) error
 }
 
 func isTransient(ctx context.Context, err error) bool {
@@ -205,16 +207,15 @@ func (e *Engine) ApproveMerge(ctx context.Context, ticketID, by, head, seen stri
 		}
 		return tickets.Ticket{}, fmt.Errorf("%w: the pull request changed after this page was loaded and is now at %s; look at the new change first", tickets.ErrCannotMerge, ship.ShortSHA(pr.HeadRefOid))
 	}
-	// Only a merge queue marks a draft ready, so approving the merge of a draft
-	// that no queue has would wait forever.
+	// When a draft has no merge queue that will mark it ready, ApproveMerge
+	// marks it ready automatically after all safety checks and saving approval.
+	markReady := false
 	if pr.IsDraft {
 		checks, err := pull.Checks(ctx, head)
 		if err != nil {
 			return tickets.Ticket{}, fmt.Errorf("%w: read the checks: %w", ErrGitHub, err)
 		}
-		if !pr.Queued(checks) {
-			return tickets.Ticket{}, fmt.Errorf("%w: the pull request is still a draft, and no merge queue will mark it ready; mark it ready on GitHub first", tickets.ErrCannotMerge)
-		}
+		markReady = !pr.Queued(checks)
 	}
 	label := ""
 	if err := pull.CheckHold(ctx); err != nil {
@@ -238,6 +239,11 @@ func (e *Engine) ApproveMerge(ctx context.Context, ticketID, by, head, seen stri
 	message := fmt.Sprintf("%s approved merging %s. It merges once its checks pass.", by, ship.ShortSHA(head))
 	if ticket, err = e.Store.ApproveMerge(ctx, ticketID, number, approval, seen, watch, message); err != nil {
 		return tickets.Ticket{}, err
+	}
+	if markReady {
+		if err := pull.MarkReady(ctx); err != nil {
+			return tickets.Ticket{}, fmt.Errorf("%w: the approval is saved, but the pull request could not be marked ready: %w", ErrGitHub, err)
+		}
 	}
 	if label == "" {
 		// A label set from here on is a new hold.

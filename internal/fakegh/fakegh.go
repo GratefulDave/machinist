@@ -123,8 +123,27 @@ case "$method $endpoint" in
   cat "$dir/user";;
 "GET repos/"*"/issues/comments?"*) show "$dir/comments" '[[]]';;
 "POST graphql")
-  number=$(sed -n 's/.*"number":\([0-9]*\).*/\1/p')
-  show "$dir/pr-$number" '{"data":{"repository":null}}';;
+  payload=$(cat)
+  case "$payload" in
+  *markPullRequestReadyForReview*)
+    if [ -f "$dir/ready-refused" ]; then cat "$dir/ready-refused" >&2; exit 1; fi
+    id=$(printf '%%s' "$payload" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+    echo "$id" >> "$dir/marked-ready"
+    number=$(printf '%%s' "$id" | sed -n 's/^PR_\([0-9]*\)$/\1/p')
+    if [ -n "$number" ] && [ -f "$dir/view-$number" ]; then
+      sed -i.bak 's/"isDraft":true/"isDraft":false/g' "$dir/view-$number" && rm -f "$dir/view-$number.bak"
+    fi
+    echo '{"data":{"markPullRequestReadyForReview":{"pullRequest":{"isDraft":false}}}}';;
+  *isDraft*)
+    number=$(printf '%%s' "$payload" | sed -n 's/.*"number":\([0-9]*\).*/\1/p')
+    draft=true
+    if [ -f "$dir/view-$number" ] && grep -q '"isDraft":false' "$dir/view-$number"; then draft=false; fi
+    if [ -f "$dir/view-$number" ] && ! grep -q '"isDraft"' "$dir/view-$number"; then draft=false; fi
+    printf '{"data":{"repository":{"pullRequest":{"id":"PR_%%s","isDraft":%%s}}}}\n' "$number" "$draft";;
+  *)
+    number=$(printf '%%s' "$payload" | sed -n 's/.*"number":\([0-9]*\).*/\1/p')
+    show "$dir/pr-$number" '{"data":{"repository":null}}';;
+  esac;;
 "POST repos/"*"/comments")
   number=$(printf %%s "$endpoint" | sed -n 's/.*issues\/\([0-9]*\)\/comments/\1/p')
   payload=$(cat)
@@ -443,6 +462,15 @@ func (g *GitHub) SetNoChecks() {
 
 // Merged returns the PRs that were merged.
 func (g *GitHub) Merged() []string { return lines(g.read("merged")) }
+
+// MarkedReady returns the PR GraphQL IDs marked ready for review.
+func (g *GitHub) MarkedReady() []string { return lines(g.read("marked-ready")) }
+
+// FailMarkReady makes markPullRequestReadyForReview fail with message.
+func (g *GitHub) FailMarkReady(message string) {
+	g.t.Helper()
+	g.writeText("ready-refused", message+"\n")
+}
 
 // PRComments returns the comments agents posted with gh pr comment.
 func (g *GitHub) PRComments() []string { return lines(g.read("pr-comments")) }
