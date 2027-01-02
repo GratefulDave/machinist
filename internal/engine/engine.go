@@ -629,6 +629,7 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 	}
 	var checkpoint *protocol.Checkpoint
 	var revisionContinuation, revisionReviewRetry bool
+	var testAmendment string
 	if claim.Run.ResumeFromStep != "" {
 		checkpoint, err = e.Store.RunCheckpoint(ctx, claim.Run.CheckpointRunID)
 		if err == nil && checkpoint.Revision {
@@ -658,6 +659,9 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 			} else if atRevision {
 				err = errors.New("revision step requires an approved batch or a pending review checkpoint")
 			}
+		}
+		if err == nil {
+			testAmendment, err = e.Store.TestAmendment(ctx, claim.Ticket.ID, claim.Run.CheckpointRunID)
 		}
 		if err != nil {
 			message := "Machinist could not load the saved checkpoint for this run."
@@ -696,6 +700,7 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 		ResumeFromStep:       claim.Run.ResumeFromStep,
 		RevisionContinuation: revisionContinuation,
 		RevisionReviewRetry:  revisionReviewRetry,
+		OwnerTestAmendment:   testAmendment,
 		Checkpoint:           checkpoint,
 	}, nil
 }

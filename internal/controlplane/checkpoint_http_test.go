@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -322,5 +323,121 @@ func TestResumedFailureSuppressesInheritedReview(t *testing.T) {
 		if got != tc.want {
 			t.Fatalf("run %d review=%q want=%q", i, got, tc.want)
 		}
+	}
+}
+
+func TestOnlyASignedInPersonCanAmendAuthoredTestsForOneRetry(t *testing.T) {
+	f := newFixture(t)
+	loaded := &factory.Factory{
+		Presets: map[string]factory.Preset{"default": {Name: "default", Steps: []runner.Step{
+			{Name: "checkout", Run: "true"}, {Name: "implement", Run: "true"},
+		}}},
+		Files: map[string]string{},
+	}
+	f.server.factory = loaded
+	f.server.engine.Factory = loaded
+	ticket := f.assign(t, "amend-1")
+	path := "/api/v1/tickets/" + ticket.ID + "/rerun"
+	next := func() *runner.RunRequest {
+		t.Helper()
+		if err := f.server.engine.Tick(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		run, err := f.server.engine.Assign(t.Context(), "runner-1", []string{protocol.StepsHarness}, nil, false)
+		if err != nil || run == nil {
+			t.Fatalf("run = %+v, err = %v", run, err)
+		}
+		return run
+	}
+	fail := func(run *runner.RunRequest, checkpoint *protocol.Checkpoint) {
+		t.Helper()
+		completion := protocol.Completion{State: tickets.RunFailed, Error: "step implement: exit 1", FailedStep: "implement", Checkpoint: checkpoint}
+		if resp, body := f.call(t, http.MethodPost, "/api/v1/runs/"+run.RunID+"/complete", f.token, completion); resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("complete status = %d: %s", resp.StatusCode, body)
+		}
+	}
+	cookie := f.signInCookie(t, f.token)
+	person := func(body map[string]any) int {
+		t.Helper()
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, err := http.NewRequest(http.MethodPost, f.http.URL+path, bytes.NewReader(encoded))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Origin", f.http.URL)
+		request.AddCookie(cookie)
+		response, err := f.http.Client().Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		return response.StatusCode
+	}
+
+	const statement = "test_zero should be 0.0"
+	exact := func() *protocol.Checkpoint {
+		return &protocol.Checkpoint{FailedStep: "implement", Exact: true, HeadSHA: "1111111", BaseSHA: "1111111"}
+	}
+	first := next()
+	if first.OwnerTestAmendment != "" {
+		t.Fatalf("first run carries an amendment: %+v", first)
+	}
+	fail(first, exact())
+	amend := func(run *runner.RunRequest, comment string) map[string]any {
+		return map[string]any{"from_step": "implement", "observed_checkpoint_run_id": run.RunID, "comment": comment, "amend_tests": true}
+	}
+
+	// A token is what an agent or a script can hold, so even a full one is refused.
+	if resp, body := f.call(t, http.MethodPost, path, f.token, amend(first, statement)); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("token amendment = %d: %s", resp.StatusCode, body)
+	}
+	for name, body := range map[string]map[string]any{
+		"no statement":  amend(first, " "),
+		"too long":      amend(first, strings.Repeat("x", maxGateReasonBytes+1)),
+		"NUL":           amend(first, "test_zero\x00"),
+		"no checkpoint": {"from_step": "implement", "comment": statement, "amend_tests": true},
+		"no step":       {"comment": statement, "amend_tests": true},
+	} {
+		if status := person(body); status != http.StatusBadRequest {
+			t.Fatalf("%s: status = %d", name, status)
+		}
+	}
+
+	// The same words sent as ordinary instructions reach the prompt only.
+	if resp, body := f.call(t, http.MethodPost, path, f.token, map[string]any{"from_step": "implement", "observed_checkpoint_run_id": first.RunID, "comment": statement}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("instructions = %d: %s", resp.StatusCode, body)
+	}
+	second := next()
+	if second.OwnerTestAmendment != "" || !strings.Contains(second.Prompt, statement) {
+		t.Fatalf("instructions became an amendment: %+v", second)
+	}
+	fail(second, exact())
+
+	if status := person(amend(second, statement)); status != http.StatusOK {
+		t.Fatalf("amendment status = %d", status)
+	}
+	amended := next()
+	if amended.OwnerTestAmendment != statement || amended.ResumeFromStep != "implement" || !strings.Contains(amended.Prompt, statement) {
+		t.Fatalf("amended run = %+v", amended)
+	}
+	fail(amended, exact())
+	if resp, body := f.call(t, http.MethodPost, path, f.token, map[string]any{"from_step": "implement"}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("plain retry = %d: %s", resp.StatusCode, body)
+	}
+	plain := next()
+	if plain.OwnerTestAmendment != "" {
+		t.Fatalf("an earlier amendment outlived its retry: %+v", plain)
+	}
+
+	// A checkpoint that is not exact never reaches the step as a trusted retry, so nothing may be lost silently.
+	inexact := exact()
+	inexact.Exact = false
+	fail(plain, inexact)
+	if status := person(amend(plain, statement)); status == http.StatusOK {
+		t.Fatal("an inexact checkpoint accepted an amendment")
 	}
 }

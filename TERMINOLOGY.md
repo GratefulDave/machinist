@@ -31,6 +31,7 @@ the job, the job keeps its ID and gets a new run.
 | Run | One attempt to execute a job. A run can start at the first step or continue from a checkpoint. |
 | Workspace | The working directory shared by the steps of a run. |
 | Checkpoint | Saved workspace state that allows a later run to resume work. |
+| Test amendment | What a signed-in person says is wrong with an authored test when they retry a failed implement step. Its statement reaches only that step, as `MACHINIST_OWNER_TEST_AMENDMENT`. |
 | Subagent | An agent invoked by another agent within a harness. A subagent does not automatically get a Machinist job or run ID. |
 | Child job | A separate, linked job created through a trigger step or an `on_merge:` rule. |
 

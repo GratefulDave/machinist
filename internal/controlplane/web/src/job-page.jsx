@@ -497,11 +497,12 @@ function RunAgain({ ticketID, step = "", observedCheckpointRunID = "", cancelled
   const [error, setError] = useState("");
   const [open, setOpen] = useState(null);
   const [comment, setComment] = useState("");
+  const [amendTests, setAmendTests] = useState(false);
   async function rerun(step = "") {
     setBusy(step ? "resume" : "full");
     setError("");
     try {
-      const options = { method: "POST", body: { comment, ...(step ? { from_step: step, observed_checkpoint_run_id: observedCheckpointRunID } : {}), ...(cancelled ? { observed_cancellation_id: observedCancellationID } : {}) } };
+      const options = { method: "POST", body: { comment, ...(step ? { from_step: step, observed_checkpoint_run_id: observedCheckpointRunID, ...(amendTests ? { amend_tests: true } : {}) } : {}), ...(cancelled ? { observed_cancellation_id: observedCancellationID } : {}) } };
       await api(`/api/v1/tickets/${encodeURIComponent(ticketID)}/rerun`, options);
       await onDone?.();
     } catch (failure) {
@@ -530,11 +531,14 @@ function RunAgain({ ticketID, step = "", observedCheckpointRunID = "", cancelled
         <span>Instructions (optional)</span>
         <textarea className="field-control" rows={4} value={comment} onChange={event => setComment(event.target.value)} disabled={Boolean(busy)} />
       </label>
+      {open === "implement" && <label className="text-xs">
+        <input type="checkbox" checked={amendTests} onChange={event => setAmendTests(event.target.checked)} disabled={Boolean(busy)} /> An authored test is wrong: the instructions name it and state the expected result
+      </label>}
       <div className="run-again-buttons">
         <Button type="submit" variant="default" size="sm" disabled={Boolean(busy)} aria-busy={Boolean(busy) || undefined}>
           {busy ? "Starting" : open ? `Retry from ${open}` : "Run again"}
         </Button>
-        <Button type="button" variant="outline" size="sm" disabled={Boolean(busy)} onClick={() => { setOpen(null); setComment(""); setError(""); }}>Dismiss</Button>
+        <Button type="button" variant="outline" size="sm" disabled={Boolean(busy)} onClick={() => { setOpen(null); setComment(""); setAmendTests(false); setError(""); }}>Dismiss</Button>
       </div>
     </form>}
     {error && <p className="form-error" role="alert">{error}</p>}

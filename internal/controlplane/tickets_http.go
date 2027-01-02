@@ -601,6 +601,8 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 		PRNumber                int     `json:"pr_number"`
 		ObservedCancellationID  *int64  `json:"observed_cancellation_id"`
 		ObservedCheckpointRunID *string `json:"observed_checkpoint_run_id"`
+		// AmendTests says that Comment tells which authored test is wrong.
+		AmendTests bool `json:"amend_tests"`
 	}
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
@@ -614,6 +616,17 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 	if (fromStep != "" && request.PRNumber != 0) || (request.ObservedCheckpointRunID != nil && (fromStep == "" || strings.TrimSpace(*request.ObservedCheckpointRunID) == "")) {
 		writeError(w, http.StatusBadRequest, errors.New("checkpoint retry requires from_step and cannot include pr_number"))
 		return tickets.Ticket{}, false
+	}
+	if request.AmendTests {
+		if p, ok := principalFromRequest(r); !ok || !p.ViaCookie {
+			writeError(w, http.StatusForbidden, errors.New("only a person signed in to the web app can amend authored tests"))
+			return tickets.Ticket{}, false
+		}
+		statement := strings.TrimSpace(request.Comment)
+		if statement == "" || len(statement) > maxGateReasonBytes || strings.ContainsRune(statement, 0) || request.ObservedCheckpointRunID == nil {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("a test amendment requires observed_checkpoint_run_id and a comment of at most %d bytes", maxGateReasonBytes))
+			return tickets.Ticket{}, false
+		}
 	}
 	if request.ObservedCancellationID != nil {
 		if fromStep != "" || request.PRNumber != 0 {
@@ -693,7 +706,12 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 	if request.ObservedCheckpointRunID != nil {
 		observed = append(observed, *request.ObservedCheckpointRunID)
 	}
-	ticket, err := s.store.RerunFromStepWithInstructions(r.Context(), id, tokenName, fromStep, request.Comment, observed...)
+	var ticket tickets.Ticket
+	if request.AmendTests {
+		ticket, err = s.store.RerunFromStepWithTestAmendment(r.Context(), id, tokenName, fromStep, strings.TrimSpace(request.Comment), observed[0])
+	} else {
+		ticket, err = s.store.RerunFromStepWithInstructions(r.Context(), id, tokenName, fromStep, request.Comment, observed...)
+	}
 	if err != nil {
 		writeTicketError(w, err)
 		return tickets.Ticket{}, false

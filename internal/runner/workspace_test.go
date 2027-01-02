@@ -432,11 +432,13 @@ func TestCheckpointRetryMarkerOnlyReachesRestoredFailedStep(t *testing.T) {
 		checkpoint   *protocol.Checkpoint
 		continuation bool
 		reviewRetry  bool
+		amendment    string
 		want         string
 	}{
 		{name: "exact retry", checkpoint: &protocol.Checkpoint{Exact: true, FailedStep: "implement", HeadSHA: head, BaseSHA: head}, want: "1"},
+		{name: "owner amendment", checkpoint: &protocol.Checkpoint{Exact: true, FailedStep: "implement", HeadSHA: head, BaseSHA: head}, amendment: "test_zero should be 0.0\n$(exit 1)", want: "1test_zero should be 0.0\n$(exit 1)"},
 		{name: "different failed step", checkpoint: &protocol.Checkpoint{Exact: true, FailedStep: "review", HeadSHA: head, BaseSHA: head}},
-		{name: "inexact", checkpoint: &protocol.Checkpoint{FailedStep: "implement", HeadSHA: head, BaseSHA: head}},
+		{name: "inexact", checkpoint: &protocol.Checkpoint{FailedStep: "implement", HeadSHA: head, BaseSHA: head}, amendment: "not for this checkpoint"},
 		{name: "revision checkpoint", checkpoint: &protocol.Checkpoint{Revision: true, Exact: true, FailedStep: "implement", HeadSHA: head, BaseSHA: head}},
 		{name: "revision continuation", checkpoint: &protocol.Checkpoint{Exact: true, FailedStep: "implement", HeadSHA: head, BaseSHA: head}, continuation: true},
 		{name: "revision review retry", checkpoint: &protocol.Checkpoint{Exact: true, FailedStep: "implement", HeadSHA: head, BaseSHA: head}, reviewRetry: true},
@@ -444,16 +446,17 @@ func TestCheckpointRetryMarkerOnlyReachesRestoredFailedStep(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			request := stepsRequest(
-				Step{Name: "checkout", Run: `test -z "${MACHINIST_CHECKPOINT_RETRY+x}"; ` + checkoutScript(bare)},
-				Step{Name: "implement", Run: `printf '%s' "${MACHINIST_CHECKPOINT_RETRY-}" > "$MACHINIST_DIR/retry-marker"`},
-				Step{Name: "later", Run: `test -z "${MACHINIST_CHECKPOINT_RETRY+x}"`},
+				Step{Name: "checkout", Run: `test -z "${MACHINIST_CHECKPOINT_RETRY+x}${MACHINIST_OWNER_TEST_AMENDMENT+x}"; ` + checkoutScript(bare)},
+				Step{Name: "implement", Run: `printf '%s' "${MACHINIST_CHECKPOINT_RETRY-}${MACHINIST_OWNER_TEST_AMENDMENT-}" > "$MACHINIST_DIR/retry-marker"`},
+				Step{Name: "later", Run: `test -z "${MACHINIST_CHECKPOINT_RETRY+x}${MACHINIST_OWNER_TEST_AMENDMENT+x}"`},
 			)
 			request.ResumeFromStep = "implement"
 			request.Checkpoint = tc.checkpoint
 			request.RevisionContinuation = tc.continuation
 			request.RevisionReviewRetry = tc.reviewRetry
+			request.OwnerTestAmendment = tc.amendment
 			workspace := prepare(t, request)
-			workspace.Environment = append(workspace.Environment, checkpointRetryEnv+"=forged")
+			workspace.Environment = append(workspace.Environment, checkpointRetryEnv+"=forged", ownerTestAmendmentEnv+"=forged")
 			result := RunSteps(t.Context(), request, workspace, t.TempDir())
 			if result.State != StateSucceeded {
 				t.Fatalf("result = %+v", result)

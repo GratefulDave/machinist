@@ -229,11 +229,14 @@ func stepEnvironment(options WorkspaceOptions, workspace Workspace) ([]string, e
 	return environment, nil
 }
 
-const checkpointRetryEnv = "MACHINIST_CHECKPOINT_RETRY"
+const (
+	checkpointRetryEnv    = "MACHINIST_CHECKPOINT_RETRY"
+	ownerTestAmendmentEnv = "MACHINIST_OWNER_TEST_AMENDMENT"
+)
 
 func reservedStepIdentifier(name string) bool {
 	switch name {
-	case "MACHINIST_AGENT", "MACHINIST_JOB_ID", "MACHINIST_RUN_ID", "MACHINIST_PROCESS_OWNER", CloudLauncherEnv, CloudLeaseEnv, revisionContinuationEnv, revisionReviewRetryEnv, checkpointRetryEnv:
+	case "MACHINIST_AGENT", "MACHINIST_JOB_ID", "MACHINIST_RUN_ID", "MACHINIST_PROCESS_OWNER", CloudLauncherEnv, CloudLeaseEnv, revisionContinuationEnv, revisionReviewRetryEnv, checkpointRetryEnv, ownerTestAmendmentEnv:
 		return true
 	default:
 		return false
@@ -753,12 +756,13 @@ func keepTokenFresh(ctx context.Context, request RunRequest, workspace Workspace
 
 // stepOverrideEnvironment builds a step's environment from the workspace base,
 // replacing any inherited MACHINIST_HARNESS, MACHINIST_MODEL or
-// MACHINIST_MAX_TOKENS with the step's own (or omitting them when unset). The checkpoint retry marker is
-// always removed here and may only be added for the restored step itself.
+// MACHINIST_MAX_TOKENS with the step's own (or omitting them when unset). The checkpoint retry marker
+// and the owner's test amendment are always removed here and may only be added
+// for the restored step itself.
 func stepOverrideEnvironment(base []string, step Step) []string {
 	env := make([]string, 0, len(base)+2)
 	for _, entry := range base {
-		if strings.HasPrefix(entry, "MACHINIST_HARNESS=") || strings.HasPrefix(entry, "MACHINIST_MODEL=") || strings.HasPrefix(entry, harness.MaxTokensEnv+"=") || strings.HasPrefix(entry, checkpointRetryEnv+"=") {
+		if strings.HasPrefix(entry, "MACHINIST_HARNESS=") || strings.HasPrefix(entry, "MACHINIST_MODEL=") || strings.HasPrefix(entry, harness.MaxTokensEnv+"=") || strings.HasPrefix(entry, checkpointRetryEnv+"=") || strings.HasPrefix(entry, ownerTestAmendmentEnv+"=") {
 			continue
 		}
 		env = append(env, entry)
@@ -796,6 +800,9 @@ func runStep(ctx context.Context, request RunRequest, step Step, workspace Works
 	environment := stepOverrideEnvironment(workspace.Environment, step)
 	if checkpointRetry {
 		environment = append(environment, checkpointRetryEnv+"=1")
+		if request.OwnerTestAmendment != "" {
+			environment = append(environment, ownerTestAmendmentEnv+"="+request.OwnerTestAmendment)
+		}
 	}
 	if step.RevisionGate && request.ResumeFromStep == step.Name {
 		switch {

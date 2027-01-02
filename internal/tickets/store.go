@@ -2188,6 +2188,29 @@ func (s *Store) RerunFromStepWithInstructions(ctx context.Context, ticketID, by,
 	return s.reply(ctx, ticketID, by, TouchRerun, comments, fromStep, nil, observedCheckpointRunID...)
 }
 
+// testAmendmentKeyPrefix and the ID of the checkpoint's run mark the comment in
+// which a person says that an authored test is wrong. Only the store sets it. A
+// checkpoint is retried at most once, so the key is unique.
+const testAmendmentKeyPrefix = "owner-test-amendment:"
+
+// RerunFromStepWithTestAmendment resumes a failed step from the observed
+// checkpoint and tells that step which authored test a person says is wrong.
+func (s *Store) RerunFromStepWithTestAmendment(ctx context.Context, ticketID, by, fromStep, statement, observedCheckpointRunID string) (Ticket, error) {
+	comments := []Comment{{Body: fmt.Sprintf("Retry from step %s.", fromStep)}, {Body: statement, Key: testAmendmentKeyPrefix + observedCheckpointRunID}}
+	return s.reply(ctx, ticketID, by, TouchRerun, comments, fromStep, nil, observedCheckpointRunID)
+}
+
+// TestAmendment returns the statement that the retry of a ticket from a run's
+// checkpoint carried, or "" when it carried none.
+func (s *Store) TestAmendment(ctx context.Context, ticketID, checkpointRunID string) (string, error) {
+	var statement string
+	err := s.q().QueryRowContext(ctx, `SELECT body FROM ticket_entries WHERE ticket_id=? AND kind=? AND source_key=?`, ticketID, EntryComment, testAmendmentKeyPrefix+checkpointRunID).Scan(&statement)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return statement, err
+}
+
 // Comment is one comment to add to a ticket's log. Key, when set, is unique:
 // a comment whose key is already stored is never added twice.
 type Comment struct {
@@ -2321,6 +2344,10 @@ func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments [
 				if status == RunWaiting {
 					return ErrInvalidResumeStep
 				}
+			}
+			amends := strings.HasPrefix(comments[len(comments)-1].Key, testAmendmentKeyPrefix)
+			if amends && (!checkpoint.Exact || checkpoint.Revision || checkpoint.PendingRevisionReview() != nil) {
+				return ErrInvalidResumeStep
 			}
 		}
 		now := s.now()

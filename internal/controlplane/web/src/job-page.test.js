@@ -586,6 +586,7 @@ test("clicking Retry from <step> posts from_step to /rerun and refreshes", { tim
   await act(async () => retryButton.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
   assert.equal(calls.filter(call => call.method === "POST").length, 0);
   assert.ok(document.querySelector(".run-again-form textarea"));
+  assert.equal(document.querySelector('.run-again-form input[type="checkbox"]'), null, "only the implement step can amend tests");
   await act(async () => document.querySelector(".run-again-form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
   const rerunCall = calls.find(call => call.url === "/api/v1/tickets/t_1/rerun" && call.method === "POST");
   assert.ok(rerunCall, `calls = ${JSON.stringify(calls)}`);
@@ -605,6 +606,21 @@ test("clicking Retry from <step> posts from_step to /rerun and refreshes", { tim
   await act(async () => document.querySelector(".run-again-form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
   const fullCall = calls.filter(call => call.url === "/api/v1/tickets/t_1/rerun" && call.method === "POST")[1];
   assert.deepEqual(JSON.parse(fullCall.body), { comment: "" });
+
+  const wrongTest = { ...detail, runs: [{ ...detail.runs[0], id: "run_9", failed_step: "implement", stages: [
+    { name: "checkout", state: "succeeded" },
+    { name: "implement", state: "failed" },
+    { name: "review", state: "skipped" },
+  ] }] };
+  await act(async () => root.render(React.createElement(JobView, { detail: wrongTest, onChange: () => {} })));
+  const implementButton = [...document.querySelectorAll(".job-actions button")].find(button => button.textContent.includes("Retry from implement"));
+  await act(async () => implementButton.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  const amend = document.querySelector('.run-again-form input[type="checkbox"]');
+  assert.equal(amend.checked, false, "a retry amends no test by default");
+  await act(async () => amend.click());
+  await act(async () => document.querySelector(".run-again-form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
+  const amendCall = calls.filter(call => call.url === "/api/v1/tickets/t_1/rerun").at(-1);
+  assert.deepEqual(JSON.parse(amendCall.body), { from_step: "implement", observed_checkpoint_run_id: "run_9", comment: "", amend_tests: true });
 });
 
 test("JobView displays non-empty job inputs under job facts and omits empty ones", { timeout: 30000 }, async context => {

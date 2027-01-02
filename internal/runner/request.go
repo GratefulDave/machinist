@@ -78,10 +78,13 @@ type RunRequest struct {
 	RefreshToken func(ctx context.Context) (string, error) `json:"-"`
 	// ResumeFromStep, when set, runs checkout (if present), restores
 	// Checkpoint, skips earlier steps, and executes from this step onward.
-	ResumeFromStep       string               `json:"resume_from_step,omitempty"`
-	RevisionContinuation bool                 `json:"revision_continuation,omitempty"`
-	RevisionReviewRetry  bool                 `json:"revision_review_retry,omitempty"`
-	Checkpoint           *protocol.Checkpoint `json:"checkpoint,omitempty"`
+	ResumeFromStep       string `json:"resume_from_step,omitempty"`
+	RevisionContinuation bool   `json:"revision_continuation,omitempty"`
+	RevisionReviewRetry  bool   `json:"revision_review_retry,omitempty"`
+	// OwnerTestAmendment is what a signed-in person said is wrong with an
+	// authored test. Only the step restored from Checkpoint gets it.
+	OwnerTestAmendment string               `json:"owner_test_amendment,omitempty"`
+	Checkpoint         *protocol.Checkpoint `json:"checkpoint,omitempty"`
 }
 
 // RunResult is what one run produced, on either runner type.
