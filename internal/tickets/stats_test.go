@@ -1099,3 +1099,53 @@ func TestStatsJobCostAndTimingPostgresDialect(t *testing.T) {
 		assertStatsJobCostAndTiming(t, openPostgresTestStore(t, pgURL))
 	}
 }
+
+func TestStatsPreservesSoftDeletedFailedJobCostAndTiming(t *testing.T) {
+	store := openStore(t)
+	ctx := t.Context()
+	at := time.Date(2026, 7, 10, 10, 0, 0, 0, time.UTC)
+	store.SetClock(func() time.Time { return at })
+
+	doneReq := request("api:sd-done")
+	doneReq.Repo = "owner/app"
+	doneReq.Agent = "coding"
+	doneTk, _, err := store.CreateTicket(ctx, doneReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	timedRunWithStages(t, store, &at, doneTk, RunSucceeded, Transition{State: StateDone}, 1, 1,
+		protocol.StageResult{Name: "implement", State: RunSucceeded, DurationMillis: 60_000, Cost: float64Ptr(1.00)})
+
+	failReq := request("api:sd-fail")
+	failReq.Repo = "owner/app"
+	failReq.Agent = "coding"
+	failTk, _, err := store.CreateTicket(ctx, failReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	timedRunWithStages(t, store, &at, failTk, RunFailed, Transition{State: StateFailed}, 1, 2,
+		protocol.StageResult{Name: "implement", State: RunFailed, DurationMillis: 120_000, Cost: float64Ptr(2.50)})
+
+	if err := store.DeleteTicket(ctx, failTk.ID); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := store.Stats(ctx, 14, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.JobCost.FinishedJobs != 2 || stats.JobCost.SuccessJobs != 1 || stats.JobCost.FailedJobs != 1 {
+		t.Fatalf("JobCost counts after soft-delete = %+v", stats.JobCost)
+	}
+	if !approx(stats.JobCost.TotalSpend, 3.50) || !approx(stats.JobCost.FailedSpend, 2.50) {
+		t.Fatalf("JobCost spend after soft-delete = %+v", stats.JobCost)
+	}
+	if len(stats.DailyJobCost) == 0 || !approx(stats.DailyJobCost[len(stats.DailyJobCost)-1].TotalSpend, 3.50) {
+		t.Fatalf("DailyJobCost after soft-delete = %+v", stats.DailyJobCost)
+	}
+	if len(stats.PipelineTimings) != 1 || stats.PipelineTimings[0].Overall.Failed.Count != 1 || stats.PipelineTimings[0].Overall.Failed.TotalMillis != 120_000 {
+		t.Fatalf("PipelineTimings after soft-delete = %+v", stats.PipelineTimings)
+	}
+	if len(stats.StepTimings) != 1 || stats.StepTimings[0].Timing.Failed.Count != 1 || stats.StepTimings[0].Timing.Failed.TotalMillis != 120_000 {
+		t.Fatalf("StepTimings after soft-delete = %+v", stats.StepTimings)
+	}
+}
