@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -619,12 +620,17 @@ func finishRun(ctx context.Context, github GitHub, pr PullRequest, watch *Watch,
 	return false, nil
 }
 
-// Queued says whether a merge queue runs the checks of this pull request when it
-// marks the draft ready: its text asks for one, in the words the repository's
-// workflow defers on, or its workflows left their tests for later.
+// queueMarker is how a pull request's text asks a merge queue for its CI, read
+// as loosely as the factory's publisher reads it.
+var queueMarker = regexp.MustCompile(`(?i)<!--\s*(?:machinist|superplane):queue-ci:v1\s*-->`)
+
+// Queued says whether a merge queue may mark this draft ready. Only CI that
+// chooses what to defer, in a job named classify, shows that the queue takes just
+// the drafts that ask: there a draft with neither the marker nor deferred tests
+// is left for a person. Elsewhere the queue may take any draft.
 func (pr PullRequest) Queued(checks []Check) bool {
-	return strings.Contains(pr.Body, "<!-- machinist:queue-ci:v1 -->") ||
-		strings.Contains(pr.Body, "<!-- superplane:queue-ci:v1 -->") || deferred(checks)
+	return queueMarker.MatchString(pr.Body) || deferred(checks) ||
+		!slices.ContainsFunc(checks, func(check Check) bool { return check.Name == "classify" })
 }
 
 // deferred says whether CI left its tests for later.

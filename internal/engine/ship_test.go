@@ -138,7 +138,7 @@ func TestACancelledCheckOnADraftNoQueueHasNeedsAPerson(t *testing.T) {
 	notifier := NewWebhookNotifier(spy.server.URL, "https://machinist.example.com", io.Discard)
 	e.Notify = notifier
 	pull.pr.IsDraft, pull.pr.MergeStateStatus = true, "BLOCKED"
-	pull.checks = []ship.Check{{Name: "route / pick", Bucket: "cancel"}}
+	pull.checks = []ship.Check{{Name: "route / pick", Bucket: "cancel"}, {Name: "classify", Bucket: "pass"}}
 	checkPRs(t, e)
 	checkPRs(t, e)
 	notifier.Wait()

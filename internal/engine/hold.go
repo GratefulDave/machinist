@@ -205,9 +205,9 @@ func (e *Engine) ApproveMerge(ctx context.Context, ticketID, by, head, seen stri
 		}
 		return tickets.Ticket{}, fmt.Errorf("%w: the pull request changed after this page was loaded and is now at %s; look at the new change first", tickets.ErrCannotMerge, ship.ShortSHA(pr.HeadRefOid))
 	}
-	// Only a merge queue marks a draft ready, so the merge would otherwise wait
-	// forever. Without the queue's marker, only deferred tests show one has it.
-	if pr.IsDraft && !pr.Queued(nil) {
+	// Only a merge queue marks a draft ready, so approving the merge of a draft
+	// that no queue has would wait forever.
+	if pr.IsDraft {
 		checks, err := pull.Checks(ctx, head)
 		if err != nil {
 			return tickets.Ticket{}, fmt.Errorf("%w: read the checks: %w", ErrGitHub, err)

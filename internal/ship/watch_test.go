@@ -361,21 +361,13 @@ func TestLookKeepsWatchingADraftUntilItsChecksPassAsReady(t *testing.T) {
 	draft := open("sha1", "BLOCKED")
 	draft.IsDraft = true
 	deferred := []Check{{Name: "Deferred / test", Bucket: "skipping"}}
-	cancelled := []Check{{Name: "CI", Bucket: "cancel"}}
-	for name, tc := range map[string]struct {
-		body   string
-		checks []Check
-	}{
-		"deferred checks":                  {checks: deferred},
-		"no checks":                        {},
-		"cancelled checks":                 {body: "Text\n\n<!-- machinist:queue-ci:v1 -->\n", checks: cancelled},
-		"cancelled checks, older marker":   {body: "<!-- superplane:queue-ci:v1 -->", checks: cancelled},
-		"cancelled beside deferred checks": {checks: append(slices.Clone(cancelled), deferred...)},
+	for name, checks := range map[string][]Check{
+		"deferred checks":  deferred,
+		"no checks":        nil,
+		"cancelled checks": {{Name: "CI", Bucket: "cancel"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			checks, queued := tc.checks, draft
-			queued.Body = tc.body
-			github := &fakeGitHub{views: []PullRequest{queued}, checks: [][]Check{checks}, refuse: []string{"the base branch policy prohibits the merge"}}
+			github := &fakeGitHub{views: []PullRequest{draft}, checks: [][]Check{checks}, refuse: []string{"the base branch policy prohibits the merge"}}
 			got := look(t, github, Watch{Since: start, Head: "sha1", Base: "main"}, start.Add(5*time.Hour))
 			if got.Outcome != Waiting || len(github.merged) != 0 || github.updates != 0 {
 				t.Fatalf("draft look = %+v, merged %v, updates %d", got, github.merged, github.updates)
@@ -423,10 +415,11 @@ func TestLookOnADraftStillReportsFailuresConflictsAndHolds(t *testing.T) {
 func TestLookLeavesADraftNoQueueHasWithACancelledCheckToAPerson(t *testing.T) {
 	draft := open("sha1", "BLOCKED")
 	draft.IsDraft, draft.Body = true, "An ordinary description."
-	// A cancelled router on a draft: a skipped job offers the deferred name,
-	// but another job of its workflow passed.
+	// A cancelled router on a draft: CI chose what to run, a skipped job offers
+	// the deferred name, but another job of the workflow passed.
 	cancelled := []Check{
 		{Name: "route / pick", Workflow: "CI", Bucket: "cancel"},
+		{Name: "classify", Workflow: "CI", Bucket: "pass"},
 		{Name: "changed paths", Workflow: "CI", Bucket: "pass"},
 		{Name: "mode == 'deferred' && 'Deferred / tests' || 'tests'", Workflow: "CI", Bucket: "skipping"},
 	}
@@ -451,6 +444,39 @@ func TestLookLeavesADraftNoQueueHasWithACancelledCheckToAPerson(t *testing.T) {
 	got = look(t, github, got.Watch, start.Add(2*time.Hour))
 	if got.Outcome != CheckFailed || got.Steward == nil || got.Steward.Check != "pytest" {
 		t.Fatalf("failed look = %+v", got)
+	}
+}
+
+// A queue takes a draft that asks for it. Where CI chooses nothing to defer, it
+// may take any draft. Such a draft waits with its cancelled check, and merges
+// once it is ready and its checks pass.
+func TestLookKeepsWatchingADraftItsQueueMayTake(t *testing.T) {
+	// Feed CI runs on drafts: a router, then the tests.
+	feed := []Check{{Name: "route", Workflow: "CI", Bucket: "skipping"}, {Name: "test", Workflow: "CI", Bucket: "cancel"}}
+	classified := []Check{{Name: "classify", Workflow: "CI", Bucket: "pass"}, {Name: "test", Workflow: "CI", Bucket: "cancel"}}
+	for name, tc := range map[string]struct {
+		body   string
+		checks []Check
+	}{
+		"no classify job": {body: "An ordinary description.", checks: feed},
+		"marker":          {body: "Text\n\n<!-- machinist:queue-ci:v1 -->\n", checks: classified},
+		"marker as loosely as the publisher reads it": {body: "<!--SuperPlane:Queue-CI:V1-->", checks: classified},
+		"deferred tests": {checks: append(slices.Clone(classified), Check{Name: "Deferred / test", Workflow: "CI", Bucket: "skipping"})},
+	} {
+		t.Run(name, func(t *testing.T) {
+			draft := open("sha1", "BLOCKED")
+			draft.IsDraft, draft.Body = true, tc.body
+			github := &fakeGitHub{views: []PullRequest{draft}, checks: [][]Check{tc.checks}}
+			got := look(t, github, Watch{Since: start, Head: "sha1", Base: "main"}, start.Add(time.Hour))
+			if got.Outcome != Waiting || got.Steward != nil || len(github.merged) != 0 {
+				t.Fatalf("draft look = %+v, merged %v", got, github.merged)
+			}
+
+			github = &fakeGitHub{views: []PullRequest{open("sha1", "CLEAN")}, checks: [][]Check{passed}}
+			if got = look(t, github, got.Watch, start.Add(2*time.Hour)); got.Outcome != Merged {
+				t.Fatalf("ready look = %+v", got)
+			}
+		})
 	}
 }
 
