@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { executionDuration, gateDecisionNote, groupExecutions, latestAction, noStepsNote, outputLimit, pipeline, pollEvents, runSpend, spend, stepTime, steps, stitchExecution } from "./step-log.js";
+import { executionDuration, formatDelta, formatLogTimestamp, formatLogTimestampFull, gapTone, gateDecisionNote, groupExecutions, idleStatus, latestAction, lineTimestamps, noStepsNote, outputLimit, pipeline, pollEvents, runSpend, spend, stepGapMillis, stepTime, steps, stitchExecution } from "./step-log.js";
 
 const output = (text, stream = "stdout") => ({ type: "process.output", stream, encoding: "base64", data: Buffer.from(text).toString("base64") });
 const started = name => ({ type: "step.started", message: `name=${name}`, time: "2026-11-17T21:24:57Z" });
@@ -453,4 +453,157 @@ test("stitchExecution only marks approved waiting runs as queued/pending while t
   assert.equal(cancelledAfterApproval.status, "cancelled");
   assert.equal(cancelledAfterApproval.list[1].state, "approved");
   assert.equal(cancelledAfterApproval.list[2].state, "skipped");
+});
+
+const outputAt = (text, time, stream = "stdout") => ({ type: "process.output", stream, encoding: "base64", data: Buffer.from(text).toString("base64"), time });
+const startedAt = (name, time) => ({ type: "step.started", message: `name=${name}`, time });
+
+test("steps preserve event.time on output_chunks, build line_times, and track last_output_at", () => {
+  const t0 = "2027-01-02T10:10:00Z";
+  const t1 = "2027-01-02T10:10:12Z";
+  const t2 = "2027-01-02T10:10:24Z";
+  const t3 = "2027-01-02T10:12:29Z";
+  const events = [
+    startedAt("plan", t0),
+    outputAt("first line\n", t1),
+    outputAt("partial ", t2),
+    outputAt("continued\nthird line", t3),
+    startedAt("empty", t3),
+  ];
+  const [plan, empty] = steps(events, [], "running");
+  assert.equal(plan.output, "first line\npartial continued\nthird line");
+  assert.deepEqual(plan.output_chunks, [
+    { text: "first line\n", time: t1 },
+    { text: "partial ", time: t2 },
+    { text: "continued\nthird line", time: t3 },
+  ]);
+  assert.deepEqual(plan.line_times, [t1, t2, t3]);
+  assert.equal(plan.last_output_at, t3);
+  assert.equal(empty.output, "");
+  assert.deepEqual(empty.output_chunks, []);
+  assert.deepEqual(empty.line_times, []);
+  assert.equal(empty.last_output_at, t3, "empty step falls back to started_at");
+});
+
+test("outputLimit truncation bounds output_chunks and line_times while keeping tail timestamps", () => {
+  const tOld = "2027-01-02T10:00:00Z";
+  const tMid = "2027-01-02T10:01:00Z";
+  const tEnd = "2027-01-02T10:02:05Z";
+  const events = [
+    startedAt("test", tOld),
+    outputAt("a".repeat(outputLimit) + "\n", tOld),
+    outputAt("middle line\n", tMid),
+    outputAt("the failure", tEnd),
+  ];
+  const [step] = steps(events, [], "failed");
+  assert.equal(step.output.length, outputLimit);
+  assert.equal(step.output_chunks.map(chunk => chunk.text).join(""), step.output);
+  assert.equal(step.line_times.length, step.output.split("\n").length);
+  assert.ok(step.output.endsWith("middle line\nthe failure"));
+  assert.equal(step.line_times[step.line_times.length - 2], tMid);
+  assert.equal(step.line_times[step.line_times.length - 1], tEnd);
+  assert.equal(step.last_output_at, tEnd);
+});
+
+test("stitchExecution preserves started_at, last_output_at, output_chunks, and line_times including restore", () => {
+  const t0 = "2027-01-02T10:00:00Z";
+  const t1 = "2027-01-02T10:00:04Z";
+  const t2 = "2027-01-02T10:05:00Z";
+  const t3 = "2027-01-02T10:05:02Z";
+  const run1 = {
+    id: "run_1",
+    status: "waiting",
+    runner: "vm-1",
+    started_at: t0,
+    ended_at: t1,
+    stages: [
+      { name: "checkout", kind: "step", state: "succeeded", duration_millis: 4000 },
+      { name: "approve", kind: "gate", state: "waiting", duration_millis: 0 },
+      { name: "deploy", kind: "step", state: "skipped" },
+    ],
+  };
+  const run2 = {
+    id: "run_2",
+    status: "running",
+    runner: "vm-2",
+    resume_from_step: "deploy",
+    started_at: t2,
+    stages: [],
+  };
+  const stitched = stitchExecution([run1, run2], {
+    run_1: [startedAt("checkout", t0), outputAt("initial clone\n", t1)],
+    run_2: [startedAt("checkout", t2), outputAt("restored branch\n", t3)],
+  }, { ticket: { state: "working", gate: { decision: "approved" } }, isLatest: true });
+  assert.equal(stitched.list[0].started_at, t0);
+  assert.equal(stitched.list[0].last_output_at, t1);
+  assert.deepEqual(stitched.list[0].line_times, [t1, ""]);
+  assert.equal(stitched.list[1].restore.started_at, t2);
+  assert.equal(stitched.list[1].restore.last_output_at, t3);
+  assert.deepEqual(stitched.list[1].restore.line_times, [t3, ""]);
+  assert.equal(stitched.list[1].restore.output_chunks.length, 1);
+});
+
+test("Eastern timestamp formatters handle EST, EDT, midnight, and invalid values", () => {
+  assert.equal(formatLogTimestamp("2027-01-02T10:10:24Z"), "01/02 05:10:24");
+  assert.equal(formatLogTimestampFull("2027-01-02T10:10:24Z"), "01/02 05:10:24 EST");
+  assert.equal(formatLogTimestamp("2026-07-04T18:30:05Z"), "07/04 14:30:05");
+  assert.equal(formatLogTimestampFull("2026-07-04T18:30:05Z"), "07/04 14:30:05 EDT");
+  assert.equal(formatLogTimestamp("2027-01-02T05:00:05Z"), "01/02 00:00:05");
+  assert.equal(formatLogTimestamp(""), "");
+  assert.equal(formatLogTimestamp("not-a-date"), "");
+  assert.equal(formatLogTimestampFull(undefined), "");
+});
+
+test("formatDelta, gapTone, idleStatus, and stepGapMillis compute gaps and hang state", () => {
+  assert.equal(formatDelta(0), "+0s");
+  assert.equal(formatDelta(12000), "+12s");
+  assert.equal(formatDelta(125000), "+2m 5s");
+  assert.equal(formatDelta(-1), "");
+  assert.equal(formatDelta(NaN), "");
+
+  assert.equal(gapTone(0), "");
+  assert.equal(gapTone(29999), "");
+  assert.equal(gapTone(30000), "slow");
+  assert.equal(gapTone(119999), "slow");
+  assert.equal(gapTone(120000), "stall");
+
+  const startMs = Date.parse("2027-01-02T10:10:00Z");
+  assert.equal(idleStatus({ state: "succeeded", started_at: "2027-01-02T10:10:00Z" }, startMs + 5000), null);
+  assert.equal(idleStatus({ state: "running" }, startMs + 5000), null);
+
+  const quiet = idleStatus({ state: "running", started_at: "2027-01-02T10:10:00Z", last_output_at: "2027-01-02T10:10:00Z", output: "ok\n" }, startMs + 14000);
+  assert.equal(quiet.label, "Last output 14s ago");
+  assert.equal(quiet.stalled, false);
+  assert.equal(quiet.tone, "");
+
+  const stalled = idleStatus({ state: "running", started_at: "2027-01-02T10:10:00Z", last_output_at: "2027-01-02T10:10:00Z", output: "ok\n" }, startMs + 125000);
+  assert.equal(stalled.label, "No output for 2m 5s");
+  assert.equal(stalled.stalled, true);
+  assert.equal(stalled.tone, "warning");
+
+  const noOutputYet = idleStatus({ state: "running", started_at: "2027-01-02T10:10:00Z", last_output_at: "2027-01-02T10:10:00Z", output: "" }, startMs + 8000);
+  assert.equal(noOutputYet.label, "No output for 8s");
+  assert.equal(noOutputYet.stalled, false);
+
+  assert.equal(stepGapMillis(
+    { started_at: "2027-01-02T10:10:45Z" },
+    { started_at: "2027-01-02T10:10:00Z", duration_millis: 10000 },
+  ), 35000);
+  assert.equal(stepGapMillis(
+    { started_at: "2027-01-02T10:10:45Z" },
+    { started_at: "2027-01-02T10:10:00Z", last_output_at: "2027-01-02T10:10:40Z" },
+  ), 5000);
+  assert.equal(stepGapMillis({ started_at: "2027-01-02T10:10:45Z" }, null), null);
+});
+
+test("steps remain backward compatible when events lack event.time", () => {
+  const [step] = steps([
+    { type: "step.started", message: "name=legacy" },
+    output("hello\nworld"),
+  ], [], "running");
+  assert.equal(step.output, "hello\nworld");
+  assert.equal(step.last_output_at, "");
+  assert.deepEqual(step.line_times, ["", ""]);
+  assert.equal(idleStatus(step, Date.now()), null);
+  assert.deepEqual(lineTimestamps([]), []);
 });

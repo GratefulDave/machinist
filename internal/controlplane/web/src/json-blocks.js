@@ -56,7 +56,7 @@ export function splitJSON(text) {
       if (!/^[[{][ \t]*(?:["{[]|\r?\n)/.test(text.slice(start, start + 40))) continue;
       const action = text.indexOf("\n▸ ", start);
       const stop = action < 0 ? text.length : action;
-      blocks.push({ text: text.slice(written, match.index) }, { plain: text.slice(match.index, stop) });
+      blocks.push({ text: text.slice(written, match.index), offset: written }, { plain: text.slice(match.index, stop), offset: match.index });
       written = stop;
       lines.lastIndex = stop;
       continue;
@@ -65,11 +65,11 @@ export function splitJSON(text) {
     if (text.slice(end + 1, rest < 0 ? text.length : rest).trim()) continue;
     const value = parseJSON(text.slice(start, end + 1));
     if (value === undefined) continue;
-    blocks.push({ text: text.slice(written, start) }, { json: value });
+    blocks.push({ text: text.slice(written, start), offset: written }, { json: value, offset: start });
     written = end + 1;
     lines.lastIndex = written;
   }
-  blocks.push({ text: text.slice(written) });
+  blocks.push({ text: text.slice(written), offset: written });
   return blocks.filter(block => block.text === undefined || block.text.trim());
 }
 

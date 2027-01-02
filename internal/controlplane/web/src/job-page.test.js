@@ -1749,3 +1749,122 @@ test("a running step shows the agents the runner named, with their command and m
   assert.match(agentTitle(agent), /Model reported by Oh My Pi/);
   assert.match(agentTitle({ ...agent, model_source: "settings" }), /read from the .* settings file$/);
 });
+
+test("running step shows Eastern timestamps, step gaps, live idle/hang indicator, and stays backward compatible", { timeout: 30000 }, async context => {
+  const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/#/jobs/t_1" });
+  const previous = new Map();
+  for (const name of ["window", "document", "navigator", "HTMLElement", "MouseEvent", "fetch", "IS_REACT_ACT_ENVIRONMENT"]) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    if (name in dom.window) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: dom.window[name] });
+  }
+  const origDateNow = Date.now;
+  let fakeNow = Date.parse("2027-01-02T10:10:25Z");
+  Date.now = () => fakeNow;
+  const intervals = new Map();
+  let nextInterval = 1;
+  dom.window.setInterval = fn => {
+    const id = nextInterval++;
+    intervals.set(id, fn);
+    return id;
+  };
+  dom.window.clearInterval = id => intervals.delete(id);
+
+  const enc = text => Buffer.from(text).toString("base64");
+  const events = [
+    { sequence: 1, type: "step.started", message: "name=checkout", time: "2027-01-02T10:09:00Z" },
+    { sequence: 2, type: "process.output", stream: "stdout", encoding: "base64", data: enc("cloned\n"), time: "2027-01-02T10:09:04Z" },
+    { sequence: 3, type: "step.started", message: "name=implement", time: "2027-01-02T10:09:49Z" },
+    { sequence: 4, type: "process.output", stream: "stdout", encoding: "base64", data: enc("▸ Read main.go\n"), time: "2027-01-02T10:10:01Z" },
+    { sequence: 5, type: "process.output", stream: "stdout", encoding: "base64", data: enc("▸ Edit main.go\n"), time: "2027-01-02T10:10:15Z" },
+  ];
+  let currentEvents = events;
+  globalThis.fetch = async url => {
+    if (url.includes("/events?after=0")) return { ok: true, status: 200, json: async () => ({ events: currentEvents, cursor: currentEvents.length }) };
+    return { ok: true, status: 200, json: async () => ({ events: [], cursor: currentEvents.length }) };
+  };
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  context.after(async () => {
+    Date.now = origDateNow;
+    await act(async () => root.unmount());
+    await server.close();
+    dom.window.close();
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  });
+  const { JobView } = await server.ssrLoadModule("/src/job-page.jsx");
+  const detail = {
+    ticket: { ...ticket, state: "working" },
+    steps: [{ name: "checkout", agents: [] }, { name: "implement", agents: [] }],
+    runs: [{
+      id: "run_live",
+      status: "running",
+      runner: "mini",
+      started_at: "2027-01-02T10:09:00Z",
+      stages: [
+        { name: "checkout", kind: "step", state: "succeeded", duration_millis: 4000 },
+        { name: "implement", kind: "agent", state: "running" },
+      ],
+    }],
+  };
+  await act(async () => root.render(React.createElement(JobView, { detail })));
+  for (let i = 0; i < 40 && !document.querySelector(".run-log-entry"); i++) {
+    await act(() => new Promise(resolve => setTimeout(resolve, 20)));
+  }
+
+  const rows = [...document.querySelectorAll("ol.steps > li.step")];
+  assert.equal(rows[0].querySelector(".step-started time").textContent, "01/02 05:09:00");
+  assert.equal(rows[0].querySelector(".step-started").getAttribute("title"), "01/02 05:09:00 EST");
+  assert.equal(rows[1].querySelector(".step-started time").textContent, "01/02 05:09:49");
+  assert.equal(rows[1].querySelector(".step-gap").textContent, "+45s");
+  assert.equal(rows[1].querySelector(".step-gap").getAttribute("data-gap"), "slow");
+
+  const logEntries = [...rows[1].querySelectorAll(".run-log-entry")];
+  assert.equal(logEntries.length, 2);
+  assert.equal(logEntries[0].querySelector(".run-log-time").textContent, "01/02 05:10:01");
+  assert.equal(logEntries[1].querySelector(".run-log-time").textContent, "01/02 05:10:15");
+  assert.equal(logEntries[1].querySelector(".run-log-delta").textContent, "+14s");
+
+  assert.equal(document.querySelector(".run-now-idle").textContent, "Last output 10s ago");
+  assert.equal(document.querySelector(".run-now").getAttribute("data-stalled"), null);
+  assert.equal(rows[1].querySelector(".step-idle").textContent, "Last output 10s ago");
+  assert.equal(rows[1].querySelector(".step-output-idle-text").textContent, "Last output 10s ago");
+
+  // Advance clock past 2m quiet and tick interval -> flips to warning hang indicator.
+  fakeNow = Date.parse("2027-01-02T10:12:20Z");
+  await act(async () => {
+    for (const fn of intervals.values()) fn();
+  });
+  assert.equal(document.querySelector(".run-now-idle").textContent, "No output for 2m 5s");
+  assert.equal(document.querySelector(".run-now").getAttribute("data-stalled"), "true");
+  assert.equal(rows[1].querySelector(".step-idle").getAttribute("data-stalled"), "true");
+  assert.equal(rows[1].querySelector(".step-output-foot").getAttribute("data-stalled"), "true");
+
+  // Raw view keeps exact original text without injected timestamps.
+  await act(async () => [...rows[1].querySelectorAll(".run-tools button")].find(btn => btn.textContent === "Raw").click());
+  assert.equal(rows[1].querySelector("pre.run-raw").textContent, "▸ Read main.go\n▸ Edit main.go\n");
+
+  // Legacy run without event.time renders cleanly without bogus timestamps or idle indicator.
+  currentEvents = [
+    { sequence: 1, type: "step.started", message: "name=legacy" },
+    { sequence: 2, type: "process.output", stream: "stdout", encoding: "base64", data: enc("ok\n") },
+  ];
+  await act(async () => root.render(React.createElement(JobView, {
+    detail: {
+      ticket: { ...ticket, state: "working" },
+      steps: [{ name: "legacy", agents: [] }],
+      runs: [{ id: "run_legacy", status: "running", runner: "mini", stages: [{ name: "legacy", kind: "step", state: "running" }] }],
+    },
+  })));
+  for (let i = 0; i < 40 && !document.querySelector(".step-output")?.textContent.includes("ok"); i++) {
+    await act(() => new Promise(resolve => setTimeout(resolve, 20)));
+  }
+  assert.equal(document.querySelector(".run-log-gutter"), null);
+  assert.equal(document.querySelector(".run-now-idle"), null);
+  assert.equal(document.querySelector(".step-idle"), null);
+  assert.equal(document.querySelector(".step-output-foot"), null);
+});
