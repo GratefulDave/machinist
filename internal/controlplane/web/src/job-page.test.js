@@ -1804,7 +1804,7 @@ test("single attempt starts expanded and can be toggled closed and open", { time
   await act(async () => toggle.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
   assert.equal(toggle.getAttribute("aria-expanded"), "false");
   assert.equal(toggle.getAttribute("aria-controls"), null);
-  assert.equal(section.querySelector(".run-body"), null);
+  assert.equal(section.querySelector(".run-attempt-body"), null);
   assert.ok(section.classList.contains("run-collapsed"));
 
   await act(async () => toggle.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
@@ -1915,14 +1915,14 @@ test("3 attempts expand only the latest by default, collapse prior attempts, and
   assert.ok(section(3).querySelector(".steps"));
 
   assert.equal(toggle(2).getAttribute("aria-expanded"), "false");
-  assert.equal(section(2).querySelector(".run-body"), null);
+  assert.equal(section(2).querySelector(".run-attempt-body"), null);
   assert.equal(section(2).querySelector(".run-patch"), null);
   assert.equal(document.querySelector("#review-history-2"), null, "collapsed prior attempt hides its review history");
   assert.match(toggle(2).textContent, /Attempt 2.*failed on vm-2.*resumed from review.*2m 0s.*8\.0k tokens · \$0\.20/);
   assert.ok(toggle(2).querySelector("svg.run-chevron"));
 
   assert.equal(toggle(1).getAttribute("aria-expanded"), "false");
-  assert.equal(section(1).querySelector(".run-body"), null);
+  assert.equal(section(1).querySelector(".run-attempt-body"), null);
   assert.match(toggle(1).textContent, /Attempt 1.*failed on vm-1.*45s.*5\.0k tokens · \$0\.10/);
   assert.doesNotMatch(toggle(1).textContent, /resumed from/);
   assert.ok(toggle(1).querySelector("svg.run-chevron"));
@@ -1958,7 +1958,7 @@ test("3 attempts expand only the latest by default, collapse prior attempts, and
   // Collapsing Attempt 2 hides its review history, patch banner, and steps without affecting others.
   await act(async () => toggle(2).dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
   assert.equal(toggle(2).getAttribute("aria-expanded"), "false");
-  assert.equal(section(2).querySelector(".run-body"), null);
+  assert.equal(section(2).querySelector(".run-attempt-body"), null);
   assert.equal(section(2).querySelector(".run-patch"), null);
   assert.equal(document.querySelector("#review-history-2"), null);
   assert.equal(toggle(4).getAttribute("aria-expanded"), "true");

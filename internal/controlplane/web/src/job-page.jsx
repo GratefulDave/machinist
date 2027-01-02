@@ -427,9 +427,9 @@ function Run({ runs, number, presetSteps, knownSteps = [], waitingFor, waitingFo
         {attemptSpend && <span>{attemptSpend}</span>}
       </button>
     </h2>
-    {open && <div id={bodyID} className="run-body">
+    {open && <div id={bodyID} className="run-attempt-body">
       {rounds.length > 0 && <section className="panel" aria-labelledby={`review-history-${number}`}>
-        <h2 id={`review-history-${number}`} className="label">Review history · Attempt {number}</h2>
+        <h3 id={`review-history-${number}`} className="label">Review history · Attempt {number}</h3>
         <ReviewRounds rounds={rounds} />
       </section>}
       {patchRun && <p className="run-patch">
