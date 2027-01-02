@@ -579,6 +579,7 @@ type PullRequest struct {
 	HeadRefOid       string    `json:"headRefOid"`
 	BaseRefName      string    `json:"baseRefName"`
 	IsDraft          bool      `json:"isDraft"`
+	Body             string    `json:"body"`
 	UpdatedAt        time.Time `json:"updatedAt"`
 	// ReviewDecision is CHANGES_REQUESTED while any reviewer's request for
 	// changes stands, even where GitHub does not require a review.
@@ -600,7 +601,7 @@ func (c *Client) PullRequest(ctx context.Context, repository string, number int)
 	if err := validRepository(repository); err != nil {
 		return pr.PullRequest, err
 	}
-	output, err := c.run(ctx, repository, "read pull request", nil, "pr", "view", strconv.Itoa(number), "--repo", repository, "--json", "number,url,state,mergeStateStatus,headRefOid,baseRefName,isDraft,updatedAt,reviewDecision,reviews")
+	output, err := c.run(ctx, repository, "read pull request", nil, "pr", "view", strconv.Itoa(number), "--repo", repository, "--json", "number,url,state,mergeStateStatus,headRefOid,baseRefName,isDraft,body,updatedAt,reviewDecision,reviews")
 	if err != nil {
 		return pr.PullRequest, err
 	}

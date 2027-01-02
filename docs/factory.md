@@ -673,7 +673,11 @@ open for a person:
 - The pull request still targets the branch it targeted when the merge step ran, and no
   reviewer's request for changes stands.
 - The pull request is not a draft. A draft that may merge stays watched until something,
-  such as a merge queue, marks it ready. Its cancelled checks do not count until then.
+  such as a merge queue, marks it ready. A merge queue has a draft whose text contains
+  `<!-- machinist:queue-ci:v1 -->` or `<!-- superplane:queue-ci:v1 -->`, or whose workflow
+  deferred its tests. Its cancelled checks do not count until then. On any other draft, a
+  cancelled check leaves the pull request for a person once no check is running, without
+  starting an agent, and the Merge button is refused until the pull request is ready.
 - The newest run of every workflow on the head ended as success, skipped or neutral. A run
   that waits for a person's approval says so on the job. The pull request also
   has not changed for two and a half minutes, so checks that a push, a label or a ready mark starts can register.

@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -124,6 +126,36 @@ func TestAHandedOverPullRequestMergesOnceItsChecksPass(t *testing.T) {
 	}
 	if message := lastMessage(t, e, ticket.ID); message != "Merged: https://github.com/owner/repo/pull/42" {
 		t.Fatalf("message = %q", message)
+	}
+}
+
+// A cancelled check on a draft that no merge queue has needs a person, who is
+// told once. No agent run is spent on it.
+func TestACancelledCheckOnADraftNoQueueHasNeedsAPerson(t *testing.T) {
+	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1", Base: "main"})
+	e.StewardRetries = 1
+	spy := newWebhookSpy(t, http.StatusOK)
+	notifier := NewWebhookNotifier(spy.server.URL, "https://machinist.example.com", io.Discard)
+	e.Notify = notifier
+	pull.pr.IsDraft, pull.pr.MergeStateStatus = true, "BLOCKED"
+	pull.checks = []ship.Check{{Name: "route / pick", Bucket: "cancel"}}
+	checkPRs(t, e)
+	checkPRs(t, e)
+	notifier.Wait()
+
+	got := ticketOf(t, e, ticket.ID)
+	if got.State != tickets.StatePRReady || got.Shipping != "" || got.StewardRetries != 0 || len(pull.merged) != 0 ||
+		!strings.Contains(got.MergeHold.LeftOpen, "was cancelled") {
+		t.Fatalf("ticket = %+v, merged %v", got, pull.merged)
+	}
+	if posts := spy.snapshot(); len(posts) != 1 || posts[0].Payload.State != tickets.StatePRReady {
+		t.Fatalf("posts = %+v", posts)
+	}
+	if err := e.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if run, err := e.Assign(t.Context(), "runner-1", []string{"steps"}, nil, false); err != nil || run != nil {
+		t.Fatalf("assigned run = %+v, err = %v", run, err)
 	}
 }
 

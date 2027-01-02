@@ -41,6 +41,8 @@ type PullRequest struct {
 	BaseRefName      string `json:"baseRefName"`
 	// IsDraft is true while the pull request waits to be marked ready.
 	IsDraft bool `json:"isDraft"`
+	// Body is the pull request's text, which says when a merge queue runs its CI.
+	Body string `json:"body"`
 	// UpdatedAt moves when the pull request is pushed to, labelled or marked
 	// ready, each of which can start checks.
 	UpdatedAt time.Time `json:"updatedAt"`
@@ -363,6 +365,8 @@ func lookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 	names := make([]string, len(checks))
 	pending, passed := 0, 0
 	var approval Check
+	// A cancelled check on a draft that no merge queue will run again.
+	stalled := ""
 	watch.Checked = watch.Checked || len(checks) > 0
 	for i, check := range checks {
 		names[i] = check.Name
@@ -374,7 +378,10 @@ func lookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 			continue
 		}
 		if check.Bucket == "cancel" && pr.IsDraft {
-			// The queue starts the checks again when it marks the draft ready.
+			// A queue starts the checks again when it marks the draft ready.
+			if !pr.Queued(checks) {
+				stalled = check.Name
+			}
 			continue
 		}
 		switch check.Bucket {
@@ -401,6 +408,10 @@ func lookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 		case "pass":
 			passed++
 		}
+	}
+	// A running check is waited for first, so that its failure still counts.
+	if stalled != "" && pending == 0 {
+		return leaveOpen(pr, fmt.Sprintf("check %q was cancelled, and no merge queue will run it again on this draft. Run it again and mark the pull request ready", stalled)), nil
 	}
 	if (pr.IsDraft || !covered && deferred(checks)) && watch.Hold == "" && pr.ReviewDecision != changesRequested {
 		// GitHub refuses to merge a draft, and the merge queue may defer the
@@ -606,6 +617,14 @@ func finishRun(ctx context.Context, github GitHub, pr PullRequest, watch *Watch,
 		watch.Green = pr.HeadRefOid
 	}
 	return false, nil
+}
+
+// Queued says whether a merge queue runs the checks of this pull request when it
+// marks the draft ready: its text asks for one, in the words the repository's
+// workflow defers on, or its workflows left their tests for later.
+func (pr PullRequest) Queued(checks []Check) bool {
+	return strings.Contains(pr.Body, "<!-- machinist:queue-ci:v1 -->") ||
+		strings.Contains(pr.Body, "<!-- superplane:queue-ci:v1 -->") || deferred(checks)
 }
 
 // deferred says whether CI left its tests for later.

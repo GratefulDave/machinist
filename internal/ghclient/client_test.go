@@ -348,7 +348,7 @@ func TestWatchingAPullRequest(t *testing.T) {
 		t.Fatalf("merged = %v", merged)
 	}
 	want := []string{
-		"pr view 7 --repo owner/repo --json number,url,state,mergeStateStatus,headRefOid,baseRefName,isDraft,updatedAt,reviewDecision,reviews",
+		"pr view 7 --repo owner/repo --json number,url,state,mergeStateStatus,headRefOid,baseRefName,isDraft,body,updatedAt,reviewDecision,reviews",
 		"pr checks 7 --repo owner/repo --json name,bucket,link,workflow",
 		"pr checks 7 --repo owner/repo --json name,bucket,link,workflow",
 		"pr update-branch 7 --repo owner/repo",

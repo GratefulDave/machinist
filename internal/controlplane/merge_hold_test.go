@@ -365,12 +365,16 @@ func TestTheMergeButtonLiftsEveryHold(t *testing.T) {
 	}
 }
 
+// queuedBody is the text of a draft that a merge queue marks ready, which is the
+// only kind of draft whose merge a person can approve.
+const queuedBody = "<!-- machinist:queue-ci:v1 -->"
+
 func TestTheMergeButtonNeverSkipsCI(t *testing.T) {
 	for name, tc := range map[string]struct {
 		view   map[string]any
 		checks []map[string]string
 	}{
-		"draft":    {view(reviewedSHA, "isDraft", true), []map[string]string{{"name": "test", "bucket": "pass"}}},
+		"draft":    {view(reviewedSHA, "isDraft", true, "body", queuedBody), []map[string]string{{"name": "test", "bucket": "pass"}}},
 		"pending":  {view(reviewedSHA), []map[string]string{{"name": "test", "bucket": "pending"}}},
 		"deferred": {view(reviewedSHA), []map[string]string{{"name": "classify", "bucket": "pass"}, {"name": "Deferred / test", "bucket": "skipping"}}},
 	} {
@@ -393,13 +397,35 @@ func TestTheMergeButtonNeverSkipsCI(t *testing.T) {
 	}
 }
 
+// Nothing marks a draft ready that no merge queue has, so approving its merge
+// would wait forever. Merge says so and approves nothing.
+func TestTheMergeButtonRefusesADraftNoQueueHas(t *testing.T) {
+	j := newPRJob(t)
+	j.work(held)
+	j.check()
+	j.github.SetView(7, view(reviewedSHA, "isDraft", true, "body", "An ordinary description."))
+	j.github.SetChecks([]map[string]string{{"name": "test", "bucket": "pass"}})
+	if status, body := j.merge(reviewedSHA); status != http.StatusConflict || !strings.Contains(body, "still a draft") {
+		t.Fatalf("merge = %d: %s", status, body)
+	}
+	j.check()
+	j.wantMerged(false)
+	j.wantView(true, "held: "+confidence, "")
+
+	// Marked ready, it can be approved.
+	j.github.SetView(7, view(reviewedSHA))
+	j.press()
+	j.check()
+	j.wantMerged(true)
+}
+
 func TestAnApprovalCoversOnlyTheCodeThePersonSaw(t *testing.T) {
 	approved := func(t *testing.T) *prJob {
 		j := newPRJob(t)
 		j.github.SetPRText(7, "**Overall: 55% (Low)** — Held for human review\n")
 		j.work(held)
 		j.check()
-		j.github.SetView(7, view(reviewedSHA, "isDraft", true))
+		j.github.SetView(7, view(reviewedSHA, "isDraft", true, "body", queuedBody))
 		j.press()
 		j.check()
 		return j
@@ -485,7 +511,7 @@ func TestTheMergeButtonRefuses(t *testing.T) {
 func TestTheMergeButtonDoesNotLiftAHoldThePersonDidNotSee(t *testing.T) {
 	t.Run("merge confidence", func(t *testing.T) {
 		j := newPRJob(t)
-		j.github.SetView(7, view(reviewedSHA, "isDraft", true))
+		j.github.SetView(7, view(reviewedSHA, "isDraft", true, "body", queuedBody))
 		j.work(clean)
 		seen := j.ticket().MergeState
 		j.rerun()
