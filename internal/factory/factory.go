@@ -123,6 +123,11 @@ func cloneTriggerSpecs(specs []TriggerSpec) []TriggerSpec {
 	return copied
 }
 
+// HasTokenBudget reports whether any step sets max_tokens.
+func (p Preset) HasTokenBudget() bool {
+	return slices.ContainsFunc(p.Steps, func(step runner.Step) bool { return step.MaxTokens > 0 })
+}
+
 // Preset is a straight list of steps. Every job of a preset runs the same
 // steps, in order, in one empty workspace.
 type Preset struct {
@@ -1708,6 +1713,11 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 			maxTokens := step.maxTokens
 			if maxTokens == 0 {
 				maxTokens = done.maxTokens
+			}
+			// A revision_gate step saves its checkpoint only once a review is
+			// pending, so a budget stop before then would lose the job's work.
+			if step.revisionGate && maxTokens > 0 {
+				return nil, fmt.Errorf("%s: step %s: max_tokens is not supported on a revision_gate step; set it on other steps, not on the pipeline", name, step.name)
 			}
 			steps[i] = runner.Step{
 				Name:              step.name,

@@ -146,7 +146,7 @@ func TestDaemonRunsAndReportsResult(t *testing.T) {
 	plane.mu.Lock()
 	token, poll := plane.token, plane.poll
 	plane.mu.Unlock()
-	if token != "Bearer runner-token" || strings.Join(poll.Harnesses, ",") != protocol.StepsHarness || poll.Kind != "local" || poll.Slots != 1 {
+	if token != "Bearer runner-token" || strings.Join(poll.Harnesses, ",") != protocol.StepsHarness+","+protocol.MaxTokensCapability || poll.Kind != "local" || poll.Slots != 1 {
 		t.Fatalf("token = %q, poll = %+v", token, poll)
 	}
 	deadline := time.Now().Add(5 * time.Second)

@@ -16,6 +16,11 @@ func ValidControlFileName(name string) bool { return validControlFileName.MatchS
 // offer it is an older runner that cannot run steps.
 const StepsHarness = "steps"
 
+// MaxTokensCapability is offered beside StepsHarness by a runner that enforces
+// a step's max_tokens. A runner without it would ignore the budget, so it gets
+// no job that sets one.
+const MaxTokensCapability = "max_tokens"
+
 // PollRequest offers the harnesses this runner can run. Kind and Slots say
 // where it runs and how many runs it does at once, for the fleet page.
 type PollRequest struct {

@@ -172,12 +172,22 @@ func (d *Daemon) availableLabels(ctx context.Context) []string {
 	return slices.DeleteFunc(labels, func(label string) bool { return label == "" })
 }
 
+// harnesses is what the runner offers besides the agents it found installed.
+// Only a local runner offers to enforce max_tokens: Docker and Kubernetes steps
+// run the image's machinist, whose version this process cannot see.
+func (d *Daemon) harnesses() []string {
+	if d.config.Kind() != "local" {
+		return d.config.Harnesses()
+	}
+	return append(d.config.Harnesses(), protocol.MaxTokensCapability)
+}
+
 func (d *Daemon) serveSlot(ctx context.Context) {
 	wait := d.pollInterval
 	for ctx.Err() == nil {
 		var request runner.RunRequest
 		poll := protocol.PollRequest{
-			Harnesses: append(d.config.Harnesses(), d.installed...),
+			Harnesses: append(d.harnesses(), d.installed...),
 			Labels:    d.availableLabels(ctx),
 			Probed:    d.installed != nil,
 			Kind:      d.config.Kind(),

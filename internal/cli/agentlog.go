@@ -21,7 +21,7 @@ func newAgentLogCommand(options *commandOptions) *cobra.Command {
 		Args:               cobra.MinimumNArgs(1),
 		DisableFlagParsing: false,
 		RunE: func(command *cobra.Command, args []string) error {
-			budget, err := stepBudget()
+			budget, err := stepBudget(args[0])
 			if err != nil {
 				return err
 			}

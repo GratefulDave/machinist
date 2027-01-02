@@ -176,6 +176,11 @@ retry.
 - Codex and agy report usage only at the end, so a run can overshoot by all it spends.
 - Agents that one step runs at the same time do not see each other's spending until they exit.
 - The budget applies per attempt: a retry of the step starts from zero.
+- A stop at the budget would lose work on Claude Cloud and on a `revision_gate` step. Claude Cloud
+  agents refuse to start under a budget, and a factory that gives a `revision_gate` step one does
+  not load.
+- Only a local runner at this version or later takes a job that sets `max_tokens`; Docker,
+  Kubernetes and older runners leave it queued, waiting for `max_tokens`.
 
 Claude Code can stop background subagents after ten minutes of waiting and still exit
 successfully. For Claude agents, `machinist agent` sets

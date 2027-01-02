@@ -37,37 +37,8 @@ func TestStepStopsAtItsTokenBudget(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			binDir := t.TempDir()
-			invocations := filepath.Join(t.TempDir(), "invocations")
-			writeBin := func(name, body string) {
-				if err := os.WriteFile(filepath.Join(binDir, name), []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			writeBin("machinist", fmt.Sprintf(`exec env MACHINIST_TEST_CLI=1 %q -test.run=^TestMachinistAgentHelper$ -- "$@"`, testBinary))
-			writeBin(name, fmt.Sprintf("echo run >> %q\n%s", invocations, tc.agent))
-			request := runner.RunRequest{
-				RunID: "run_0123456789abcdef01234567", TicketID: "t_1", Preset: "neon", Repository: "owner/repo", Branch: "machinist/t_1",
-				Prompt: "Add feature X.",
-				Files:  map[string]string{"agents/implement.md": "---\nharness: " + name + "\n---\nImplement.\n"},
-				Steps: []runner.Step{
-					{Name: "checkout", Run: "git init -q -b machinist/t_1 . && git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m init"},
-					// The script ignores the agent's failure and tries another.
-					{Name: "implement", Run: "machinist agent implement || true\nmachinist agent implement || true", MaxTokens: 100},
-				},
-				TimeoutMillis: time.Minute.Milliseconds(), GitName: "bot", GitEmail: "bot@example.com",
-			}
-			root := t.TempDir()
-			workspace, err := runner.PrepareWorkspace(runner.WorkspaceOptions{
-				Request: request, Root: root, GitHubToken: "token", Home: filepath.Join(root, "home"),
-				Environment: []string{"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH")},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			started := time.Now()
-			result := runner.RunSteps(t.Context(), request, workspace, t.TempDir())
-			if took := time.Since(started); took > 20*time.Second {
+			result, ran, took := runBudgetedStep(t, testBinary, "harness: "+name, name, tc.agent)
+			if took > 20*time.Second {
 				t.Fatalf("the agent was not killed: the run took %s", took)
 			}
 			want := "step implement: max_tokens budget of 100 reached: the step used 120 tokens"
@@ -80,17 +51,72 @@ func TestStepStopsAtItsTokenBudget(t *testing.T) {
 			if result.Checkpoint == nil || result.Checkpoint.FailedStep != "implement" {
 				t.Fatalf("checkpoint = %+v", result.Checkpoint)
 			}
-			if ran, err := os.ReadFile(invocations); err != nil || string(ran) != "run\n" {
-				t.Fatalf("agent runs = %q, %v; a spent budget starts no more", ran, err)
+			if ran != "run\n" {
+				t.Fatalf("agent runs = %q; a spent budget starts no more", ran)
 			}
 		})
 	}
 }
 
+// A Claude Cloud agent stopped at the budget would lose its session's work, so
+// it does not start under one.
+func TestClaudeCloudAgentDoesNotStartUnderATokenBudget(t *testing.T) {
+	testBinary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, ran, _ := runBudgetedStep(t, testBinary, "harness: claude\ncommand: claude-cloud-stage.sh", "claude-cloud-stage.sh", "exit 0")
+	if result.State != runner.StateFailed || !strings.Contains(result.Error, "max_tokens is not supported on Claude Cloud") || ran != "" {
+		t.Fatalf("state %s, error %q, agent runs %q", result.State, result.Error, ran)
+	}
+	if result.Checkpoint == nil {
+		t.Fatal("the refused step kept no checkpoint")
+	}
+}
+
+// runBudgetedStep runs a step with max_tokens 100 whose script runs the agent
+// twice, ignoring its failures. program is a fake that the agent file names and
+// that runs script. It returns what the fake logged for each start.
+func runBudgetedStep(t *testing.T, testBinary, frontMatter, program, script string) (runner.RunResult, string, time.Duration) {
+	t.Helper()
+	binDir := t.TempDir()
+	invocations := filepath.Join(t.TempDir(), "invocations")
+	writeBin := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(binDir, name), []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeBin("machinist", fmt.Sprintf(`exec env MACHINIST_TEST_CLI=1 %q -test.run=^TestMachinistAgentHelper$ -- "$@"`, testBinary))
+	writeBin(program, fmt.Sprintf("echo run >> %q\n%s", invocations, script))
+	request := runner.RunRequest{
+		RunID: "run_0123456789abcdef01234567", TicketID: "t_1", Preset: "neon", Repository: "owner/repo", Branch: "machinist/t_1",
+		Prompt: "Add feature X.",
+		Files:  map[string]string{"agents/implement.md": "---\n" + frontMatter + "\n---\nImplement.\n"},
+		Steps: []runner.Step{
+			{Name: "checkout", Run: "git init -q -b machinist/t_1 . && git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m init"},
+			// The script ignores the agent's failure and tries another, then fails.
+			{Name: "implement", Run: "machinist agent implement || true\nmachinist agent implement", MaxTokens: 100},
+		},
+		TimeoutMillis: time.Minute.Milliseconds(), GitName: "bot", GitEmail: "bot@example.com",
+	}
+	root := t.TempDir()
+	workspace, err := runner.PrepareWorkspace(runner.WorkspaceOptions{
+		Request: request, Root: root, GitHubToken: "token", Home: filepath.Join(root, "home"),
+		Environment: []string{"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	result := runner.RunSteps(t.Context(), request, workspace, t.TempDir())
+	ran, _ := os.ReadFile(invocations)
+	return result, string(ran), time.Since(started)
+}
+
 func TestStepBudgetRefusesAnUnreadableValue(t *testing.T) {
 	for _, value := range []string{"lots", "0", "-1"} {
 		t.Setenv("MACHINIST_MAX_TOKENS", value)
-		if budget, err := stepBudget(); err == nil {
+		if budget, err := stepBudget("claude"); err == nil {
 			t.Errorf("%q gave budget %d", value, budget.Max)
 		}
 	}

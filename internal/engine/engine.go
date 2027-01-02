@@ -532,6 +532,9 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 		if !HasAll(labels, EffectiveRunsOn(preset, ticket.RunsOn)) {
 			return false
 		}
+		if preset.HasTokenBudget() && !slices.Contains(harnesses, protocol.MaxTokensCapability) {
+			return false
+		}
 		if !probed || preset.ValidateOverride(ticket.Harness, ticket.Model) != nil {
 			return true
 		}

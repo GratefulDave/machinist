@@ -35,7 +35,7 @@ func newAgentCommand(options *commandOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			budget, err := stepBudget()
+			budget, err := stepBudget(agent.Program)
 			if err != nil {
 				return err
 			}
@@ -75,10 +75,10 @@ func newAgentCommand(options *commandOptions) *cobra.Command {
 	}
 }
 
-// stepBudget is the step's max_tokens budget, which the runner passes in the
-// environment. One that cannot be read stops the agent rather than lifting
-// the limit.
-func stepBudget() (harness.Budget, error) {
+// stepBudget is the step's max_tokens budget for program, which the runner
+// passes in the environment. One that cannot be read or kept stops the agent
+// rather than lifting the limit.
+func stepBudget(program string) (harness.Budget, error) {
 	value := os.Getenv(harness.MaxTokensEnv)
 	if value == "" {
 		return harness.Budget{}, nil
@@ -86,6 +86,11 @@ func stepBudget() (harness.Budget, error) {
 	limit, err := strconv.ParseInt(value, 10, 64)
 	if err != nil || limit <= 0 {
 		return harness.Budget{}, fmt.Errorf("%s must be a positive number of tokens, not %q", harness.MaxTokensEnv, value)
+	}
+	// The cloud launcher fetches the session's work only when Claude exits
+	// successfully, so killing it at the budget would lose that work.
+	if strings.HasPrefix(filepath.Base(program), "claude-cloud-") {
+		return harness.Budget{}, errors.New("max_tokens is not supported on Claude Cloud, where a stop at the budget would lose the session's work; remove max_tokens from this step")
 	}
 	return harness.Budget{Max: limit, Kill: runner.KillProcessTree}, nil
 }

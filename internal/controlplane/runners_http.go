@@ -62,6 +62,10 @@ func (s *Server) listRunners(w http.ResponseWriter, r *http.Request, _ string) {
 		}
 		queue.Blocked = s.blocked(runners, specs)
 	}
+	// The fleet page lists harnesses, and enforcing max_tokens is not one.
+	for index := range runners {
+		runners[index].Harnesses = slices.DeleteFunc(runners[index].Harnesses, func(name string) bool { return name == protocol.MaxTokensCapability })
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"runners": runners, "queue": queue})
 }
 
@@ -116,6 +120,14 @@ func waitingForFrom(loaded *factory.Factory, online []tickets.Runner, presetName
 	preset, ok := loaded.Preset(presetName)
 	if !ok {
 		return nil, nil
+	}
+	if preset.HasTokenBudget() && len(online) > 0 {
+		online = slices.DeleteFunc(slices.Clone(online), func(runner tickets.Runner) bool {
+			return !slices.Contains(runner.Harnesses, protocol.MaxTokensCapability)
+		})
+		if len(online) == 0 {
+			return []string{protocol.MaxTokensCapability}, nil
+		}
 	}
 	needsHarnesses := loaded.Needs(preset.WithOverride(harnessName, model))
 	needsLabels := engine.EffectiveRunsOn(preset, ticketRunsOn)
