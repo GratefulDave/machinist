@@ -400,6 +400,11 @@ Load-time placement rules (checked after `extends` expansion):
 - A gate cannot be the **last** step of a pipeline.
 - If the pipeline has a `checkout` step, every gate must appear **after** `checkout`.
 
+A command step can also pause the job to ask its owner a question: when it fails and has written
+`$MACHINIST_DIR/owner-question.md`, the job waits as at a gate, with the question as the gate
+details. **Approve** runs the same step again, and the reason you give is the answer it reads;
+**Deny** cancels the job. A scheduled job cannot wait, so it fails with the question instead.
+
 How pause and resume work:
 
 1. **Checkpoint and pause:** When a runner reaches a `gate` step, it reads any configured

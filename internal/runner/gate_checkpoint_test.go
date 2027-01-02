@@ -11,6 +11,28 @@ import (
 	"github.com/owainlewis/machinist/internal/protocol"
 )
 
+func TestFailedStepThatAsksItsOwnerWaitsAndRunsAgain(t *testing.T) {
+	bare := initBareRemote(t)
+	steps := func(implement string) []Step {
+		return []Step{{Name: "checkout", Run: checkoutScript(bare)}, {Name: "implement", Run: implement}}
+	}
+	asked, _ := run(t, stepsRequest(steps(`
+echo saved > draft.txt
+printf 'May I edit the CI workflow?\n' > "$MACHINIST_DIR/owner-question.md"
+exit 1
+`)...))
+	if asked.State != StateWaiting || asked.GateStep != "implement" || asked.GateDetails != "May I edit the CI workflow?" ||
+		asked.Checkpoint == nil || asked.Stages[1].State != protocol.StageWaiting {
+		t.Fatalf("asked = %+v", asked)
+	}
+
+	again := stepsRequest(steps(`grep -q saved draft.txt && test ! -e "$MACHINIST_DIR/owner-question.md"; exit 1`)...)
+	again.ResumeFromStep, again.Checkpoint = "implement", asked.Checkpoint
+	if res, _ := run(t, again); res.State != StateFailed || res.GateStep != "" {
+		t.Fatalf("a failure without a new question = %+v", res)
+	}
+}
+
 func TestGateSavesCheckpointWithDetailsAndResumesOnFreshWorkspace(t *testing.T) {
 	bare := initBareRemote(t)
 	req1 := stepsRequest(

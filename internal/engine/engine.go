@@ -914,7 +914,10 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 		} else if !revisionGate && loadedTicket.Automation() && (gate == nil || gate.TimeoutMillis <= 0) {
 			automationNoTimeout = true
 			runStatus = tickets.RunFailed
-			checkpoint = nil
+			// A command step's question leaves work worth keeping; a gate does not.
+			if gate != nil {
+				checkpoint = nil
+			}
 		} else if !revisionGate {
 			remainingTimeoutMillis = e.remainingBudgetMillisFor(loadedRun, loadedTicket)
 		}
@@ -983,10 +986,11 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 	ticket, transitioned, err := e.completeRunWithResult(ctx, tickets.RunCompletion{RunID: runID, Status: runStatus, Report: runReport, Tokens: completion.Tokens, Cost: completion.Cost, Stages: completion.Stages, Patch: completion.Patch, Confidence: confidence, FailedStep: failedStep, Checkpoint: checkpoint}, func(ticket tickets.Ticket, status string) tickets.Transition {
 		enqueuedTriggers = 0
 		if automationNoTimeout {
-			return tickets.Transition{
-				State:   tickets.StateFailed,
-				Message: fmt.Sprintf("Gate %q has no timeout and cannot pause an automated job.", gateStepName),
+			message := fmt.Sprintf("Gate %q has no timeout and cannot pause an automated job.", gateStepName)
+			if gate == nil && completion.GateDetails != "" {
+				message += " It asked: " + completion.GateDetails
 			}
+			return tickets.Transition{State: tickets.StateFailed, Message: message}
 		}
 		transition := decide(status, report, reason, pr)
 		if transition.State == tickets.StateWaiting {
@@ -1010,6 +1014,10 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 					timeoutAt := now.Add(time.Duration(gate.TimeoutMillis) * time.Millisecond)
 					gateInfo.TimeoutAt = &timeoutAt
 				}
+			} else {
+				// A command step asks its owner. The question is agent output, so it
+				// stays in the details, which the webhook and the issue never get.
+				gateInfo.Message = fmt.Sprintf("Step %q has a question. Approve with your answer to run it again.", gateStepName)
 			}
 			transition.Gate = gateInfo
 		}

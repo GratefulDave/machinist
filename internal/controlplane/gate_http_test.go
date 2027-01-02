@@ -575,6 +575,7 @@ steps:
 	tUpdated := pauseFeature("reload-updated")
 	tDeletedStep := pauseFeature("reload-deleted-step")
 	tDeletedPreset := pauseFeature("reload-deleted-preset")
+	asked := pauseFeature("reload-command-step")
 
 	// Reload 1: keep gate step "approve-spec", rename following step to "build".
 	writePreset("feature", `description: Feature with updated next step
@@ -606,6 +607,29 @@ steps:
 	}
 	if resumed.ResumeFromStep != "build" {
 		t.Fatalf("ResumeFromStep = %q, want build", resumed.ResumeFromStep)
+	}
+
+	// A command step that paused to ask its owner runs again on approval.
+	writePreset("feature", `description: The paused step runs a command
+steps:
+  - name: checkout
+    run: true
+  - name: approve-spec
+    run: true
+`)
+	if _, err := srv.Reload(t.Context()); err != nil {
+		t.Fatalf("reload command step: %v", err)
+	}
+	resp, body = f.call(t, http.MethodPost, "/api/v1/tickets/"+asked.ID+"/approve", f.token, map[string]string{"reason": "yes"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("approve a question = %d: %s", resp.StatusCode, body)
+	}
+	if err := srv.engine.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	resumed, err = srv.engine.Assign(t.Context(), "runner-2", []string{protocol.StepsHarness}, nil, false)
+	if err != nil || resumed == nil || resumed.ResumeFromStep != "approve-spec" || !strings.Contains(resumed.Prompt, ": yes") {
+		t.Fatalf("resumed = %+v, err = %v", resumed, err)
 	}
 
 	// Reload 2: remove the gate step "approve-spec" from preset "feature".

@@ -542,6 +542,31 @@ func TestCompleteGatePopulatesMetadataAndFreesRunner(t *testing.T) {
 	}
 }
 
+func TestCommandStepQuestionBecomesTheGateMessage(t *testing.T) {
+	e := newEngine(t)
+	e.Factory = &factory.Factory{Presets: map[string]factory.Preset{"default": {
+		Name: "default", Timeout: time.Hour,
+		Steps: []runner.Step{{Name: "checkout", Run: "checkout.sh"}, {Name: "implement", Run: "implement.sh"}},
+	}}}
+	ticket := newTicket(t, e, "api")
+	req := assignRun(t, e)
+	if err := e.Complete(t.Context(), req.RunID, protocol.Completion{
+		State: tickets.RunWaiting, GateStep: "implement", GateDetails: "May I edit the CI workflow?",
+		Checkpoint: &protocol.Checkpoint{FailedStep: "implement", HeadSHA: "2222222222222222222222222222222222222222"},
+	}); err != nil {
+		t.Fatalf("Complete(RunWaiting): %v", err)
+	}
+	got, err := e.Store.Ticket(t.Context(), ticket.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != tickets.StateWaiting || got.Gate == nil || got.Gate.Step != "implement" ||
+		got.Gate.Message != `Step "implement" has a question. Approve with your answer to run it again.` ||
+		got.Gate.Details != "May I edit the CI workflow?" || got.Gate.TimeoutAt != nil {
+		t.Fatalf("ticket = %+v, gate = %+v", got, got.Gate)
+	}
+}
+
 func TestAutomationGateRequiresTimeout(t *testing.T) {
 	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
 

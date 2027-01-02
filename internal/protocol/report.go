@@ -39,6 +39,8 @@ const (
 	RevisionGateMessage           = "Review findings remain after two rounds."
 	RevisionConfidenceGateMessage = "Merge confidence is 55% (low): a critical risk axis needs a human decision."
 	ReviewRoundsFile              = "review-rounds.json"
+	// OwnerQuestionFile pauses a job when the step that left it fails.
+	OwnerQuestionFile = "owner-question.md"
 )
 
 func (r Report) Validate() error {

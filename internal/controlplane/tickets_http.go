@@ -873,8 +873,10 @@ func (s *Server) approveGate(ctx context.Context, id, by, reason string, expecte
 		if !preset.Steps[gateIdx].RevisionGate {
 			return tickets.Ticket{}, fmt.Errorf("%w: step %q in pipeline %q is no longer a revision gate; cancel this job instead", errGateUnresumable, gateStep, existing.Agent)
 		}
-	} else {
-		if preset.Steps[gateIdx].Gate == nil {
+	} else if step := preset.Steps[gateIdx]; step.Gate != nil || step.Run == "" {
+		// A command step that paused asked its owner a question, and runs
+		// again with the answer. An approval gate resumes after itself.
+		if step.Gate == nil {
 			return tickets.Ticket{}, fmt.Errorf("%w: step %q in pipeline %q is no longer a gate; cancel this job instead", errGateUnresumable, gateStep, existing.Agent)
 		}
 		if gateIdx+1 >= len(preset.Steps) {
