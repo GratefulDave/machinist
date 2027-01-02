@@ -60,7 +60,23 @@ func (s *Server) listRunners(w http.ResponseWriter, r *http.Request, _ string) {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
-		queue.Blocked = s.blocked(runners, specs)
+		autoRows, err := s.store.AutoStageOverrides(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		var autoOverrides []factory.AutoStageOverride
+		for _, row := range autoRows {
+			autoOverrides = append(autoOverrides, factory.AutoStageOverride{
+				Mode:      row.Mode,
+				Stage:     row.Stage,
+				Harness:   row.Harness,
+				Transport: row.Transport,
+				Model:     row.Model,
+				Effort:    row.Effort,
+			})
+		}
+		queue.Blocked = s.blocked(runners, specs, autoOverrides...)
 	}
 	// The fleet page lists harnesses, and these capabilities are not.
 	for index := range runners {
@@ -74,11 +90,11 @@ func (s *Server) listRunners(w http.ResponseWriter, r *http.Request, _ string) {
 // blocked groups the queued runs that no online runner can take by the
 // harnesses and host labels they wait for. specs counts the queued runs by
 // preset and ticket-level overrides.
-func (s *Server) blocked(runners []tickets.Runner, specs []tickets.QueuedSpec) []tickets.HarnessWait {
+func (s *Server) blocked(runners []tickets.Runner, specs []tickets.QueuedSpec, autoOverrides ...factory.AutoStageOverride) []tickets.HarnessWait {
 	online := s.onlineRunners(runners)
 	byMissing := map[string]*tickets.HarnessWait{}
 	for _, spec := range specs {
-		missingH, missingL := waitingForFrom(s.state().factory, online, spec.Preset, spec.Harness, spec.Model, spec.RunsOn, spec.Offer)
+		missingH, missingL := waitingForFrom(s.state().factory, online, spec.Preset, spec.Harness, spec.Model, spec.RunsOn, spec.Offer, autoOverrides...)
 		if len(missingH) == 0 && len(missingL) == 0 {
 			continue
 		}
@@ -116,7 +132,7 @@ func (s *Server) onlineRunners(runners []tickets.Runner) []tickets.Runner {
 // empty when an online runner can take one, when no runner is online, or when
 // the preset is gone, since such a job is claimed only to fail. offer is what the
 // queued run asks a runner to offer, when that is more than StepsHarness.
-func waitingForFrom(loaded *factory.Factory, online []tickets.Runner, presetName, harnessName, model string, ticketRunsOn []string, offer string) (missingH, missingL []string) {
+func waitingForFrom(loaded *factory.Factory, online []tickets.Runner, presetName, harnessName, model string, ticketRunsOn []string, offer string, autoOverrides ...factory.AutoStageOverride) (missingH, missingL []string) {
 	if loaded == nil {
 		return nil, nil
 	}
@@ -124,8 +140,9 @@ func waitingForFrom(loaded *factory.Factory, online []tickets.Runner, presetName
 	if !ok {
 		return nil, nil
 	}
+	effPreset, _, effNeeds := loaded.ApplyAutoOverrides(preset, autoOverrides)
 	var capabilities []string
-	if preset.HasTokenBudget() {
+	if effPreset.HasTokenBudget() {
 		capabilities = append(capabilities, protocol.MaxTokensCapability)
 	}
 	if offer == protocol.TestAmendmentCapability {
@@ -139,8 +156,11 @@ func waitingForFrom(loaded *factory.Factory, online []tickets.Runner, presetName
 			return capabilities, nil
 		}
 	}
-	needsHarnesses := loaded.Needs(preset.WithOverride(harnessName, model))
-	needsLabels := engine.EffectiveRunsOn(preset, ticketRunsOn)
+	needsHarnesses := effNeeds
+	if harnessName != "" || model != "" {
+		needsHarnesses = loaded.Needs(effPreset.WithOverride(harnessName, model))
+	}
+	needsLabels := engine.EffectiveRunsOn(effPreset, ticketRunsOn)
 	return missingRequirements(online, needsHarnesses, needsLabels)
 }
 

@@ -14,6 +14,9 @@ func (Omp) Command(request Request) ([]string, string) {
 	if request.Model != "" {
 		args = append(args, "--model", request.Model)
 	}
+	if request.Effort != "" {
+		args = append(args, "--thinking", request.Effort)
+	}
 	return append(args, "--", request.Prompt), ""
 }
 

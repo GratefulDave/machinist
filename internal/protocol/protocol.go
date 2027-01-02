@@ -296,6 +296,10 @@ type Agent struct {
 	Name    string `json:"name"`
 	Harness string `json:"harness"`
 	Model   string `json:"model,omitempty"`
+	// Effort is the requested reasoning effort level, when set.
+	Effort string `json:"effort,omitempty"`
+	// Transport selects vm vs local execution for harnesses that support both.
+	Transport string `json:"transport,omitempty"`
 	// ModelSource says where Model came from: ModelReported, ModelFromSettings,
 	// or empty for the model Machinist asked for.
 	ModelSource string `json:"model_source,omitempty"`

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -35,7 +36,7 @@ func newAgentCommand(options *commandOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			budget, err := stepBudget(agent.Program)
+			budget, err := agentBudget(agent)
 			if err != nil {
 				return err
 			}
@@ -45,8 +46,32 @@ func newAgentCommand(options *commandOptions) *cobra.Command {
 				_ = os.Remove(agent.LogFile)
 			}
 			argv, stdin := agent.Command(system, task)
+			if agent.IsClaudeCloud() {
+				useProgram := false
+				if agent.Program != "" {
+					if agent.Program != harness.CloudStageScript {
+						useProgram = true
+					} else if _, statErr := os.Stat(filepath.Join(control, "scripts", harness.CloudStageScript)); statErr == nil {
+						useProgram = true
+					} else if _, lookErr := exec.LookPath(agent.Program); lookErr == nil {
+						useProgram = true
+					}
+				}
+				if !useProgram {
+					launcher := strings.TrimSpace(os.Getenv(runner.CloudLauncherEnv))
+					if launcher == "" {
+						return fmt.Errorf("agent %s requires Claude VM launcher (%s is not set)", agent.Name, runner.CloudLauncherEnv)
+					}
+					argv, stdin = (harness.Claude{}).CloudCommand(launcher, harness.Request{
+						System: system,
+						Prompt: task,
+						Model:  agent.Model,
+						Effort: agent.Effort,
+					})
+				}
+			}
 			usagePath := filepath.Join(control, harness.UsageFile)
-			harness.RecordAgent(usagePath, protocol.Agent{Name: agent.Name, Harness: agent.Harness, Model: agent.Model, Command: agent.Program})
+			harness.RecordAgent(usagePath, protocol.Agent{Name: agent.Name, Harness: agent.Harness, Model: agent.Model, Effort: agent.Effort, Transport: agent.Transport, Command: agent.Program})
 			// Claude can stop background work after ten minutes and still exit
 			// successfully. Leave the deadline to the runner unless overridden.
 			env := []string{"MACHINIST_AGENT=" + agent.Name}
@@ -63,7 +88,7 @@ func newAgentCommand(options *commandOptions) *cobra.Command {
 				return fmt.Errorf("agent %s: %w", agent.Name, err)
 			}
 			if code != 0 {
-				if code == runner.CloudUnavailableExitCode && agent.Harness == "claude" && agent.Program == "claude-cloud-stage.sh" && os.Getenv(runner.CloudLauncherEnv) != "" {
+				if code == runner.CloudUnavailableExitCode && agent.IsClaudeCloud() && os.Getenv(runner.CloudLauncherEnv) != "" {
 					if err := os.WriteFile(filepath.Join(control, runner.CloudUnavailableFile), nil, 0o600); err != nil {
 						return fmt.Errorf("mark Claude cloud stage unavailable: %w", err)
 					}
@@ -73,6 +98,15 @@ func newAgentCommand(options *commandOptions) *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// agentBudget enforces max_tokens for an agent, also refusing Claude VM
+// execution selected via transport: vm without a claude-cloud-* wrapper.
+func agentBudget(agent harness.Agent) (harness.Budget, error) {
+	if os.Getenv(harness.MaxTokensEnv) != "" && agent.IsClaudeCloud() {
+		return harness.Budget{}, harness.ErrCloudBudget
+	}
+	return stepBudget(agent.Program)
 }
 
 // stepBudget is the step's max_tokens budget for program, which the runner
@@ -105,7 +139,12 @@ func agentTurn(control, name string) (system, task string, agent harness.Agent, 
 	if err != nil {
 		return "", "", harness.Agent{}, fmt.Errorf("agents/%s.md: %w", name, err)
 	}
-	agent, err = agent.Override(strings.TrimSpace(os.Getenv("MACHINIST_HARNESS")), strings.TrimSpace(os.Getenv("MACHINIST_MODEL")))
+	agent, err = agent.OverrideWithOptions(
+		strings.TrimSpace(os.Getenv("MACHINIST_HARNESS")),
+		strings.TrimSpace(os.Getenv("MACHINIST_TRANSPORT")),
+		strings.TrimSpace(os.Getenv("MACHINIST_MODEL")),
+		strings.TrimSpace(os.Getenv("MACHINIST_EFFORT")),
+	)
 	if err != nil {
 		return "", "", harness.Agent{}, fmt.Errorf("MACHINIST_HARNESS: %w", err)
 	}

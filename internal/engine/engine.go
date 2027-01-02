@@ -500,6 +500,32 @@ func EffectiveRunsOn(preset factory.Preset, ticketRunsOn []string) []string {
 	return combined
 }
 
+// autoOverridesFromStore loads DB-backed Auto mode stage overrides.
+func autoOverridesFromStore(ctx context.Context, store *tickets.Store) ([]factory.AutoStageOverride, error) {
+	if store == nil {
+		return nil, nil
+	}
+	rows, err := store.AutoStageOverrides(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	out := make([]factory.AutoStageOverride, len(rows))
+	for i, r := range rows {
+		out[i] = factory.AutoStageOverride{
+			Mode:      r.Mode,
+			Stage:     r.Stage,
+			Harness:   r.Harness,
+			Transport: r.Transport,
+			Model:     r.Model,
+			Effort:    r.Effort,
+		}
+	}
+	return out, nil
+}
+
 // Assign gives the oldest queued run for these harnesses and labels to a runner.
 // It returns nil when there is no work.
 //
@@ -512,6 +538,10 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 		return nil, nil
 	}
 	defer finish()
+	autoOverrides, err := autoOverridesFromStore(ctx, e.Store)
+	if err != nil {
+		return nil, err
+	}
 	e.mu.RLock()
 	current := e.snapshotLocked()
 	pinned := maps.Clone(e.pinned)
@@ -529,16 +559,20 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 		if !ok {
 			return true
 		}
-		if !HasAll(labels, EffectiveRunsOn(preset, ticket.RunsOn)) {
+		effPreset, _, effNeeds := cfg.factory.ApplyAutoOverrides(preset, autoOverrides)
+		if !HasAll(labels, EffectiveRunsOn(effPreset, ticket.RunsOn)) {
 			return false
 		}
-		if preset.HasTokenBudget() && !slices.Contains(harnesses, protocol.MaxTokensCapability) {
+		if effPreset.HasTokenBudget() && !slices.Contains(harnesses, protocol.MaxTokensCapability) {
 			return false
 		}
-		if !probed || preset.ValidateOverride(ticket.Harness, ticket.Model) != nil {
+		if !probed || effPreset.ValidateOverride(ticket.Harness, ticket.Model) != nil {
 			return true
 		}
-		return HasAll(harnesses, cfg.factory.Needs(preset.WithOverride(ticket.Harness, ticket.Model)))
+		if ticket.Harness == "" && ticket.Model == "" {
+			return HasAll(harnesses, effNeeds)
+		}
+		return HasAll(harnesses, cfg.factory.Needs(effPreset.WithOverride(ticket.Harness, ticket.Model)))
 	}
 	claim, err := e.Store.ClaimRun(ctx, runnerName, harnesses, e.now().Add(LeaseDuration), accept)
 	if err != nil {
@@ -622,7 +656,8 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 			})
 		}
 	}
-	preset = preset.WithOverride(claim.Ticket.Harness, claim.Ticket.Model)
+	effPreset, effFiles, _ := cfg.factory.ApplyAutoOverrides(preset, autoOverrides)
+	preset = effPreset.WithOverride(claim.Ticket.Harness, claim.Ticket.Model)
 	steps := make([]runner.Step, len(preset.Steps))
 	for index, step := range preset.Steps {
 		steps[index] = preset.EffectiveStep(step)
@@ -691,7 +726,7 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 		Vars:                 vars,
 		Inputs:               inputs,
 		Prompt:               tickets.RenderLog(claim.Entries),
-		Files:                cfg.factory.Files,
+		Files:                effFiles,
 		Steps:                steps,
 		TimeoutMillis:        timeoutMillis,
 		GitName:              gitName,

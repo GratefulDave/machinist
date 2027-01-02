@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -23,6 +24,10 @@ type Agent struct {
 	Harness string
 	// Model is the model to ask for. Empty means the harness's default.
 	Model string
+	// Effort is the reasoning effort level to ask for. Empty means default.
+	Effort string
+	// Transport selects vm vs local execution for harnesses that support both.
+	Transport string
 	// Program replaces the harness's program, such as a full path. The
 	// arguments stay the harness's own. Its key in the file is command.
 	Program string
@@ -33,6 +38,12 @@ type Agent struct {
 	// LogFile is set by the caller, not the agent file, for a harness that
 	// writes a log.
 	LogFile string
+}
+
+// IsClaudeCloud reports whether the agent runs on Claude Cloud (VM) via either
+// an explicit transport: vm setting or a claude-cloud-* wrapper command.
+func (a Agent) IsClaudeCloud() bool {
+	return a.Harness == "claude" && (a.Transport == TransportVM || (a.Transport == "" && CloudProgram(a.Program)))
 }
 
 // AgentDefaults provides optional fallback harness and model settings for
@@ -103,6 +114,8 @@ func ParseAgentWithDefaults(name, body string, defaults AgentDefaults) (Agent, e
 	var settings struct {
 		Harness      string    `yaml:"harness"`
 		Model        string    `yaml:"model"`
+		Effort       string    `yaml:"effort"`
+		Transport    string    `yaml:"transport"`
 		Command      string    `yaml:"command"`
 		CodexSandbox yaml.Node `yaml:"codex_sandbox"`
 	}
@@ -122,6 +135,12 @@ func ParseAgentWithDefaults(name, body string, defaults AgentDefaults) (Agent, e
 	if _, ok := Find(effHarness); !ok {
 		return Agent{}, fmt.Errorf("harness must be one of %s, not %q", strings.Join(Names(), ", "), effHarness)
 	}
+	if err := ValidateEffort(settings.Effort); err != nil {
+		return Agent{}, err
+	}
+	if err := ValidateTransport(effHarness, settings.Transport); err != nil {
+		return Agent{}, err
+	}
 	var sandbox string
 	if settings.CodexSandbox.Kind != 0 {
 		if settings.CodexSandbox.Kind != yaml.ScalarNode || settings.CodexSandbox.Tag != "!!str" || settings.CodexSandbox.Value != codexWorkspaceWrite {
@@ -139,7 +158,7 @@ func ParseAgentWithDefaults(name, body string, defaults AgentDefaults) (Agent, e
 		}
 		return Agent{}, errors.New("the agent prompt is empty")
 	}
-	return Agent{Name: name, Harness: effHarness, Model: effModel, Program: settings.Command, CodexSandbox: sandbox, Prompt: trimmedPrompt}, nil
+	return Agent{Name: name, Harness: effHarness, Model: effModel, Effort: settings.Effort, Transport: settings.Transport, Program: settings.Command, CodexSandbox: sandbox, Prompt: trimmedPrompt}, nil
 }
 
 // Render serializes a back into YAML front matter and prompt markdown that
@@ -147,6 +166,12 @@ func ParseAgentWithDefaults(name, body string, defaults AgentDefaults) (Agent, e
 func (a Agent) Render() (string, error) {
 	if _, ok := Find(a.Harness); !ok {
 		return "", fmt.Errorf("harness must be one of %s, not %q", strings.Join(Names(), ", "), a.Harness)
+	}
+	if err := ValidateEffort(a.Effort); err != nil {
+		return "", err
+	}
+	if err := ValidateTransport(a.Harness, a.Transport); err != nil {
+		return "", err
 	}
 	if a.CodexSandbox != "" && (a.Harness != "codex" || a.CodexSandbox != codexWorkspaceWrite) {
 		return "", errors.New("codex_sandbox requires the codex harness and workspace-write")
@@ -158,11 +183,15 @@ func (a Agent) Render() (string, error) {
 	front, err := yaml.Marshal(struct {
 		Harness      string `yaml:"harness"`
 		Model        string `yaml:"model,omitempty"`
+		Effort       string `yaml:"effort,omitempty"`
+		Transport    string `yaml:"transport,omitempty"`
 		Command      string `yaml:"command,omitempty"`
 		CodexSandbox string `yaml:"codex_sandbox,omitempty"`
 	}{
 		Harness:      a.Harness,
 		Model:        a.Model,
+		Effort:       a.Effort,
+		Transport:    a.Transport,
 		Command:      a.Program,
 		CodexSandbox: a.CodexSandbox,
 	})
@@ -193,6 +222,15 @@ func MergeOverride(baseHarness, baseModel, overHarness, overModel string) (strin
 // different harness clears the agent file's model and custom command unless
 // model is also given.
 func (a Agent) Override(harnessName, model string) (Agent, error) {
+	return a.OverrideWithOptions(harnessName, "", model, "")
+}
+
+// OverrideWithOptions returns a copy of the agent with harness, transport,
+// model, and/or effort replaced. Non-empty fields override the base agent.
+func (a Agent) OverrideWithOptions(harnessName, transport, model, effort string) (Agent, error) {
+	if err := ValidateEffort(effort); err != nil {
+		return Agent{}, err
+	}
 	if harnessName != "" {
 		if _, ok := Find(harnessName); !ok {
 			return Agent{}, fmt.Errorf("harness must be one of %s, not %q", strings.Join(Names(), ", "), harnessName)
@@ -204,19 +242,78 @@ func (a Agent) Override(harnessName, model string) (Agent, error) {
 			a.Harness = harnessName
 			a.Model = ""
 			a.Program = ""
+			a.Transport = ""
+			a.Effort = ""
+		}
+	}
+	if transport != "" {
+		if err := ValidateTransport(a.Harness, transport); err != nil {
+			return Agent{}, err
+		}
+		a.Transport = transport
+		if a.Harness == "claude" && transport == TransportLocal && CloudProgram(a.Program) {
+			a.Program = ""
+		}
+		if a.Harness == "claude" && transport == TransportVM && a.Program != "" && !CloudProgram(a.Program) {
+			a.Program = ""
 		}
 	}
 	if model != "" {
+		if a.Model != model && isModelWrapperProgram(a.Program) {
+			a.Program = ""
+		}
 		a.Model = model
 	}
+	if effort != "" {
+		if a.Effort != effort && isModelWrapperProgram(a.Program) {
+			// Preserve the wrapper's implied omp harness/model before dropping
+			// the wrapper so effort-only overrides do not run bare pi/omp.
+			if h, m := impliedWrapperModel(a.Program); h != "" && a.Model == "" {
+				a.Harness = h
+				a.Model = m
+			}
+			a.Program = ""
+		}
+		a.Effort = effort
+	}
 	return a, nil
+}
+
+// isModelWrapperProgram reports whether program is a shell wrapper that pins a
+// model/profile (such as omp-luna.sh or classify-omp.sh) rather than a plain
+// harness binary path (such as /opt/claude).
+func isModelWrapperProgram(program string) bool {
+	base := filepath.Base(program)
+	if base == "classify-omp.sh" {
+		return true
+	}
+	return strings.HasPrefix(base, "omp-") && strings.HasSuffix(base, ".sh")
+}
+
+func impliedWrapperModel(program string) (harnessName, model string) {
+	switch filepath.Base(program) {
+	case "classify-omp.sh", "omp-luna.sh":
+		return "omp", "openai-codex/gpt-6-luna"
+	case "omp-terra.sh":
+		return "omp", "openai-codex/gpt-6.1-terra"
+	case "omp-sol.sh":
+		return "omp", "openai-codex/gpt-6.2-sol"
+	case "omp-astra.sh":
+		return "omp", "openai-codex/gpt-6.3-astra"
+	case "omp-grok.sh":
+		return "omp", "grok"
+	case "omp-deepseek.sh":
+		return "omp", "deepseek"
+	default:
+		return "", ""
+	}
 }
 
 // Command builds the agent's argv and stdin for one turn.
 func (a Agent) Command(system, prompt string) ([]string, string) {
 	found, _ := Find(a.Harness)
-	args, stdin := found.Command(Request{System: system, Prompt: prompt, Model: a.Model, LogFile: a.LogFile, CodexWorkspaceWrite: a.CodexSandbox == codexWorkspaceWrite})
-	if a.Program != "" {
+	args, stdin := found.Command(Request{System: system, Prompt: prompt, Model: a.Model, Effort: a.Effort, LogFile: a.LogFile, CodexWorkspaceWrite: a.CodexSandbox == codexWorkspaceWrite})
+	if a.Program != "" && !(a.Harness == "claude" && a.Transport == TransportLocal && CloudProgram(a.Program)) {
 		args[0] = a.Program
 	}
 	return args, stdin

@@ -11,6 +11,9 @@ import (
 // MaxTokensEnv carries a step's max_tokens budget to the agents it runs.
 const MaxTokensEnv = "MACHINIST_MAX_TOKENS"
 
+// CloudStageScript is the default wrapper script for Claude VM execution.
+const CloudStageScript = "claude-cloud-stage.sh"
+
 // Budget limits the tokens one step's agents may spend together. The zero
 // value is no limit.
 type Budget struct {

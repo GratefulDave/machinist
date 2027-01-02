@@ -23,10 +23,11 @@ export const settingsPages = [
   ["tokens", "Tokens"],
   ["team", "Team"],
   ["factory", "Factory"],
+  ["auto", "Auto modes"],
   ["account", "My Account"],
 ];
 
-const adminOnlySettings = new Set(["overview", "projects", "github", "linear", "tokens", "team"]);
+const adminOnlySettings = new Set(["overview", "projects", "github", "linear", "tokens", "team", "auto"]);
 
 // visibleSettingsPages filters Settings tabs by RBAC role.
 export function visibleSettingsPages(role = "admin") {
@@ -404,4 +405,192 @@ export function groupAgents(agents = []) {
     unused: unusedGroups,
     hasShared: false,
   };
+}
+
+// --- Auto classifier mode settings helpers ---
+
+const autoProviderDisplay = {
+  anthropic: "Anthropic",
+  google: "Google",
+  openai: "OpenAI",
+  xai: "xAI",
+  deepseek: "DeepSeek",
+};
+
+const autoRoleLabels = {
+  triage: "Triage classifier",
+  test_author: "Test author",
+  builder: "Builder",
+  reviewer: "Reviewer",
+  reviser: "Reviser",
+  confidence: "Confidence",
+};
+
+export function autoRoleLabel(role = "") {
+  return autoRoleLabels[role] || role;
+}
+
+export function autoModeLabel(mode) {
+  if (!mode) return "";
+  if (mode.kind === "triage") return "Triage classifier";
+  const name = String(mode.mode || "");
+  return name ? name.charAt(0).toUpperCase() + name.slice(1) : "";
+}
+
+export function autoHarnessValue(harness = "", transport = "") {
+  if (harness === "claude") {
+    return transport === "vm" ? "claude:vm" : "claude:local";
+  }
+  return harness || "";
+}
+
+export function parseAutoHarnessValue(value = "") {
+  if (value === "claude:vm") return { harness: "claude", transport: "vm" };
+  if (value === "claude:local") return { harness: "claude", transport: "local" };
+  return { harness: String(value || ""), transport: "" };
+}
+
+export function autoModelOptions(options, harness = "", currentModel = "", defaultModel = "") {
+  const listed = options?.models?.[harness] || [];
+  const seen = new Set();
+  const out = [{ value: "", label: "Harness default" }];
+  const add = value => {
+    const trimmed = String(value || "").trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    out.push({ value: trimmed, label: trimmed });
+  };
+  for (const model of listed) add(model);
+  add(defaultModel);
+  add(currentModel);
+  return out;
+}
+
+export function autoStageKey(mode, stage) {
+  return `${mode}\u0000${stage}`;
+}
+
+export function autoProviderFamily(harness = "", model = "", command = "") {
+  const m = String(model || "").toLowerCase().trim();
+  const c = String(command || "").toLowerCase().trim();
+  if (/claude|anthropic|sonnet|opus|haiku|fable/.test(m)) return "anthropic";
+  if (/gemini|helium|neon|hydrogen|google/.test(m)) return "google";
+  if (/openai|gpt|luna|sol|astra|terra|codex/.test(m)) return "openai";
+  if (/grok|xai/.test(m)) return "xai";
+  if (/deepseek/.test(m)) return "deepseek";
+  if (c.includes("claude")) return "anthropic";
+  if (/agy|neon|helium/.test(c)) return "google";
+  if (/omp-(luna|sol|astra|terra)|classify-omp/.test(c)) return "openai";
+  if (c.includes("grok")) return "xai";
+  if (c.includes("deepseek")) return "deepseek";
+  if (harness === "claude") return "anthropic";
+  if (harness === "agy") return "google";
+  if (harness === "codex") return "openai";
+  return "";
+}
+
+export function autoDraftFromSettings(settings) {
+  const draft = {};
+  for (const mode of settings?.modes || []) {
+    for (const stage of mode.stages || []) {
+      draft[autoStageKey(mode.mode, stage.stage)] = {
+        harness: stage.harness || stage.default_harness || "",
+        transport: stage.transport || stage.default_transport || "",
+        model: stage.model ?? "",
+        effort: stage.effort ?? "",
+      };
+    }
+  }
+  return draft;
+}
+
+export function isAutoStageModified(stage, entry) {
+  if (!stage || !entry) return false;
+  const defH = stage.default_harness || "";
+  const defT = defH === "claude" ? (stage.default_transport || "local") : "";
+  const effH = entry.harness || defH;
+  const effT = effH === "claude" ? (entry.transport || defT || "local") : "";
+  const effM = entry.model ?? "";
+  const effE = entry.effort ?? "";
+  return effH !== defH || effT !== defT || effM !== (stage.default_model || "") || effE !== (stage.default_effort || "");
+}
+
+export function isAutoDraftDirty(settings, draft = {}) {
+  for (const mode of settings?.modes || []) {
+    for (const stage of mode.stages || []) {
+      const entry = draft[autoStageKey(mode.mode, stage.stage)];
+      if (!entry) continue;
+      const curH = stage.harness || stage.default_harness || "";
+      const curT = curH === "claude" ? (stage.transport || stage.default_transport || "local") : "";
+      const effH = entry.harness || curH;
+      const effT = effH === "claude" ? (entry.transport || curT || "local") : "";
+      if (effH !== curH || effT !== curT || (entry.model ?? "") !== (stage.model || "") || (entry.effort ?? "") !== (stage.effort || "")) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function autoDraftWarnings(settings, draft = {}) {
+  const warnings = [];
+  for (const mode of settings?.modes || []) {
+    if (mode.kind !== "execution") continue;
+    const byProvider = new Map();
+    for (const stage of mode.stages || []) {
+      if (stage.role !== "test_author" && stage.role !== "builder" && stage.role !== "reviewer") continue;
+      const entry = draft[autoStageKey(mode.mode, stage.stage)];
+      const effH = entry?.harness || stage.harness || stage.default_harness || "";
+      const effM = entry !== undefined ? (entry.model ?? "") : (stage.model ?? "");
+      const effC = effH === stage.default_harness ? (stage.default_command || "") : "";
+      const provider = autoProviderFamily(effH, effM, effC);
+      if (!provider) continue;
+      if (!byProvider.has(provider)) byProvider.set(provider, []);
+      byProvider.get(provider).push(`${stage.stage} (${stage.role})`);
+    }
+    for (const [provider, stages] of [...byProvider.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+      if (stages.length < 2) continue;
+      const label = autoProviderDisplay[provider] || provider;
+      warnings.push({
+        mode: mode.mode,
+        provider,
+        stages,
+        message: `${mode.mode}: ${stages.join(", ")} all use ${label}; distinct providers are recommended.`,
+      });
+    }
+  }
+  return warnings;
+}
+
+export function buildAutoSavePayload(settings, draft = {}, onlyMode = "") {
+  const overrides = [];
+  for (const mode of settings?.modes || []) {
+    if (onlyMode && mode.mode !== onlyMode) continue;
+    for (const stage of mode.stages || []) {
+      const entry = draft[autoStageKey(mode.mode, stage.stage)];
+      if (!entry) continue;
+      const harness = entry.harness || stage.default_harness || "";
+      const transport = harness === "claude" ? (entry.transport || stage.default_transport || "local") : "";
+      overrides.push({
+        mode: mode.mode,
+        stage: stage.stage,
+        harness,
+        transport,
+        model: entry.model ?? "",
+        effort: entry.effort ?? "",
+      });
+    }
+  }
+  return onlyMode ? { mode: onlyMode, overrides } : { overrides };
+}
+
+export function autoStageDefaultSummary(stage) {
+  if (!stage) return "";
+  const harness = stage.default_harness === "claude"
+    ? (stage.default_transport === "vm" ? "Claude Code (VM)" : "Claude Code (Local)")
+    : stage.default_harness;
+  const parts = [harness];
+  if (stage.default_model) parts.push(stage.default_model);
+  if (stage.default_effort) parts.push(`${stage.default_effort} effort`);
+  return parts.join(" · ");
 }

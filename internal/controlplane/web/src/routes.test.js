@@ -7,7 +7,7 @@ test("the dashboard, jobs, automations, the new job form and runners are address
 });
 
 test("each Settings page has its own route", () => {
-  for (const page of ["overview", "projects", "github", "linear", "tokens", "factory", "account"]) {
+  for (const page of ["overview", "projects", "github", "linear", "tokens", "factory", "auto", "account"]) {
     assert.deepEqual(routeFromHash(settingsHref(page)), { view: "settings", jobID: "", page });
     assert.equal(redirectFor(settingsHref(page)), "");
   }

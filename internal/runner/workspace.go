@@ -768,14 +768,15 @@ func keepTokenFresh(ctx context.Context, request RunRequest, workspace Workspace
 }
 
 // stepOverrideEnvironment builds a step's environment from the workspace base,
-// replacing any inherited MACHINIST_HARNESS, MACHINIST_MODEL or
+// replacing any inherited MACHINIST_HARNESS, MACHINIST_MODEL,
+// MACHINIST_EFFORT, MACHINIST_TRANSPORT or
 // MACHINIST_MAX_TOKENS with the step's own (or omitting them when unset). The checkpoint retry marker
 // and the owner's test amendment are always removed here and may only be added
 // for the restored step itself.
 func stepOverrideEnvironment(base []string, step Step) []string {
-	env := make([]string, 0, len(base)+2)
+	env := make([]string, 0, len(base)+4)
 	for _, entry := range base {
-		if strings.HasPrefix(entry, "MACHINIST_HARNESS=") || strings.HasPrefix(entry, "MACHINIST_MODEL=") || strings.HasPrefix(entry, harness.MaxTokensEnv+"=") || strings.HasPrefix(entry, checkpointRetryEnv+"=") || strings.HasPrefix(entry, ownerTestAmendmentEnv+"=") {
+		if strings.HasPrefix(entry, "MACHINIST_HARNESS=") || strings.HasPrefix(entry, "MACHINIST_MODEL=") || strings.HasPrefix(entry, "MACHINIST_EFFORT=") || strings.HasPrefix(entry, "MACHINIST_TRANSPORT=") || strings.HasPrefix(entry, harness.MaxTokensEnv+"=") || strings.HasPrefix(entry, checkpointRetryEnv+"=") || strings.HasPrefix(entry, ownerTestAmendmentEnv+"=") {
 			continue
 		}
 		env = append(env, entry)
@@ -785,6 +786,12 @@ func stepOverrideEnvironment(base []string, step Step) []string {
 	}
 	if step.Model != "" {
 		env = append(env, "MACHINIST_MODEL="+step.Model)
+	}
+	if step.Effort != "" {
+		env = append(env, "MACHINIST_EFFORT="+step.Effort)
+	}
+	if step.Transport != "" {
+		env = append(env, "MACHINIST_TRANSPORT="+step.Transport)
 	}
 	if step.MaxTokens > 0 {
 		env = append(env, harness.MaxTokensEnv+"="+strconv.FormatInt(step.MaxTokens, 10))

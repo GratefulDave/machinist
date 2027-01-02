@@ -22,8 +22,19 @@ func (Claude) Command(request Request) ([]string, string) {
 	if request.Model != "" {
 		args = append(args, "--model", request.Model)
 	}
+	if request.Effort != "" {
+		args = append(args, "--effort", request.Effort)
+	}
 	args, _ = CodeModeArgs(args) // these arguments carry no --settings
 	return args, request.Prompt
+}
+
+// CloudCommand builds the argv for invoking the VM launcher (e.g.
+// claude-cloud-run --machinist) with Claude's arguments, including --model and
+// --effort when set.
+func (Claude) CloudCommand(launcher string, request Request) ([]string, string) {
+	args, stdin := (Claude{}).Command(request)
+	return append([]string{launcher, "--machinist"}, args[1:]...), stdin
 }
 
 // CodeModeEnv turns on Claude Code's Code Mode. claude --print ignores it as a
