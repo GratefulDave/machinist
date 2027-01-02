@@ -600,6 +600,7 @@ function DeleteJob({ ticketID, onSignedOut }) {
   return <div className="delete-job">
     {confirming
       ? <div className="delete-job-confirm">
+        <span className="delete-job-note">Removes from Jobs; cost and metrics history are kept.</span>
         <Button type="button" variant="destructive" size="sm" onClick={remove} disabled={busy} aria-busy={busy || undefined}>
           {busy && <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />}
           {busy ? "Deleting" : "Confirm delete"}
@@ -934,8 +935,9 @@ function CopyJobID({ jobID }) {
 export function JobView({ detail, role = "admin", error = "", onRetry, retrying = false, onChange, onSignedOut, prText }) {
   const canRun = role !== "viewer";
   const isAdmin = role === "admin";
-  const { ticket, entries = [], runs = [], figures = null, ci_cost: ciCost = 0, steps: presetSteps = [], waiting_for: waitingFor = [], waiting_for_labels: waitingForLabels = [], runs_on: detailRunsOn = [], parent_id: detailParentID = "", children = [] } = detail;
+  const { ticket, entries = [], runs = [], figures = null, ci_cost: ciCost = 0, steps: presetSteps = [], waiting_for: waitingFor = [], waiting_for_labels: waitingForLabels = [], runs_on: detailRunsOn = [], parent_id: detailParentID = "", retried_from: retriedFrom = null, retried_as: retriedAs = [], children = [] } = detail;
   const parentID = ticket.parent_ticket_id || detailParentID || "";
+  const retriedFromID = ticket.retried_from_ticket_id || retriedFrom?.id || "";
   const runsOn = detailRunsOn.length ? detailRunsOn : (ticket.runs_on || []);
   const jobInputs = Object.entries(ticket.vars || {})
     .filter(([name, value]) => name !== "repo" && value !== "" && value != null)
@@ -1024,6 +1026,10 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
     <dl className="job-facts">
       <div><dt>Source</dt><dd className="job-source"><Source source={ticket.source} />{original && <a href={original} target="_blank" rel="noreferrer">{sourceLinkText(original)}<ArrowUpRight className="size-3.5" aria-hidden="true" /></a>}</dd></div>
       {parentID && <div><dt>Parent job</dt><dd><a className="job-parent-link" href={jobHref(parentID)}>{parentID}</a></dd></div>}
+      {retriedFromID && <div><dt>Retried from</dt><dd>{retriedFrom?.deleted
+        ? <span className="job-retry-deleted">{retriedFromID} (deleted)</span>
+        : <a className="job-retry-link" href={jobHref(retriedFromID)}>{retriedFromID}</a>}</dd></div>}
+      {retriedAs.length > 0 && <div><dt>Retried as</dt><dd><span className="job-retry-list">{retriedAs.map((item, idx) => <Fragment key={item.id}>{idx > 0 && ", "}<a className="job-retry-link" href={jobHref(item.id)}>{item.id}</a></Fragment>)}</span></dd></div>}
       <div><dt>Repository</dt><dd>{ticket.repo}</dd></div>
       {ticket.base_branch && <div><dt>Base branch</dt><dd><code>{ticket.base_branch}</code></dd></div>}
       <div><dt>Pipeline</dt><dd>{ticket.pipeline || ticket.preset || ticket.agent}</dd></div>

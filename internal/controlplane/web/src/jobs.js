@@ -253,12 +253,13 @@ const quickFilterStates = {
 
 // ticketsPath builds the /api/v1/tickets query for either the capped Board
 // view or a paginated List page.
-export function ticketsPath({ view = "board", source = "", repos = [], quick = "", page = 0, pageSize = listPageSize, doneLimit = boardDoneLimit } = {}) {
+export function ticketsPath({ view = "board", source = "", repos = [], quick = "", page = 0, pageSize = listPageSize, doneLimit = boardDoneLimit, includeRetried = false } = {}) {
   const params = new URLSearchParams();
   if (source) params.set("source", source);
   for (const repo of repos) if (repo) params.append("repo", repo);
   if (quick && quickFilterStates[quick]) params.set("state", quickFilterStates[quick]);
   if (quick === "needs_person") params.set("asks_owner", "1");
+  if (includeRetried) params.set("include_retried", "1");
   if (view === "board") {
     params.set("view", "board");
     params.set("done_limit", String(doneLimit));
@@ -267,6 +268,29 @@ export function ticketsPath({ view = "board", source = "", repos = [], quick = "
     params.set("offset", String(Math.max(0, page) * pageSize));
   }
   return `/api/v1/tickets?${params.toString()}`;
+}
+
+// supersededRetryIDs returns the IDs of failed jobs that have a descendant
+// retry in state done or pr_ready anywhere in their retry chain.
+export function supersededRetryIDs(tickets = []) {
+  const byID = new Map();
+  for (const ticket of tickets) {
+    if (ticket?.id) byID.set(ticket.id, ticket);
+  }
+  const superseded = new Set();
+  for (const ticket of tickets) {
+    if (ticket?.state !== "done" && ticket?.state !== "pr_ready") continue;
+    let prevID = ticket.retried_from_ticket_id || "";
+    const visited = new Set([ticket.id]);
+    while (prevID && !visited.has(prevID)) {
+      visited.add(prevID);
+      const prev = byID.get(prevID);
+      if (!prev) break;
+      if (prev.state === "failed") superseded.add(prev.id);
+      prevID = prev.retried_from_ticket_id || "";
+    }
+  }
+  return superseded;
 }
 
 // paginationOf computes 1-based page numbers, item bounds, and button states
@@ -291,16 +315,18 @@ export function matchesQuick(ticket, running, quick) {
 }
 
 // filterJobs keeps the jobs from one source, in any of the chosen repos, in one
-// quick filter. Each may be empty, which keeps every job.
-export function filterJobs(tickets = [], { source = "", repos = [], quick = "" } = {}, running = new Set()) {
-  return tickets.filter(ticket => (!source || ticket.source === source) && (repos.length === 0 || repos.includes(ticket.repo)) && matchesQuick(ticket, running.has(ticket.id), quick));
+// quick filter. Each may be empty, which keeps every job. Superseded retried
+// failed jobs are hidden unless includeRetried is true.
+export function filterJobs(tickets = [], { source = "", repos = [], quick = "", includeRetried = false } = {}, running = new Set()) {
+  const hidden = includeRetried ? new Set() : supersededRetryIDs(tickets);
+  return tickets.filter(ticket => !hidden.has(ticket.id) && (!source || ticket.source === source) && (repos.length === 0 || repos.includes(ticket.repo)) && matchesQuick(ticket, running.has(ticket.id), quick));
 }
 
 // quickCounts counts the jobs in each quick filter, within a source and the
-// chosen repos.
-export function quickCounts(tickets = [], source = "", running = new Set(), repos = []) {
+// chosen repos. Superseded retried failed jobs are excluded unless includeRetried is true.
+export function quickCounts(tickets = [], source = "", running = new Set(), repos = [], { includeRetried = false } = {}) {
   const counts = Object.fromEntries(quickFilters.map(({ key }) => [key, 0]));
-  for (const ticket of filterJobs(tickets, { source, repos }, running)) {
+  for (const ticket of filterJobs(tickets, { source, repos, includeRetried }, running)) {
     for (const { key } of quickFilters) if (matchesQuick(ticket, running.has(ticket.id), key)) counts[key]++;
   }
   return counts;

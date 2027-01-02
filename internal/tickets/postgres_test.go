@@ -905,3 +905,30 @@ func TestConcurrentIssueContentionInRerunAndReply(t *testing.T) {
 		})
 	}
 }
+
+func TestPostgresMigrationV24AddsSoftDeleteAndRetryColumns(t *testing.T) {
+	var v24 *postgresMigration
+	for i := range postgresMigrations {
+		if postgresMigrations[i].version == 24 {
+			v24 = &postgresMigrations[i]
+			break
+		}
+	}
+	if v24 == nil {
+		t.Fatal("missing postgres migration v24")
+	}
+	joined := strings.Join(v24.statements, "\n")
+	for _, want := range []string{
+		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS deleted_at TEXT`,
+		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS retried_from_ticket_id TEXT NOT NULL DEFAULT ''`,
+		`one_active_ticket_per_issue`,
+		`one_active_ticket_per_schedule`,
+		`AND deleted_at IS NULL`,
+		`idx_tickets_retried_from`,
+		`idx_tickets_deleted_at`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("v24 migration missing %q:\n%s", want, joined)
+		}
+	}
+}

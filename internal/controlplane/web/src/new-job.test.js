@@ -37,6 +37,10 @@ test("a new job is a run API request with a key of its own", () => {
     runRequest({ key: "ui-7", pipeline: "coding", repo: "owner/repo", baseBranch: "   ", prompt: "Fix it" }),
     { key: "ui-7", pipeline: "coding", vars: { repo: "owner/repo" }, prompt: "Fix it" },
   );
+  assert.deepEqual(
+    runRequest({ key: "ui-8", pipeline: "coding", repo: "owner/repo", prompt: "Retry it", retriedFrom: "  t_prev  " }),
+    { key: "ui-8", pipeline: "coding", vars: { repo: "owner/repo" }, prompt: "Retry it", retried_from_ticket_id: "t_prev" },
+  );
 });
 
 test("a job needs a pipeline, a repository and a prompt", () => {
@@ -395,6 +399,50 @@ test("NewJobPage replaces form with role-aware empty state when 0 repos exist, a
   await eventually(() => assert.equal(submitted.length, 1));
   assert.equal(submitted[0].prompt, "Queue even while offline");
   assert.equal(submitted[0].harness, "claude");
+});
+
+test("NewJobPage with retryID submits retried_from_ticket_id to POST /machinist/run", { timeout: 30000 }, async context => {
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: "http://localhost/#/new?retry=t_fail" });
+  const prev = new Map();
+  for (const name of ["window", "document", "navigator", "HTMLElement", "MouseEvent", "Event", "fetch", "IS_REACT_ACT_ENVIRONMENT"]) {
+    prev.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    if (name in dom.window) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: dom.window[name] });
+  }
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const reply = (status, data) => ({ ok: status >= 200 && status < 300, status, json: async () => data });
+  const submitted = [];
+  globalThis.fetch = async (url, options = {}) => {
+    if (url === "/api/v1/pipelines") return reply(200, { default: "coding", pipelines: [{ name: "coding", steps: [] }] });
+    if (url === "/api/v1/repositories") return reply(200, { repositories: ["owner/repo"] });
+    if (url === "/api/v1/tickets/t_fail") return reply(200, {
+      ticket: { id: "t_fail", repo: "owner/repo", agent: "coding", state: "failed" },
+      entries: [{ kind: "request", body: "Fix bug" }, { kind: "message", body: "boom" }],
+      runs: [{ failed_step: "test" }],
+    });
+    if (url === "/machinist/run" && options.method === "POST") {
+      submitted.push(JSON.parse(options.body));
+      return reply(201, { id: "t_retry" });
+    }
+    return reply(404, {});
+  };
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  context.after(async () => {
+    await act(async () => root.unmount());
+    await server.close();
+    dom.window.close();
+    for (const [name, descriptor] of prev) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  });
+  const { NewJobPage } = await server.ssrLoadModule("/src/new-job-page.jsx");
+  await act(async () => root.render(React.createElement(NewJobPage, { retryID: "t_fail", onSignedOut: () => {} })));
+  await eventually(() => assert.ok(document.querySelector("#new-job-prompt")));
+  await act(async () => document.querySelector('form.new-job button[type="submit"]').click());
+  await eventually(() => assert.equal(submitted.length, 1));
+  assert.equal(submitted[0].retried_from_ticket_id, "t_fail");
 });
 
 async function type(selector, value) {

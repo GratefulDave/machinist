@@ -481,6 +481,19 @@ var postgresMigrations = []postgresMigration{
 			`ALTER TABLE run_checkpoints ADD COLUMN IF NOT EXISTS exact BOOLEAN NOT NULL DEFAULT FALSE`,
 		},
 	},
+	{
+		version: 24,
+		statements: []string{
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS deleted_at TEXT`,
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS retried_from_ticket_id TEXT NOT NULL DEFAULT ''`,
+			`DROP INDEX IF EXISTS one_active_ticket_per_issue`,
+			`CREATE UNIQUE INDEX one_active_ticket_per_issue ON tickets(repo, issue_number) WHERE issue_number IS NOT NULL AND state IN ('working','waiting','needs_you','pr_ready') AND deleted_at IS NULL`,
+			`DROP INDEX IF EXISTS one_active_ticket_per_schedule`,
+			`CREATE UNIQUE INDEX one_active_ticket_per_schedule ON tickets(source) WHERE source LIKE 'schedule:%' AND state IN ('working','waiting') AND deleted_at IS NULL`,
+			`CREATE INDEX IF NOT EXISTS idx_tickets_retried_from ON tickets(retried_from_ticket_id) WHERE retried_from_ticket_id <> ''`,
+			`CREATE INDEX IF NOT EXISTS idx_tickets_deleted_at ON tickets(deleted_at) WHERE deleted_at IS NOT NULL`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

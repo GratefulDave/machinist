@@ -169,7 +169,9 @@ function MergedJobs({ jobs = [], days }) {
         <div className="table-scroll"><table className="merged-jobs">
           <thead><tr><th scope="col">Job</th><th scope="col">Repository</th><th scope="col">PR</th><th scope="col">Merged</th><th scope="col">Start to merge</th><th scope="col">Cost</th></tr></thead>
           <tbody>{jobs.map(job => <tr key={job.id}>
-            <th scope="row"><a href={jobHref(job.id)}>{job.title || job.id}</a></th>
+            <th scope="row">{job.deleted
+              ? <span className="merged-job-deleted">{job.title || job.id} <span className="muted">(deleted)</span></span>
+              : <a href={jobHref(job.id)}>{job.title || job.id}</a>}</th>
             <td>{job.repo}</td>
             <td>{job.merged_in ? `Merged in #${job.merged_in}` : job.pr_number ? `#${job.pr_number}` : ""}</td>
             <td>{new Date(job.merged_at).toLocaleString()}</td>

@@ -220,7 +220,11 @@ func (s *Store) WorkingTicketsWithPRs(ctx context.Context) ([]Ticket, error) {
 }
 
 func (s *Store) ticketsWhere(ctx context.Context, where string, args ...any) ([]Ticket, error) {
-	rows, err := s.q().QueryContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE `+where, args...)
+	query := `SELECT ` + ticketColumns + ` FROM tickets WHERE deleted_at IS NULL AND ` + where
+	if before, after, ok := strings.Cut(where, " ORDER BY "); ok {
+		query = `SELECT ` + ticketColumns + ` FROM tickets WHERE deleted_at IS NULL AND (` + before + `) ORDER BY ` + after
+	}
+	rows, err := s.q().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

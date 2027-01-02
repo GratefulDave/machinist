@@ -88,6 +88,7 @@ export function NewJobPage({ role = "admin", retryID = "", runners = [], runners
   const [harness, setHarness] = useState("");
   const [model, setModel] = useState("");
   const [prompt, setPrompt] = useState("");
+  const [retriedFrom, setRetriedFrom] = useState("");
   const [retryNote, setRetryNote] = useState(null);
   const [loadError, setLoadError] = useState("");
   const [retrying, setRetrying] = useState(false);
@@ -128,6 +129,7 @@ export function NewJobPage({ role = "admin", retryID = "", runners = [], runners
       setHarness(filled?.harness || "");
       setModel(filled?.model || "");
       setPrompt(filled?.prompt || "");
+      setRetriedFrom(filled?.id || "");
       setRetryNote(retryID ? (filled ? { id: filled.id, unfixable: filled.unfixable } : { id: retryID, failed: true }) : null);
       setLoadError("");
     } catch (failure) {
@@ -177,11 +179,12 @@ export function NewJobPage({ role = "admin", retryID = "", runners = [], runners
     if (baseBranch.trim()) fields.base_branch = baseBranch.trim();
     if (harness.trim()) fields.harness = harness.trim();
     if (model.trim()) fields.model = model.trim();
+    if (retriedFrom.trim()) fields.retried_from_ticket_id = retriedFrom.trim();
     lastKey.current = keyFor(lastKey.current, fields);
     try {
       const job = await api("/machinist/run", {
         method: "POST",
-        body: runRequest({ key: lastKey.current.key, pipeline, repo, baseBranch, prompt, inputs, pipelineInputs: declaredInputs, harness, model }),
+        body: runRequest({ key: lastKey.current.key, pipeline, repo, baseBranch, prompt, inputs, pipelineInputs: declaredInputs, harness, model, retriedFrom }),
       });
       if (mounted.current) window.location.hash = jobHref(job.id);
     } catch (failure) {

@@ -110,7 +110,7 @@ func (s *Store) elapsed(ctx context.Context, where string, arguments ...any) (ma
 
 // TicketFigures returns the figures for one ticket.
 func (s *Store) TicketFigures(ctx context.Context, ticketID string) (Figures, error) {
-	figures, err := s.figures(ctx, `t.id=?`, ticketID)
+	figures, err := s.figures(ctx, `t.id=? AND t.deleted_at IS NULL`, ticketID)
 	if err != nil {
 		return Figures{}, err
 	}

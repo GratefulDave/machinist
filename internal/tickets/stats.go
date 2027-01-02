@@ -129,6 +129,9 @@ type MergedJob struct {
 	Priced        bool    `json:"priced"`
 	// CICost is the part of EstimatedCost that its branch's CI cost.
 	CICost float64 `json:"ci_cost"`
+	// Deleted is true when the job was soft-deleted from Jobs views while
+	// keeping its spend and timing history in dashboard totals.
+	Deleted bool `json:"deleted,omitempty"`
 }
 
 // Touches counts the times a person stepped in on the jobs whose pull request
@@ -655,7 +658,7 @@ func (s *Store) pullRequestStats(ctx context.Context, stats *Stats, first time.T
 	}
 
 	mergedWhere, mergedArgs := repoClause("repo", repo, []any{since})
-	merged, err := s.q().QueryContext(ctx, `SELECT created_at,pr_opened_at,first_review_at,merged_at,COALESCE(human_reviews,0),agent,repo,origin,id,title,COALESCE(pr_number,0),merged_in FROM tickets WHERE merged_at>=?`+mergedWhere+` ORDER BY merged_at DESC,id`, mergedArgs...)
+	merged, err := s.q().QueryContext(ctx, `SELECT created_at,pr_opened_at,first_review_at,merged_at,COALESCE(human_reviews,0),agent,repo,origin,id,title,COALESCE(pr_number,0),merged_in,deleted_at IS NOT NULL FROM tickets WHERE merged_at>=?`+mergedWhere+` ORDER BY merged_at DESC,id`, mergedArgs...)
 	if err != nil {
 		return err
 	}
@@ -667,7 +670,7 @@ func (s *Store) pullRequestStats(ctx context.Context, stats *Stats, first time.T
 		var reviews int
 		var preset, repoName, source string
 		var job MergedJob
-		if err := merged.Scan(&created, &prOpened, &reviewed, &mergedAt, &reviews, &preset, &repoName, &source, &job.ID, &job.Title, &job.PRNumber, &job.MergedIn); err != nil {
+		if err := merged.Scan(&created, &prOpened, &reviewed, &mergedAt, &reviews, &preset, &repoName, &source, &job.ID, &job.Title, &job.PRNumber, &job.MergedIn, &job.Deleted); err != nil {
 			return err
 		}
 		startedAt, openedAt, reviewedAt, mergedTime := parseTime(created), parseTime(prOpened), parseTime(reviewed), parseTime(mergedAt)
