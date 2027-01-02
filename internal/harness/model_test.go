@@ -16,7 +16,7 @@ func reportedModels(t *testing.T, format Formatter, stream string) []string {
 	var reports []string
 	if _, err := format(strings.NewReader(stream), io.Discard, "", func(model, source string) {
 		reports = append(reports, source+" "+model)
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 	return slices.Compact(reports)

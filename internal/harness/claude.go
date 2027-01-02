@@ -80,8 +80,8 @@ func withCodeMode(value string) (string, bool) {
 	return string(merged), true
 }
 
-func (Claude) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usage, error) {
-	return Format(r, w, cwd, report)
+func (Claude) Format(r io.Reader, w io.Writer, cwd string, report ModelReport, spent Spent) (*Usage, error) {
+	return Format(r, w, cwd, report, spent)
 }
 
 // claudeEvents are the event types Claude Code's stream-json writes. A JSON
@@ -100,20 +100,17 @@ type event struct {
 	Effort        string `json:"effort"`
 	ParentToolUse string `json:"parent_tool_use_id"`
 	Message       struct {
-		Model   string  `json:"model"`
-		Content []block `json:"content"`
+		ID      string      `json:"id"`
+		Model   string      `json:"model"`
+		Content []block     `json:"content"`
+		Usage   claudeUsage `json:"usage"`
 	} `json:"message"`
-	IsError    bool     `json:"is_error"`
-	NumTurns   int      `json:"num_turns"`
-	DurationMS int64    `json:"duration_ms"`
-	TotalCost  *float64 `json:"total_cost_usd"`
-	Usage      struct {
-		Input         int64 `json:"input_tokens"`
-		Output        int64 `json:"output_tokens"`
-		CacheCreation int64 `json:"cache_creation_input_tokens"`
-		CacheRead     int64 `json:"cache_read_input_tokens"`
-	} `json:"usage"`
-	RateLimit struct {
+	IsError    bool        `json:"is_error"`
+	NumTurns   int         `json:"num_turns"`
+	DurationMS int64       `json:"duration_ms"`
+	TotalCost  *float64    `json:"total_cost_usd"`
+	Usage      claudeUsage `json:"usage"`
+	RateLimit  struct {
 		Status      string  `json:"status"`
 		ResetsAt    int64   `json:"resetsAt"`
 		Type        string  `json:"rateLimitType"`
@@ -123,6 +120,13 @@ type event struct {
 	ToolName    string  `json:"tool_name"`
 	Elapsed     float64 `json:"elapsed_time_seconds"`
 	Description string  `json:"description"`
+}
+
+type claudeUsage struct {
+	Input         int64 `json:"input_tokens"`
+	Output        int64 `json:"output_tokens"`
+	CacheCreation int64 `json:"cache_creation_input_tokens"`
+	CacheRead     int64 `json:"cache_read_input_tokens"`
 }
 
 type block struct {
@@ -136,8 +140,12 @@ type block struct {
 
 // Format copies Claude Code's stream-json output from r to w as readable
 // lines. cwd shortens file paths in actions.
-func Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usage, error) {
+func Format(r io.Reader, w io.Writer, cwd string, report ModelReport, spent Spent) (*Usage, error) {
 	var usage *Usage
+	// Each message's usage by its ID: Claude Code writes one message as several
+	// events that repeat it. Subagents' messages count too.
+	messages := map[string]claudeUsage{}
+	var running Split
 	// next is the minute at which each subagent is next reported.
 	next := map[string]int{}
 	var initialModel, resolvedModel, effort string
@@ -158,6 +166,17 @@ func Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usage, e
 				resolvedModel = model
 				report(model, protocol.ModelReported)
 			}
+		}
+		if parsed.Type == "assistant" && parsed.Message.ID != "" && spent != nil {
+			seen, u := messages[parsed.Message.ID], parsed.Message.Usage
+			u = claudeUsage{max(seen.Input, u.Input), max(seen.Output, u.Output), max(seen.CacheCreation, u.CacheCreation), max(seen.CacheRead, u.CacheRead)}
+			messages[parsed.Message.ID] = u
+			running.Input += u.Input - seen.Input
+			running.Output += u.Output - seen.Output
+			running.CacheWrite += u.CacheCreation - seen.CacheCreation
+			running.CacheRead += u.CacheRead - seen.CacheRead
+			tokens := running.Input + running.Output + running.CacheWrite + running.CacheRead
+			spent(Usage{Tokens: tokens, CostUnknown: tokens > 0, Split: running})
 		}
 		if parsed.Type == "result" {
 			u := parsed.Usage

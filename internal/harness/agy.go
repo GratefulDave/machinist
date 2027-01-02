@@ -81,7 +81,7 @@ var agyExit = regexp.MustCompile(`exited with code (-?\d+)`)
 // Format copies agy's stream-json events from r to w as readable lines. The
 // agent's text arrives in pieces across a step's updates, so it is written
 // when the step is done.
-func (a Agy) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usage, error) {
+func (a Agy) Format(r io.Reader, w io.Writer, cwd string, report ModelReport, _ Spent) (*Usage, error) {
 	var usage *Usage
 	var model string
 	var looked time.Time

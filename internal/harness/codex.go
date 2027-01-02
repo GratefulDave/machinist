@@ -70,7 +70,7 @@ var codexEvents = map[string]bool{"thread.started": true, "turn.started": true, 
 
 // Format copies Codex's JSON events from r to w as readable lines. Codex
 // reports tokens but not cost, so the usage has no cost.
-func (Codex) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usage, error) {
+func (Codex) Format(r io.Reader, w io.Writer, cwd string, report ModelReport, _ Spent) (*Usage, error) {
 	var usage *Usage
 	turns := 0
 	var thread, model string

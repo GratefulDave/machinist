@@ -81,8 +81,9 @@ type Harness interface {
 	Command(Request) (args []string, stdin string)
 	// Format copies the agent's output from r to w as readable lines, and
 	// returns the usage it reported, if any. It calls report as soon as it
-	// learns which model is running.
-	Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usage, error)
+	// learns which model is running, and spent, when not nil, with the usage
+	// so far whenever the agent's output says.
+	Format(r io.Reader, w io.Writer, cwd string, report ModelReport, spent Spent) (*Usage, error)
 }
 
 var harnesses = map[string]Harness{"agy": Agy{}, "claude": Claude{}, "codex": Codex{}, "omp": Omp{}, "pi": Pi{}}
@@ -368,14 +369,23 @@ func writeUsage(path string, usage Usage) {
 }
 
 // Formatter turns an agent's output into readable lines.
-type Formatter func(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usage, error)
+type Formatter func(r io.Reader, w io.Writer, cwd string, report ModelReport, spent Spent) (*Usage, error)
 
 // Run starts command with stdin, formats its stdout onto stdout, and passes
 // its stderr through. It adds the reported usage to usagePath, when the agent
-// reported any and usagePath is set, and returns the command's exit code.
-func Run(ctx context.Context, format Formatter, command []string, stdin io.Reader, stdout, stderr io.Writer, usagePath string, extraEnv ...string) (int, error) {
+// reported any and usagePath is set, and returns the command's exit code. It
+// kills the agent once the step's usage passes budget, and starts none after
+// the budget is spent.
+func Run(ctx context.Context, format Formatter, budget Budget, command []string, stdin io.Reader, stdout, stderr io.Writer, usagePath string, extraEnv ...string) (int, error) {
 	if len(command) == 0 {
 		return 2, errors.New("name the agent command after --")
+	}
+	var earlier int64
+	if usagePath != "" {
+		earlier = readUsage(usagePath).Tokens
+	}
+	if budget.Max > 0 && earlier >= budget.Max {
+		return 1, BudgetError(earlier, budget.Max)
 	}
 	process := exec.CommandContext(ctx, command[0], command[1:]...)
 	if len(extraEnv) > 0 {
@@ -398,9 +408,18 @@ func Run(ctx context.Context, format Formatter, command []string, stdin io.Reade
 	if usagePath != "" {
 		events = &activity{Reader: output, path: filepath.Join(filepath.Dir(usagePath), ActivityFile)}
 	}
+	var running Usage
+	var killed bool
+	var killErr error
 	usage, formatErr := format(events, stdout, cwd, func(model, source string) {
 		if usagePath != "" {
 			recordModel(usagePath, model, source)
+		}
+	}, func(partial Usage) {
+		running = partial
+		if budget.Max > 0 && !killed && earlier+running.Tokens > budget.Max {
+			killed = true
+			killErr = budget.Kill(process.Process)
 		}
 	})
 	if formatErr != nil {
@@ -410,6 +429,19 @@ func Run(ctx context.Context, format Formatter, command []string, stdin io.Reade
 	notices.flush()
 	if errors.Is(waitErr, exec.ErrWaitDelay) {
 		waitErr = nil
+	}
+	// A killed agent reports no total, and Claude's total leaves out its
+	// subagents, so a budgeted step records the larger of the two counts.
+	if budget.Max > 0 && running.Tokens > 0 {
+		switch {
+		case usage == nil:
+			usage = &running
+		case usage.Tokens == 0:
+			running.Model, running.ReasoningEffort = usage.Model, usage.ReasoningEffort
+			usage = &running
+		case usage.Tokens < running.Tokens:
+			usage.Tokens = running.Tokens
+		}
 	}
 	if usage != nil && usagePath != "" {
 		// The model running is the last one recorded, by now the reported one.
@@ -433,6 +465,14 @@ func Run(ctx context.Context, format Formatter, command []string, stdin io.Reade
 			usage.Unpriced = nil
 		}
 		addUsage(usagePath, *usage)
+	}
+	total := earlier
+	if usage != nil {
+		total += usage.Tokens
+	}
+	// A harness that reports usage only at the end is stopped here.
+	if budget.Max > 0 && total > budget.Max {
+		return 1, errors.Join(BudgetError(total, budget.Max), killErr)
 	}
 	var exit *exec.ExitError
 	if errors.As(waitErr, &exit) {

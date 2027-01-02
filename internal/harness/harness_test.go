@@ -90,7 +90,7 @@ not json at all
 
 func TestCodexFormatTurnsEventsIntoLines(t *testing.T) {
 	var out bytes.Buffer
-	usage, err := Codex{}.Format(strings.NewReader(codexStream), &out, "/work", noReport)
+	usage, err := Codex{}.Format(strings.NewReader(codexStream), &out, "/work", noReport, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestCodexReportsFailedActionsAndContinues(t *testing.T) {
 {"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}
 `
 	var out bytes.Buffer
-	usage, err := Codex{}.Format(strings.NewReader(stream), &out, "/work", noReport)
+	usage, err := Codex{}.Format(strings.NewReader(stream), &out, "/work", noReport, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ const piStream = `{"type":"agent_start"}
 
 func TestPiFormatTurnsEventsIntoLines(t *testing.T) {
 	var out bytes.Buffer
-	usage, err := Pi{}.Format(strings.NewReader(piStream), &out, "/work", noReport)
+	usage, err := Pi{}.Format(strings.NewReader(piStream), &out, "/work", noReport, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestPiFormatTurnsEventsIntoLines(t *testing.T) {
 
 func TestOmpFormatTurnsEventsIntoLines(t *testing.T) {
 	var out bytes.Buffer
-	usage, err := Omp{}.Format(strings.NewReader(piStream), &out, "/work", noReport)
+	usage, err := Omp{}.Format(strings.NewReader(piStream), &out, "/work", noReport, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +212,7 @@ not json at all
 
 func TestAgyFormatTurnsEventsIntoLines(t *testing.T) {
 	var out bytes.Buffer
-	usage, err := Agy{}.Format(strings.NewReader(agyStream), &out, "/work", noReport)
+	usage, err := Agy{}.Format(strings.NewReader(agyStream), &out, "/work", noReport, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +241,7 @@ a warning line
 {"event":"step_update","step_update":{"state":"ACTIVE","step_type":"agent_response","text_delta":" answer"}}
 {"event":"result","result":{"status":"ERROR","error":{"message":"authentication required"},"usage":{"total_tokens":10}}}
 `
-	usage, err := Agy{}.Format(strings.NewReader(stream), &out, "/work", noReport)
+	usage, err := Agy{}.Format(strings.NewReader(stream), &out, "/work", noReport, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,7 +311,7 @@ func TestModelUsageThroughProviderStreams(t *testing.T) {
 			if !ok {
 				t.Fatalf("harness %q not available", tc.harness)
 			}
-			if code, err := Run(t.Context(), h.Format, []string{"cat"}, strings.NewReader(tc.stream), io.Discard, io.Discard, path); err != nil || code != 0 {
+			if code, err := Run(t.Context(), h.Format, Budget{}, []string{"cat"}, strings.NewReader(tc.stream), io.Discard, io.Discard, path); err != nil || code != 0 {
 				t.Fatalf("Run = %d, %v", code, err)
 			}
 			data, err := os.ReadFile(path)

@@ -27,7 +27,8 @@ type Trigger struct {
 // A command step runs with sh -c in the job's workspace. TimeoutMillis of zero
 // means the rest of the run's time. IdleTimeoutMillis of zero means
 // DefaultIdleTimeout. Either can be protocol.NoLimit, as can the run's
-// TimeoutMillis.
+// TimeoutMillis. MaxTokens limits the tokens the step's agents may spend
+// together; zero means no limit.
 type Step struct {
 	Name              string   `json:"name"`
 	Run               string   `json:"run,omitempty"`
@@ -36,6 +37,7 @@ type Step struct {
 	RevisionGate      bool     `json:"revision_gate,omitempty"`
 	TimeoutMillis     int64    `json:"timeout_millis,omitempty"`
 	IdleTimeoutMillis int64    `json:"idle_timeout_millis,omitempty"`
+	MaxTokens         int64    `json:"max_tokens,omitempty"`
 	Harness           string   `json:"harness,omitempty"`
 	Model             string   `json:"model,omitempty"`
 }

@@ -21,6 +21,10 @@ func newAgentLogCommand(options *commandOptions) *cobra.Command {
 		Args:               cobra.MinimumNArgs(1),
 		DisableFlagParsing: false,
 		RunE: func(command *cobra.Command, args []string) error {
+			budget, err := stepBudget()
+			if err != nil {
+				return err
+			}
 			usagePath := ""
 			if directory := os.Getenv("MACHINIST_DIR"); directory != "" {
 				usagePath = filepath.Join(directory, harness.UsageFile)
@@ -33,7 +37,7 @@ func newAgentLogCommand(options *commandOptions) *cobra.Command {
 				}
 				env = []string{harness.CodeModeEnv}
 			}
-			code, err := harness.Run(command.Context(), harness.Format, args, options.stdin, options.stdout, options.stderr, usagePath, env...)
+			code, err := harness.Run(command.Context(), harness.Format, budget, args, options.stdin, options.stdout, options.stderr, usagePath, env...)
 			if err != nil {
 				return err
 			}

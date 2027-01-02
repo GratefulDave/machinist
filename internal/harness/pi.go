@@ -83,11 +83,11 @@ type piResponseKey struct {
 }
 
 // Format copies Pi's JSON events from r to w as readable lines.
-func (Pi) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usage, error) {
-	return formatPiEvents(r, w, cwd, report, "Pi started")
+func (Pi) Format(r io.Reader, w io.Writer, cwd string, report ModelReport, spent Spent) (*Usage, error) {
+	return formatPiEvents(r, w, cwd, report, spent, "Pi started")
 }
 
-func formatPiEvents(r io.Reader, w io.Writer, cwd string, report ModelReport, started string) (*Usage, error) {
+func formatPiEvents(r io.Reader, w io.Writer, cwd string, report ModelReport, spent Spent, started string) (*Usage, error) {
 	var usage *Usage
 	var model, effort string
 	var seen map[piResponseKey]struct{}
@@ -200,6 +200,9 @@ func formatPiEvents(r io.Reader, w io.Writer, cwd string, report ModelReport, st
 				usage.Unpriced[i].CacheRead += u.CacheRead
 				usage.Unpriced[i].CacheWrite += u.CacheWrite
 				usage.Unpriced[i].Output += u.Output
+			}
+			if spent != nil {
+				spent(*usage)
 			}
 			var lines []string
 			for _, block := range message.Content {

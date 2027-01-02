@@ -639,6 +639,7 @@ func stepsEqual(a, b runner.Step) bool {
 		triggersEqual(a.Trigger, b.Trigger) &&
 		a.TimeoutMillis == b.TimeoutMillis &&
 		a.IdleTimeoutMillis == b.IdleTimeoutMillis &&
+		a.MaxTokens == b.MaxTokens &&
 		a.Harness == b.Harness &&
 		a.Model == b.Model
 }

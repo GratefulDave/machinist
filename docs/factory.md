@@ -121,6 +121,7 @@ pipelines:
     description: Clone the repository, run Claude Code on the prompt and open one pull request.
     timeout: 60m          # all steps together; optional
     idle_timeout: 15m     # for every step that sets none of its own; optional
+    max_tokens: 20000000  # for every step that sets none of its own; optional
     runs_on: [macos]      # optional; require runner labels (omit to match any runner)
 
     steps:
@@ -160,6 +161,21 @@ or [`none`](#runs-with-no-limit).
 A step that hits either timeout gets SIGTERM and five seconds to exit cleanly before it is
 killed. Usage a harness reported before then is kept; one that reports cost only when it
 finishes, such as Claude Code, shows none.
+
+`max_tokens` limits the tokens one step's agents may spend together, counted as jobs report
+them: input, output and cache tokens. It is unset by default, and gate and trigger steps do not
+take it. `machinist agent` and `machinist log` kill the agent, and what it started, once the step
+passes the budget, and start no further agent once it is spent. The step fails, even if its
+script ignores the agent's exit status, with an error naming the budget and the tokens used. It
+keeps its usage and, like other failed steps, its checkpoint, so you can raise the budget and
+retry.
+
+- Claude Code, Pi and Oh My Pi report usage with each message, so they can be stopped mid-run.
+  Claude Code's output tokens may be undercounted until it finishes. A budgeted step counts its
+  subagents' messages, which Claude Code's own total leaves out.
+- Codex and agy report usage only at the end, so a run can overshoot by all it spends.
+- Agents that one step runs at the same time do not see each other's spending until they exit.
+- The budget applies per attempt: a retry of the step starts from zero.
 
 Claude Code can stop background subagents after ten minutes of waiting and still exit
 successfully. For Claude agents, `machinist agent` sets

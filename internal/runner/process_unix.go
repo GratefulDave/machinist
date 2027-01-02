@@ -57,6 +57,16 @@ func terminateProcessTree(process *os.Process, owners ...string) error {
 	return errors.Join(err, scanErr, cleanupErr)
 }
 
+// KillProcessTree kills a child that does not lead its own process group,
+// with everything it started.
+func KillProcessTree(process *os.Process) error {
+	treeErr := terminateProcessTree(process)
+	if err := process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		return errors.Join(treeErr, err)
+	}
+	return treeErr
+}
+
 func ignorableProcessTreeTerminationError(err error, probeProcessGroup func() error) bool {
 	if errors.Is(err, syscall.ESRCH) {
 		return true

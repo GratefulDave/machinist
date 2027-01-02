@@ -23,7 +23,7 @@ plain output from a hook
 
 func TestFormatTurnsStreamJSONIntoLines(t *testing.T) {
 	var out bytes.Buffer
-	usage, err := Format(strings.NewReader(stream), &out, "/work", noReport)
+	usage, err := Format(strings.NewReader(stream), &out, "/work", noReport, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestFormatTurnsStreamJSONIntoLines(t *testing.T) {
 func TestFormatReadsAResultWhoseTypeIsNotTheFirstKey(t *testing.T) {
 	var out bytes.Buffer
 	line := `{"duration_api_ms":185000,"type":"result","subtype":"success","is_error":false,"num_turns":3,"duration_ms":4000,"total_cost_usd":0.25,"usage":{"input_tokens":10,"output_tokens":5,"cache_creation_input_tokens":2,"cache_read_input_tokens":100}}`
-	usage, err := Format(strings.NewReader(line+"\n"), &out, "", noReport)
+	usage, err := Format(strings.NewReader(line+"\n"), &out, "", noReport, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestFormatReadsAResultWhoseTypeIsNotTheFirstKey(t *testing.T) {
 
 func TestFormatPassesOtherOutputThrough(t *testing.T) {
 	var out bytes.Buffer
-	usage, err := Format(strings.NewReader("hello\n{\"not\":\"an event\"}\n{\"type\":broken\n{\"type\":\"progress\",\"text\":\"working\"}\n{\"text\":\"x\",\"type\":\"progress\"}\nnull\n[1]\n"), &out, "", noReport)
+	usage, err := Format(strings.NewReader("hello\n{\"not\":\"an event\"}\n{\"type\":broken\n{\"type\":\"progress\",\"text\":\"working\"}\n{\"text\":\"x\",\"type\":\"progress\"}\nnull\n[1]\n"), &out, "", noReport, nil)
 	if err != nil || usage != nil {
 		t.Fatalf("usage = %v, err = %v", usage, err)
 	}
@@ -76,7 +76,7 @@ func TestFormatPassesOtherOutputThrough(t *testing.T) {
 
 func TestFormatSaysWhenClaudeStopsWithAnError(t *testing.T) {
 	var out bytes.Buffer
-	if _, err := Format(strings.NewReader(`{"type":"result","subtype":"error_max_turns","is_error":true,"num_turns":30,"duration_ms":60000}`+"\n"), &out, "", noReport); err != nil {
+	if _, err := Format(strings.NewReader(`{"type":"result","subtype":"error_max_turns","is_error":true,"num_turns":30,"duration_ms":60000}`+"\n"), &out, "", noReport, nil); err != nil {
 		t.Fatal(err)
 	}
 	if out.String() != "Stopped (error_max_turns) after 30 turns in 1m0s\n" {
@@ -88,7 +88,7 @@ func TestRunKeepsTheExitCodeAndWritesUsage(t *testing.T) {
 	usagePath := filepath.Join(t.TempDir(), UsageFile)
 	script := `printf '%s\n' '{"type":"result","subtype":"success","num_turns":1,"duration_ms":1000,"total_cost_usd":0.01,"usage":{"input_tokens":3,"output_tokens":4}}'; echo oops >&2; exit 3`
 	var out, errs bytes.Buffer
-	code, err := Run(t.Context(), Format, []string{"sh", "-c", script}, strings.NewReader(""), &out, &errs, usagePath)
+	code, err := Run(t.Context(), Format, Budget{}, []string{"sh", "-c", script}, strings.NewReader(""), &out, &errs, usagePath)
 	if err != nil || code != 3 {
 		t.Fatalf("code = %d, err = %v", code, err)
 	}
@@ -109,7 +109,7 @@ func TestRunAddsUpEveryAgentInAStep(t *testing.T) {
 	usagePath := filepath.Join(t.TempDir(), UsageFile)
 	for _, tokens := range []string{"10", "20"} {
 		script := `printf '%s\n' '{"type":"result","subtype":"success","total_cost_usd":0.1,"usage":{"input_tokens":` + tokens + `}}'`
-		if code, err := Run(t.Context(), Format, []string{"sh", "-c", script}, strings.NewReader(""), io.Discard, io.Discard, usagePath); err != nil || code != 0 {
+		if code, err := Run(t.Context(), Format, Budget{}, []string{"sh", "-c", script}, strings.NewReader(""), io.Discard, io.Discard, usagePath); err != nil || code != 0 {
 			t.Fatalf("code = %d, err = %v", code, err)
 		}
 	}
@@ -121,7 +121,7 @@ func TestRunAddsUpEveryAgentInAStep(t *testing.T) {
 }
 
 func TestRunNeedsACommand(t *testing.T) {
-	if code, err := Run(t.Context(), Format, nil, nil, nil, nil, ""); err == nil || code != 2 {
+	if code, err := Run(t.Context(), Format, Budget{}, nil, nil, nil, nil, ""); err == nil || code != 2 {
 		t.Fatalf("code = %d, err = %v", code, err)
 	}
 }
@@ -132,12 +132,12 @@ func TestFormatKeepsTheModelClaudeStartedWith(t *testing.T) {
 	stream := `{"type":"system","subtype":"init","model":"claude-opus-5-5"}` + "\n"
 	var model string
 	report := func(name, _ string) { model = name }
-	usage, err := Format(strings.NewReader(stream), io.Discard, "/work", report)
+	usage, err := Format(strings.NewReader(stream), io.Discard, "/work", report, nil)
 	if err != nil || usage != nil || model != "claude-opus-5-5" {
 		t.Fatalf("usage = %+v, model = %q, err = %v", usage, model, err)
 	}
 	stream += `{"type":"result","subtype":"success","total_cost_usd":0.1,"usage":{"input_tokens":3}}` + "\n"
-	usage, err = Format(strings.NewReader(stream), io.Discard, "/work", report)
+	usage, err = Format(strings.NewReader(stream), io.Discard, "/work", report, nil)
 	if err != nil || usage == nil || model != "claude-opus-5-5" || usage.Tokens != 3 || usage.Cost != 0.1 || usage.CostUnknown {
 		t.Fatalf("usage = %+v, err = %v", usage, err)
 	}
@@ -153,7 +153,7 @@ func TestFormatTurnsRateLimitEventsIntoNotices(t *testing.T) {
 {"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}
 {"type":"rate_limit_event"}
 `
-	if _, err := Format(strings.NewReader(stream), &out, "", noReport); err != nil {
+	if _, err := Format(strings.NewReader(stream), &out, "", noReport, nil); err != nil {
 		t.Fatal(err)
 	}
 	want := strings.Join([]string{
@@ -173,7 +173,7 @@ func TestFormatTurnsRateLimitEventsIntoNotices(t *testing.T) {
 func TestFormatTurnsWorkspaceFileLinksIntoRepositoryPaths(t *testing.T) {
 	var out bytes.Buffer
 	line := `{"type":"assistant","message":{"content":[{"type":"text","text":"Fixed [upload.ts](file:///work/src/upload.ts#L12) and file:///work/README.md. See file:///work, [repo](file:///work/), file:///work/, https://example.com/file:///work/x, file:///workspace/other.go and file:///etc/hosts."}]}}`
-	if _, err := Format(strings.NewReader(line+"\n"), &out, "/work", noReport); err != nil {
+	if _, err := Format(strings.NewReader(line+"\n"), &out, "/work", noReport, nil); err != nil {
 		t.Fatal(err)
 	}
 	want := "Fixed [upload.ts](src/upload.ts#L12) and README.md. See ., [repo](.), ., https://example.com/file:///work/x, file:///workspace/other.go and file:///etc/hosts.\n"
@@ -187,7 +187,7 @@ func TestAgyFormatTurnsWorkspaceFileLinksIntoRepositoryPaths(t *testing.T) {
 	stream := `{"event":"step_update","step_update":{"state":"ACTIVE","step_type":"agent_response","text_delta":"Changed [retry.go](file:///work/internal/"}}
 {"event":"step_update","step_update":{"state":"DONE","step_type":"agent_response","text_delta":"retry.go)."}}
 `
-	if _, err := (Agy{}).Format(strings.NewReader(stream), &out, "/work/", noReport); err != nil {
+	if _, err := (Agy{}).Format(strings.NewReader(stream), &out, "/work/", noReport, nil); err != nil {
 		t.Fatal(err)
 	}
 	if want := "Changed [retry.go](internal/retry.go).\n"; out.String() != want {
@@ -200,7 +200,7 @@ func TestAgyFormatTurnsFileLinksIntoPathsInACutOffAnswer(t *testing.T) {
 	var out bytes.Buffer
 	stream := `{"event":"step_update","step_update":{"state":"ACTIVE","step_type":"agent_response","text_delta":"Changing [retry.go](file:///work/internal/retry.go)"}}
 `
-	if _, err := (Agy{}).Format(strings.NewReader(stream), &out, "/work", noReport); err != nil {
+	if _, err := (Agy{}).Format(strings.NewReader(stream), &out, "/work", noReport, nil); err != nil {
 		t.Fatal(err)
 	}
 	if want := "Changing [retry.go](internal/retry.go)\n"; out.String() != want {
@@ -218,7 +218,7 @@ func TestClaudeDistinguishesMissingCostFromZero(t *testing.T) {
 		{`,"total_cost_usd":0`, false},
 	} {
 		line := `{"type":"result","usage":{"input_tokens":12}` + tc.price + "}"
-		usage, err := Format(strings.NewReader(line), io.Discard, "", noReport)
+		usage, err := Format(strings.NewReader(line), io.Discard, "", noReport, nil)
 		if err != nil || usage == nil || usage.Tokens != 12 || usage.Cost != 0 || usage.CostUnknown != tc.unknown {
 			t.Errorf("price %q: usage %+v, err %v", tc.price, usage, err)
 		}

@@ -39,7 +39,7 @@ func TestRunPricesEachModelOfOneCall(t *testing.T) {
 		return `echo '{"type":"message_end","message":{"role":"assistant","provider":"openai","model":"` + model + `","usage":{"input":1000000}}}';`
 	}
 	script := message("gpt-6.3-astra") + message("gpt-6-luna") + message("gpt-6.3-astra")
-	if _, err := Run(context.Background(), Pi{}.Format, []string{"sh", "-c", script}, strings.NewReader(""), &out, &out, path); err != nil {
+	if _, err := Run(context.Background(), Pi{}.Format, Budget{}, []string{"sh", "-c", script}, strings.NewReader(""), &out, &out, path); err != nil {
 		t.Fatal(err)
 	}
 	usage := readUsage(path)
@@ -55,7 +55,7 @@ func TestRunEstimatesTheCostAnAgentLeavesOut(t *testing.T) {
 		RecordAgent(path, protocol.Agent{Name: "work", Harness: "codex", Model: model})
 		var out bytes.Buffer
 		script := `echo '{"type":"turn.completed","usage":{"input_tokens":1000000,"cached_input_tokens":400000,"cache_write_input_tokens":200000,"output_tokens":100000}}'`
-		if _, err := Run(context.Background(), Codex{}.Format, []string{"sh", "-c", script}, strings.NewReader(""), &out, &out, path); err != nil {
+		if _, err := Run(context.Background(), Codex{}.Format, Budget{}, []string{"sh", "-c", script}, strings.NewReader(""), &out, &out, path); err != nil {
 			t.Fatal(err)
 		}
 		usage := readUsage(path)

@@ -753,6 +753,7 @@ type rawPreset struct {
 	description    string
 	timeout        time.Duration
 	idleTimeout    time.Duration
+	maxTokens      int64
 	harness        string
 	model          string
 	runsOn         []string
@@ -1031,6 +1032,7 @@ type rawStep struct {
 	trigger           *rawTrigger
 	timeoutMillis     int64
 	idleTimeoutMillis int64
+	maxTokens         int64
 	harness           string
 	model             string
 }
@@ -1065,6 +1067,7 @@ type presetStepYAML struct {
 	Trigger      rawTriggerYAML `yaml:"trigger"`
 	Timeout      string         `yaml:"timeout"`
 	IdleTimeout  string         `yaml:"idle_timeout"`
+	MaxTokens    int64          `yaml:"max_tokens"`
 	Harness      string         `yaml:"harness"`
 	Model        string         `yaml:"model"`
 }
@@ -1074,6 +1077,7 @@ type presetYAML struct {
 	Extends        string                     `yaml:"extends"`
 	Timeout        string                     `yaml:"timeout"`
 	IdleTimeout    string                     `yaml:"idle_timeout"`
+	MaxTokens      int64                      `yaml:"max_tokens"`
 	Harness        string                     `yaml:"harness"`
 	Model          string                     `yaml:"model"`
 	RunsOn         *[]string                  `yaml:"runs_on"`
@@ -1102,6 +1106,9 @@ func buildRawPreset(name string, settings presetYAML, agents map[string]harness.
 	idleTimeout, err := parseLimit("idle_timeout", settings.IdleTimeout)
 	if err != nil {
 		return rawPreset{}, err
+	}
+	if settings.MaxTokens < 0 {
+		return rawPreset{}, errors.New("max_tokens must be a positive number of tokens")
 	}
 	if err := validateHarnessOverride(settings.Harness); err != nil {
 		return rawPreset{}, err
@@ -1193,6 +1200,7 @@ func buildRawPreset(name string, settings presetYAML, agents map[string]harness.
 		description:    strings.Join(strings.Fields(settings.Description), " "),
 		timeout:        timeout,
 		idleTimeout:    idleTimeout,
+		maxTokens:      settings.MaxTokens,
 		harness:        settings.Harness,
 		model:          strings.TrimSpace(settings.Model),
 		runsOn:         runsOn,
@@ -1247,6 +1255,9 @@ func buildRawPreset(name string, settings presetYAML, agents map[string]harness.
 			if step.IdleTimeout != "" {
 				return rawPreset{}, fmt.Errorf("step %s: gate steps cannot set idle_timeout", step.Name)
 			}
+			if step.MaxTokens != 0 {
+				return rawPreset{}, fmt.Errorf("step %s: gate steps cannot set max_tokens", step.Name)
+			}
 			if step.Harness != "" || strings.TrimSpace(step.Model) != "" {
 				return rawPreset{}, fmt.Errorf("step %s: gate steps cannot set harness or model", step.Name)
 			}
@@ -1268,6 +1279,9 @@ func buildRawPreset(name string, settings presetYAML, agents map[string]harness.
 			}
 			if step.Timeout != "" || step.IdleTimeout != "" {
 				return rawPreset{}, fmt.Errorf("step %s: trigger steps cannot set timeout or idle_timeout", step.Name)
+			}
+			if step.MaxTokens != 0 {
+				return rawPreset{}, fmt.Errorf("step %s: trigger steps cannot set max_tokens", step.Name)
 			}
 			if step.Harness != "" || strings.TrimSpace(step.Model) != "" {
 				return rawPreset{}, fmt.Errorf("step %s: trigger steps cannot set harness or model", step.Name)
@@ -1302,6 +1316,9 @@ func buildRawPreset(name string, settings presetYAML, agents map[string]harness.
 		if err != nil {
 			return rawPreset{}, err
 		}
+		if step.MaxTokens < 0 {
+			return rawPreset{}, fmt.Errorf("step %s: max_tokens must be a positive number of tokens", step.Name)
+		}
 		preset.steps = append(preset.steps, rawStep{
 			name:              step.Name,
 			before:            step.Before,
@@ -1313,6 +1330,7 @@ func buildRawPreset(name string, settings presetYAML, agents map[string]harness.
 			trigger:           trigger,
 			timeoutMillis:     stepTimeout.Milliseconds(),
 			idleTimeoutMillis: idleTimeout.Milliseconds(),
+			maxTokens:         step.MaxTokens,
 			harness:           step.Harness,
 			model:             strings.TrimSpace(step.Model),
 		})
@@ -1365,6 +1383,7 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 			description:    base.description,
 			timeout:        base.timeout,
 			idleTimeout:    base.idleTimeout,
+			maxTokens:      base.maxTokens,
 			runsOn:         slices.Clone(base.runsOn),
 			hasRunsOn:      base.hasRunsOn,
 			requiredLabels: requiredLabels,
@@ -1384,6 +1403,9 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 		}
 		if current.idleTimeout > 0 {
 			merged.idleTimeout = current.idleTimeout
+		}
+		if current.maxTokens > 0 {
+			merged.maxTokens = current.maxTokens
 		}
 		if current.hasRunsOn {
 			merged.runsOn = slices.Clone(current.runsOn)
@@ -1472,6 +1494,7 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 						existing.revisionGate = false
 						existing.timeoutMillis = 0
 						existing.idleTimeoutMillis = 0
+						existing.maxTokens = 0
 						existing.harness = ""
 						existing.model = ""
 					}
@@ -1506,6 +1529,7 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 						existing.revisionGate = false
 						existing.timeoutMillis = 0
 						existing.idleTimeoutMillis = 0
+						existing.maxTokens = 0
 						existing.harness = ""
 						existing.model = ""
 					}
@@ -1521,6 +1545,9 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 					if override.idleTimeoutMillis > 0 {
 						existing.idleTimeoutMillis = override.idleTimeoutMillis
 					}
+					if override.maxTokens > 0 {
+						existing.maxTokens = override.maxTokens
+					}
 					existing.harness, existing.model = harness.MergeOverride(existing.harness, existing.model, override.harness, override.model)
 				default:
 					if existing.gate != nil {
@@ -1530,12 +1557,18 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 						if override.idleTimeoutMillis > 0 {
 							return rawPreset{}, fmt.Errorf("%s: step %s: gate steps cannot set idle_timeout", name, override.name)
 						}
+						if override.maxTokens > 0 {
+							return rawPreset{}, fmt.Errorf("%s: step %s: gate steps cannot set max_tokens", name, override.name)
+						}
 						if override.harness != "" || override.model != "" {
 							return rawPreset{}, fmt.Errorf("%s: step %s: gate steps cannot set harness or model", name, override.name)
 						}
 					} else if existing.trigger != nil {
 						if override.timeoutMillis > 0 || override.idleTimeoutMillis > 0 {
 							return rawPreset{}, fmt.Errorf("%s: step %s: trigger steps cannot set timeout or idle_timeout", name, override.name)
+						}
+						if override.maxTokens > 0 {
+							return rawPreset{}, fmt.Errorf("%s: step %s: trigger steps cannot set max_tokens", name, override.name)
 						}
 						if override.harness != "" || override.model != "" {
 							return rawPreset{}, fmt.Errorf("%s: step %s: trigger steps cannot set harness or model", name, override.name)
@@ -1546,6 +1579,9 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 						}
 						if override.idleTimeoutMillis > 0 {
 							existing.idleTimeoutMillis = override.idleTimeoutMillis
+						}
+						if override.maxTokens > 0 {
+							existing.maxTokens = override.maxTokens
 						}
 						existing.harness, existing.model = harness.MergeOverride(existing.harness, existing.model, override.harness, override.model)
 					}
@@ -1669,12 +1705,17 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 			if idleTimeoutMillis == 0 {
 				idleTimeoutMillis = done.idleTimeout.Milliseconds()
 			}
+			maxTokens := step.maxTokens
+			if maxTokens == 0 {
+				maxTokens = done.maxTokens
+			}
 			steps[i] = runner.Step{
 				Name:              step.name,
 				Run:               step.run,
 				RevisionGate:      step.revisionGate,
 				TimeoutMillis:     step.timeoutMillis,
 				IdleTimeoutMillis: idleTimeoutMillis,
+				MaxTokens:         maxTokens,
 				Harness:           effHarness,
 				Model:             effModel,
 			}

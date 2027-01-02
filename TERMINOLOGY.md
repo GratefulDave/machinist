@@ -14,6 +14,7 @@ the job, the job keeps its ID and gets a new run.
 | Factory | The team's collection of pipelines, agents, prompts, scripts and file-based automations. See [Factory files](docs/factory.md). |
 | Pipeline | An ordered list of steps. A failed step stops the run. |
 | Step | One operation in a pipeline. Use the specific name where helpful, such as shell step (`run:`), agent step (`agent:`), approval gate (`gate:`) or trigger step (`trigger:`). |
+| Token budget | The most tokens one step's agents may spend together, set with `max_tokens`. |
 | Agent | A configured role, such as `implement` or `review`, defined in `agents/<name>.md`. |
 | Harness | The program that runs an agent, such as Claude Code, Codex, Oh My Pi (`omp`), Pi or Antigravity. |
 | Model | The language model the harness uses. An agent can leave this choice to the harness. |

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -425,9 +426,16 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 			err = errors.New("the Claude cloud launcher became unavailable")
 		}
 		entry := &results[index]
-		entry.State = string(result.State)
 		entry.DurationMillis = result.DurationMillis
 		stepUsage(workspace.Control, entry)
+		// A script can ignore its agent's exit status, so the budget is held
+		// here too.
+		overBudget := step.MaxTokens > 0 && entry.Tokens != nil && *entry.Tokens > step.MaxTokens &&
+			(result.State == StateSucceeded || result.State == StateFailed)
+		if overBudget {
+			result.State, result.ExitCode, err = StateFailed, 1, harness.BudgetError(*entry.Tokens, step.MaxTokens)
+		}
+		entry.State = string(result.State)
 		var revisionSource *protocol.Checkpoint
 		if step.RevisionGate && (request.RevisionContinuation || request.RevisionReviewRetry) && request.ResumeFromStep == step.Name {
 			revisionSource = request.Checkpoint
@@ -458,7 +466,7 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 				entry.Error = err.Error()
 			}
 			// A failed step's own last word on stderr is usually why it failed.
-			if said := stderr.String(); said != "" && (result.State == StateFailed || cloudUnavailable) {
+			if said := stderr.String(); said != "" && !overBudget && (result.State == StateFailed || cloudUnavailable) {
 				entry.Error = strings.TrimPrefix(entry.Error+": "+said, ": ")
 			}
 			output.Error = fmt.Sprintf("step %s: %s", step.Name, entry.Error)
@@ -744,13 +752,13 @@ func keepTokenFresh(ctx context.Context, request RunRequest, workspace Workspace
 }
 
 // stepOverrideEnvironment builds a step's environment from the workspace base,
-// replacing any inherited MACHINIST_HARNESS or MACHINIST_MODEL with the step's
-// own overrides (or omitting them when unset). The checkpoint retry marker is
+// replacing any inherited MACHINIST_HARNESS, MACHINIST_MODEL or
+// MACHINIST_MAX_TOKENS with the step's own (or omitting them when unset). The checkpoint retry marker is
 // always removed here and may only be added for the restored step itself.
 func stepOverrideEnvironment(base []string, step Step) []string {
 	env := make([]string, 0, len(base)+2)
 	for _, entry := range base {
-		if strings.HasPrefix(entry, "MACHINIST_HARNESS=") || strings.HasPrefix(entry, "MACHINIST_MODEL=") || strings.HasPrefix(entry, checkpointRetryEnv+"=") {
+		if strings.HasPrefix(entry, "MACHINIST_HARNESS=") || strings.HasPrefix(entry, "MACHINIST_MODEL=") || strings.HasPrefix(entry, harness.MaxTokensEnv+"=") || strings.HasPrefix(entry, checkpointRetryEnv+"=") {
 			continue
 		}
 		env = append(env, entry)
@@ -760,6 +768,9 @@ func stepOverrideEnvironment(base []string, step Step) []string {
 	}
 	if step.Model != "" {
 		env = append(env, "MACHINIST_MODEL="+step.Model)
+	}
+	if step.MaxTokens > 0 {
+		env = append(env, harness.MaxTokensEnv+"="+strconv.FormatInt(step.MaxTokens, 10))
 	}
 	return env
 }

@@ -18,6 +18,6 @@ func (Omp) Command(request Request) ([]string, string) {
 }
 
 // Format copies Oh My Pi's JSON events from r to w as readable lines.
-func (Omp) Format(r io.Reader, w io.Writer, cwd string, report ModelReport) (*Usage, error) {
-	return formatPiEvents(r, w, cwd, report, "Oh My Pi started")
+func (Omp) Format(r io.Reader, w io.Writer, cwd string, report ModelReport, spent Spent) (*Usage, error) {
+	return formatPiEvents(r, w, cwd, report, spent, "Oh My Pi started")
 }

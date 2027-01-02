@@ -14,7 +14,7 @@ import (
 func formatted(t *testing.T, format Formatter, stream string) string {
 	t.Helper()
 	var out bytes.Buffer
-	if _, err := format(strings.NewReader(stream), &out, "/work", func(string, string) {}); err != nil {
+	if _, err := format(strings.NewReader(stream), &out, "/work", func(string, string) {}, nil); err != nil {
 		t.Fatal(err)
 	}
 	return out.String()
@@ -72,7 +72,7 @@ func TestRunHidesTheUntrustedWorkspaceNotice(t *testing.T) {
 	notice := `Ignoring 3 permissions.allow entries from .claude/settings.json: this workspace has not been trusted. Run Claude Code interactively here once.`
 	var stdout, stderr bytes.Buffer
 	script := "echo '" + notice + "' >&2; echo '" + notice + "'; echo real problem >&2; printf tail >&2"
-	if _, err := Run(context.Background(), Format, []string{"sh", "-c", script}, strings.NewReader(""), &stdout, &stderr, ""); err != nil {
+	if _, err := Run(context.Background(), Format, Budget{}, []string{"sh", "-c", script}, strings.NewReader(""), &stdout, &stderr, ""); err != nil {
 		t.Fatal(err)
 	}
 	if stdout.String() != "" || stderr.String() != "real problem\ntail" {
@@ -85,7 +85,7 @@ func TestRunMarksActivityForSwallowedOutput(t *testing.T) {
 	var out bytes.Buffer
 	before := time.Now().Add(-time.Second)
 	script := `echo '{"type":"keep_alive"}'`
-	if _, err := Run(context.Background(), Format, []string{"sh", "-c", script}, strings.NewReader(""), &out, &out, filepath.Join(directory, UsageFile)); err != nil {
+	if _, err := Run(context.Background(), Format, Budget{}, []string{"sh", "-c", script}, strings.NewReader(""), &out, &out, filepath.Join(directory, UsageFile)); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(filepath.Join(directory, ActivityFile))

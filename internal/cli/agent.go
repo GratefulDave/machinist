@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/owainlewis/machinist/internal/githubauth"
@@ -34,6 +35,10 @@ func newAgentCommand(options *commandOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			budget, err := stepBudget()
+			if err != nil {
+				return err
+			}
 			if agent.Harness == "agy" {
 				agent.LogFile = filepath.Join(control, "agy-cli.log")
 				// An earlier agent's log would name its model, not this one's.
@@ -53,7 +58,7 @@ func newAgentCommand(options *commandOptions) *cobra.Command {
 				env = append(env, harness.CodeModeEnv)
 			}
 			env = append(env, githubauth.AgentEnvironment(os.Getenv)...)
-			code, err := harness.Run(command.Context(), agent.Format(), argv, strings.NewReader(stdin), options.stdout, options.stderr, usagePath, env...)
+			code, err := harness.Run(command.Context(), agent.Format(), budget, argv, strings.NewReader(stdin), options.stdout, options.stderr, usagePath, env...)
 			if err != nil {
 				return fmt.Errorf("agent %s: %w", agent.Name, err)
 			}
@@ -68,6 +73,21 @@ func newAgentCommand(options *commandOptions) *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// stepBudget is the step's max_tokens budget, which the runner passes in the
+// environment. One that cannot be read stops the agent rather than lifting
+// the limit.
+func stepBudget() (harness.Budget, error) {
+	value := os.Getenv(harness.MaxTokensEnv)
+	if value == "" {
+		return harness.Budget{}, nil
+	}
+	limit, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || limit <= 0 {
+		return harness.Budget{}, fmt.Errorf("%s must be a positive number of tokens, not %q", harness.MaxTokensEnv, value)
+	}
+	return harness.Budget{Max: limit, Kill: runner.KillProcessTree}, nil
 }
 
 // agentTurn reads the agent file and builds its system prompt and task.

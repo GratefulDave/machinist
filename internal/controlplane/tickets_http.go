@@ -1398,6 +1398,7 @@ type presetStepView struct {
 	Scripts           []factory.StepScript `json:"scripts,omitempty"`
 	TimeoutMillis     int64                `json:"timeout_millis,omitempty"`
 	IdleTimeoutMillis int64                `json:"idle_timeout_millis,omitempty"`
+	MaxTokens         int64                `json:"max_tokens,omitempty"`
 	Agents            []protocol.Agent     `json:"agents"`
 }
 
@@ -1437,6 +1438,7 @@ func presetStepViews(loaded *factory.Factory, preset factory.Preset) []presetSte
 			Scripts:           loaded.StepScripts(effective),
 			TimeoutMillis:     step.TimeoutMillis,
 			IdleTimeoutMillis: step.IdleTimeoutMillis,
+			MaxTokens:         step.MaxTokens,
 			Agents:            loaded.StepAgents(effective),
 		})
 	}
