@@ -404,6 +404,7 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 		workspace.Environment = environment
 		stopReplacing := keepTokenFresh(ctx, request, workspace, replacedAt)
 		beforeResult, _ := readControlFile(workspace.Control, "result.md")
+		_ = os.Remove(filepath.Join(workspace.Control, protocol.OwnerQuestionFile))
 		stderr := &lastLine{}
 		stopWatching := watchAgents(workspace.Control, log)
 		checkpointRetry := restored && index == resumeIdx && request.Checkpoint != nil &&
@@ -461,6 +462,18 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 				}
 			}
 			err = fmt.Errorf("cannot pause for more review rounds: %w", pauseErr)
+		}
+		// A step that fails and leaves a question pauses the job for its owner.
+		// Approval runs the same step again, so nothing it guards is skipped.
+		if result.State == StateFailed && !step.RevisionGate && canCheckpointStep(request.Steps, index) {
+			if question, _ := readControlFile(workspace.Control, protocol.OwnerQuestionFile); question != "" {
+				if cp, cpErr := captureCheckpoint(workspace, request.Branch, request.BaseBranch, step.Name); cpErr == nil {
+					entry.State = protocol.StageWaiting
+					output.State = StateWaiting
+					output.GateStep, output.GateDetails, output.Checkpoint = step.Name, question, cp
+					break
+				}
+			}
 		}
 		if result.State != StateSucceeded {
 			output.State = result.State
