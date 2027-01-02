@@ -931,14 +931,20 @@ func TestMCPGateListGetApproveDenyAndScope(t *testing.T) {
 	if res := f.mcpTool(t, runToken, "deny_job", map[string]any{"id": "t_missing"}); !res.IsError || !strings.Contains(res.Content[0].Text, "not found") {
 		t.Fatalf("deny_job on missing = %+v", res)
 	}
+	for _, tool := range []string{"approve_job", "deny_job"} {
+		if res := f.mcpTool(t, runToken, tool, map[string]any{"id": waiting1.ID, "run_id": "observed-run", "reason": strings.Repeat("x", maxGateReasonBytes+1)}); !res.IsError || !strings.Contains(res.Content[0].Text, "revision instructions exceed 16384 bytes") {
+			t.Fatalf("%s oversize revision reason = %+v", tool, res)
+		}
+	}
 
-	// run token approves waiting1 with reason -> transitions to queued with decision metadata + audit log.
+	// run token approves waiting1 with >1KiB reason -> transitions to queued with decision metadata + audit log.
+	longApproval := strings.Repeat("s", 4096)
 	approved := decodeMCPToolJSON[mcpJobDetail](t, f.mcpTool(t, runToken, "approve_job", map[string]any{
 		"id":     waiting1.ID,
-		"reason": "  looks solid  ",
+		"reason": "  " + longApproval + "  ",
 	}))
-	if approved.State != JobQueued || approved.Gate == nil || approved.Gate.Decision != tickets.GateDecisionApproved || approved.Gate.DecidedBy != "mcp-operator" || approved.Gate.DecidedAt == nil || approved.Gate.Reason != "looks solid" {
-		t.Fatalf("approve_job result = %+v", approved)
+	if approved.State != JobQueued || approved.Gate == nil || approved.Gate.Decision != tickets.GateDecisionApproved || approved.Gate.DecidedBy != "mcp-operator" || approved.Gate.DecidedAt == nil || approved.Gate.Reason != longApproval {
+		t.Fatalf("approve_job result state=%s len(reason)=%d want=%d", approved.State, len(approved.Gate.Reason), len(longApproval))
 	}
 	if !hasAudit(parseAuditRecords(t, auditBuf.String()), "gate.approved", waiting1.ID, "mcp-operator") {
 		t.Fatalf("missing gate.approved audit record for MCP approve_job: %s", auditBuf.String())

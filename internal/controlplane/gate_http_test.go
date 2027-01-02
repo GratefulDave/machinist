@@ -23,9 +23,18 @@ import (
 
 func TestRevisionInstructionsRejectOversizeOnBothGateRoutes(t *testing.T) {
 	f := newFixture(t)
+	if maxGateReasonBytes != 16384 {
+		t.Fatalf("maxGateReasonBytes = %d, want 16384", maxGateReasonBytes)
+	}
 	for _, path := range []string{"/api/v1/tickets/missing/approve", "/api/v1/tickets/missing/deny", "/machinist/jobs/missing/approve", "/machinist/jobs/missing/deny"} {
+		for _, size := range []int{4096, maxGateReasonBytes} {
+			resp, body := f.call(t, http.MethodPost, path, f.token, map[string]string{"run_id": "observed-run", "reason": strings.Repeat("r", size)})
+			if resp.StatusCode != http.StatusNotFound || strings.Contains(string(body), "revision instructions exceed") {
+				t.Fatalf("%s size=%d: status=%d body=%s, want 404 (accepted by size check)", path, size, resp.StatusCode, body)
+			}
+		}
 		resp, body := f.call(t, http.MethodPost, path, f.token, map[string]string{"run_id": "observed-run", "reason": strings.Repeat("é", maxGateReasonBytes/2+1)})
-		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "revision instructions exceed") {
+		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "revision instructions exceed 16384 bytes") {
 			t.Fatalf("%s: status=%d body=%s", path, resp.StatusCode, body)
 		}
 	}
@@ -261,8 +270,8 @@ func TestGateApproveAndDenyHTTP(t *testing.T) {
 		t.Fatalf("malformed json = %d: %s, want 400", resp.StatusCode, body)
 	}
 
-	// Approve waiting1 via /api/v1/tickets/{id}/approve WITH trimmed+capped >1KiB UTF-8 reason.
-	longReason := "  " + strings.Repeat("a", 1023) + "é overflow  "
+	// Approve waiting1 via /api/v1/tickets/{id}/approve WITH trimmed+capped >16KiB UTF-8 reason.
+	longReason := "  " + strings.Repeat("a", maxGateReasonBytes-1) + "é overflow  "
 	resp, body = f.call(t, http.MethodPost, "/api/v1/tickets/"+waiting1.ID+"/approve", f.token, map[string]string{"reason": longReason})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("approve ticket = %d: %s", resp.StatusCode, body)
@@ -271,7 +280,7 @@ func TestGateApproveAndDenyHTTP(t *testing.T) {
 	if approvedTk.State != tickets.StateWorking || approvedTk.Gate == nil || approvedTk.Gate.Decision != tickets.GateDecisionApproved || approvedTk.Gate.DecidedBy != "runner-1" || approvedTk.Gate.DecidedAt == nil {
 		t.Fatalf("approved ticket = %+v", approvedTk)
 	}
-	if !utf8.ValidString(approvedTk.Gate.Reason) || len(approvedTk.Gate.Reason) > maxGateReasonBytes || approvedTk.Gate.Reason != strings.Repeat("a", 1023) {
+	if !utf8.ValidString(approvedTk.Gate.Reason) || len(approvedTk.Gate.Reason) > maxGateReasonBytes || approvedTk.Gate.Reason != strings.Repeat("a", maxGateReasonBytes-1) {
 		t.Fatalf("capped reason = %q (len=%d, valid=%v)", approvedTk.Gate.Reason, len(approvedTk.Gate.Reason), utf8.ValidString(approvedTk.Gate.Reason))
 	}
 	if approvedTk.Gate.Step != "" || approvedTk.Gate.Message != "" || approvedTk.Gate.Details != "" || approvedTk.Gate.WaitingSince != nil {
@@ -316,15 +325,16 @@ func TestGateApproveAndDenyHTTP(t *testing.T) {
 		t.Fatalf("approved job2 = %+v", approvedJob2)
 	}
 
-	// Deny waiting3 via /api/v1/tickets/{id}/deny WITH reason.
+	// Deny waiting3 via /api/v1/tickets/{id}/deny WITH >1KiB reason (preserved intact within 16KiB budget).
 	waiting3 := pauseJobAtGate(t, f, "gate-job-3", "spec 3")
-	resp, body = f.call(t, http.MethodPost, "/api/v1/tickets/"+waiting3.ID+"/deny", f.token, map[string]string{"reason": "  needs rework  "})
+	denyReason := strings.Repeat("d", 4096)
+	resp, body = f.call(t, http.MethodPost, "/api/v1/tickets/"+waiting3.ID+"/deny", f.token, map[string]string{"reason": "  " + denyReason + "  "})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("deny ticket = %d: %s", resp.StatusCode, body)
 	}
 	deniedTk := decodeTicket(t, body)
-	if deniedTk.State != tickets.StateCancelled || deniedTk.Gate == nil || deniedTk.Gate.Decision != tickets.GateDecisionDenied || deniedTk.Gate.DecidedBy != "runner-1" || deniedTk.Gate.Reason != "needs rework" {
-		t.Fatalf("denied ticket = %+v", deniedTk)
+	if deniedTk.State != tickets.StateCancelled || deniedTk.Gate == nil || deniedTk.Gate.Decision != tickets.GateDecisionDenied || deniedTk.Gate.DecidedBy != "runner-1" || deniedTk.Gate.Reason != denyReason {
+		t.Fatalf("denied ticket len=%d want=%d state=%s", len(deniedTk.Gate.Reason), len(denyReason), deniedTk.State)
 	}
 
 	// Deny waiting4 via /machinist/jobs/{id}/deny with EMPTY body.
@@ -349,8 +359,8 @@ func TestGateApproveAndDenyHTTP(t *testing.T) {
 	if err := json.Unmarshal(body, &deniedDetail); err != nil {
 		t.Fatal(err)
 	}
-	if deniedDetail.Ticket.Gate == nil || deniedDetail.Ticket.Gate.Decision != tickets.GateDecisionDenied || deniedDetail.Ticket.Gate.Reason != "needs rework" {
-		t.Fatalf("denied detail = %+v", deniedDetail.Ticket)
+	if deniedDetail.Ticket.Gate == nil || deniedDetail.Ticket.Gate.Decision != tickets.GateDecisionDenied || deniedDetail.Ticket.Gate.Reason != denyReason {
+		t.Fatalf("denied detail len=%d want=%d", len(deniedDetail.Ticket.Gate.Reason), len(denyReason))
 	}
 
 	// Verify audit log entries for all four decisions.

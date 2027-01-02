@@ -29,7 +29,7 @@ import (
 	"github.com/owainlewis/machinist/internal/triggers"
 )
 
-const maxGateReasonBytes = 1024
+const maxGateReasonBytes = 16384
 
 var errGateUnresumable = errors.New("gate cannot be resumed")
 var errRevisionInstructionsTooLong = fmt.Errorf("revision instructions exceed %d bytes", maxGateReasonBytes)

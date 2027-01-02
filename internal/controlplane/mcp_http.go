@@ -195,7 +195,7 @@ var mcpTools = []mcpTool{
 			"properties": map[string]any{
 				"id":     map[string]any{"type": "string", "description": "Job ID waiting at a gate (e.g. t_...)."},
 				"run_id": map[string]any{"type": "string", "description": "Exact paused run ID, required for a revision gate."},
-				"reason": map[string]any{"type": "string", "description": "Optional approval note (trimmed and capped to 1024 bytes)."},
+				"reason": map[string]any{"type": "string", "description": fmt.Sprintf("Optional approval note (trimmed and capped to %d bytes; rejected above %d bytes with run_id).", maxGateReasonBytes, maxGateReasonBytes)},
 			},
 			"required":             []string{"id"},
 			"additionalProperties": false,
@@ -211,7 +211,7 @@ var mcpTools = []mcpTool{
 			"properties": map[string]any{
 				"id":     map[string]any{"type": "string", "description": "Job ID waiting at a gate (e.g. t_...)."},
 				"run_id": map[string]any{"type": "string", "description": "Exact paused run ID, required for a revision gate."},
-				"reason": map[string]any{"type": "string", "description": "Optional denial reason (trimmed and capped to 1024 bytes)."},
+				"reason": map[string]any{"type": "string", "description": fmt.Sprintf("Optional denial reason (trimmed and capped to %d bytes; rejected above %d bytes with run_id).", maxGateReasonBytes, maxGateReasonBytes)},
 			},
 			"required":             []string{"id"},
 			"additionalProperties": false,

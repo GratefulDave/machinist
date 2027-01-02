@@ -381,6 +381,7 @@ func TestOnlyASignedInPersonCanAmendAuthoredTestsForOneRetry(t *testing.T) {
 	}
 
 	const statement = "test_zero should be 0.0"
+	longStatement := statement + " " + strings.Repeat("a", maxGateReasonBytes-len(statement)-1)
 	exact := func() *protocol.Checkpoint {
 		return &protocol.Checkpoint{FailedStep: "implement", Exact: true, HeadSHA: "1111111", BaseSHA: "1111111"}
 	}
@@ -419,7 +420,7 @@ func TestOnlyASignedInPersonCanAmendAuthoredTestsForOneRetry(t *testing.T) {
 	}
 	fail(second, exact())
 
-	if status := person(amend(second, statement)); status != http.StatusOK {
+	if status := person(amend(second, longStatement)); status != http.StatusOK {
 		t.Fatalf("amendment status = %d", status)
 	}
 	// A runner from before test amendments would drop the statement and spend the
@@ -446,8 +447,8 @@ func TestOnlyASignedInPersonCanAmendAuthoredTestsForOneRetry(t *testing.T) {
 	waits(old, true)
 	waits(append(slices.Clone(old), protocol.TestAmendmentCapability), false)
 	amended := next()
-	if amended.OwnerTestAmendment != statement || amended.ResumeFromStep != "implement" || !strings.Contains(amended.Prompt, statement) {
-		t.Fatalf("amended run = %+v", amended)
+	if amended.OwnerTestAmendment != longStatement || amended.ResumeFromStep != "implement" || !strings.Contains(amended.Prompt, longStatement) {
+		t.Fatalf("amended run len(amendment)=%d want=%d resume=%q prompt_contains=%v", len(amended.OwnerTestAmendment), len(longStatement), amended.ResumeFromStep, strings.Contains(amended.Prompt, longStatement))
 	}
 	fail(amended, exact())
 	if resp, body := f.call(t, http.MethodPost, path, f.token, map[string]any{"from_step": "implement"}); resp.StatusCode != http.StatusOK {
