@@ -51,3 +51,36 @@ steps:
 		}
 	}
 }
+
+// A cloud agent under a budget is refused before any step of its job can run.
+func TestLoadRejectsMaxTokensOnACloudAgent(t *testing.T) {
+	load := func(step string) error {
+		_, err := Load(writeFiles(t, map[string]string{
+			"agents/cloud.md":   "---\nharness: claude\ncommand: claude-cloud-stage.sh\n---\nWork.\n",
+			"agents/local.md":   "---\nharness: claude\n---\nWork.\n",
+			"scripts/wrap.sh":   "#!/bin/sh\nmachinist agent cloud\n",
+			"presets/base.yaml": "description: Budgeted.\nsteps:\n  - name: plan\n    run: machinist agent cloud\n  - name: work\n" + step,
+		}))
+		return err
+	}
+	for _, step := range []string{
+		"    agent: cloud\n    max_tokens: 5\n",
+		"    run: guard.sh machinist agent local machinist agent cloud\n    max_tokens: 5\n",
+		// A script of the factory names the agent.
+		"    run: wrap.sh\n    max_tokens: 5\n",
+	} {
+		if err := load(step); err == nil || !strings.Contains(err.Error(), "base: step work: agent cloud: max_tokens is not supported on Claude Cloud") {
+			t.Errorf("error = %v for %q", err, step)
+		}
+	}
+	for _, step := range []string{
+		"    agent: local\n    max_tokens: 5\n",
+		"    agent: cloud\n",
+		// Another harness drops the agent's command.
+		"    agent: cloud\n    harness: codex\n    max_tokens: 5\n",
+	} {
+		if err := load(step); err != nil {
+			t.Errorf("error = %v for %q", err, step)
+		}
+	}
+}

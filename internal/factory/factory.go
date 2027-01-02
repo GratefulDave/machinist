@@ -551,6 +551,9 @@ func Load(directory string) (*Factory, error) {
 		return nil, err
 	}
 	factory.Files = files
+	if err := factory.rejectCloudBudgets(); err != nil {
+		return nil, fmt.Errorf("pipeline: %w", err)
+	}
 	if err := factory.validatePresetOverrides(); err != nil {
 		if layout == LayoutConsolidated {
 			return nil, fmt.Errorf("pipeline: %s: %w", FactoryFileName, err)

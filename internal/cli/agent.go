@@ -87,10 +87,10 @@ func stepBudget(program string) (harness.Budget, error) {
 	if err != nil || limit <= 0 {
 		return harness.Budget{}, fmt.Errorf("%s must be a positive number of tokens, not %q", harness.MaxTokensEnv, value)
 	}
-	// The cloud launcher fetches the session's work only when Claude exits
-	// successfully, so killing it at the budget would lose that work.
-	if strings.HasPrefix(filepath.Base(program), "claude-cloud-") {
-		return harness.Budget{}, errors.New("max_tokens is not supported on Claude Cloud, where a stop at the budget would lose the session's work; remove max_tokens from this step")
+	// A factory does not load with a budget on a cloud agent it can find. This
+	// stops one it cannot.
+	if harness.CloudProgram(program) {
+		return harness.Budget{}, harness.ErrCloudBudget
 	}
 	return harness.Budget{Max: limit, Kill: runner.KillProcessTree}, nil
 }

@@ -260,6 +260,25 @@ func (f *Factory) stepResolvedAgents(step runner.Step, inputs ...map[string]stri
 	return agents
 }
 
+// rejectCloudBudgets refuses max_tokens on a step that runs a Claude Cloud
+// agent. The agent would refuse to start, after earlier steps had spent tokens.
+func (f *Factory) rejectCloudBudgets() error {
+	for _, name := range slices.Sorted(maps.Keys(f.Presets)) {
+		preset := f.Presets[name]
+		for _, step := range preset.Steps {
+			if step.MaxTokens == 0 {
+				continue
+			}
+			for _, agent := range f.stepResolvedAgents(preset.EffectiveStep(step)) {
+				if harness.CloudProgram(agent.Program) {
+					return fmt.Errorf("%s: step %s: agent %s: %w", name, step.Name, agent.Name, harness.ErrCloudBudget)
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func (f *Factory) hasSandboxedAgent() bool {
 	if f == nil {
 		return false
