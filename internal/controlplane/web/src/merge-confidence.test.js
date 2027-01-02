@@ -179,3 +179,89 @@ test("merge-confidence CSS does not leak check-grid or reset rules into expanded
     }
   }
 });
+
+test("latestReviewFindings prioritizes structured rounds, then detail.review, then PR text, and separates open vs addressed", { timeout: 30000 }, async context => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  context.after(() => server.close());
+  const { latestReviewFindings, extractOpenFindings, shouldShowOpenFindings, OpenFindingsPanel } = await server.ssrLoadModule("/src/review-findings.jsx");
+  const { findingsLine } = await server.ssrLoadModule("/src/merge-confidence.jsx");
+
+  const round2 = {
+    round: 2,
+    head: "abc123def4567890",
+    verdict: "revision_needed",
+    summary: "Two open issues remain; one earlier item was fixed.",
+    findings: [
+      { file: "internal/api/auth.go", line: 42, unambiguous: true, text: "Check `token.Expiry` with `<=`.\n\n```go\nif now.After(exp) { return err }\n```", addressed: false },
+      { file: "internal/api/policy.go", line: 17, unambiguous: false, text: "Confirm whether **admins** bypass rate limit.", addressed: false },
+      { file: "internal/api/util.go", line: 9, unambiguous: true, text: "Unused helper removed.", addressed: true },
+    ],
+  };
+  const prReview = [
+    "- **Verdict:** `changes_requested`",
+    "- **Summary:** Fallback summary.",
+    "- **Findings:**",
+    "  1. `src/fallback.js:12` — PR text open issue with `<script>alert(1)</script>`.",
+    "  2. `src/old.js:3` — Cleaned up. — **Addressed**.",
+  ].join("\n");
+
+  // Priority 1: structured round wins over detail.review and PR text.
+  const fromRound = latestReviewFindings({
+    rounds: [{ round: 1, verdict: "revision_needed", findings: [{ file: "old.go", line: 1, text: "Old" }] }, round2],
+    review: { verdict: "human_decision_needed", findings: [{ file: "detail.go", line: 2, text: "Detail" }] },
+    prReview,
+  });
+  assert.equal(fromRound.source, "round");
+  assert.equal(fromRound.round, 2);
+  assert.equal(fromRound.open.length, 2);
+  assert.equal(fromRound.addressed.length, 1);
+  assert.equal(shouldShowOpenFindings(fromRound), true);
+  assert.equal(extractOpenFindings([round2]).length, 2);
+
+  // Accepted structured round with 0 open findings stays hidden and does not fall through to stale PR text.
+  const accepted = latestReviewFindings({
+    rounds: [{ round: 3, verdict: "accepted", summary: "Looks good.", findings: [{ file: "a.go", line: 1, text: "Fixed", addressed: true }] }],
+    prReview,
+  });
+  assert.equal(accepted.source, "round");
+  assert.equal(accepted.open.length, 0);
+  assert.equal(accepted.addressed.length, 1);
+  assert.equal(shouldShowOpenFindings(accepted), false);
+
+  // Priority 2: detail.review wins over PR text when no rounds exist.
+  const fromReview = latestReviewFindings({
+    review: { verdict: "human_decision_needed", summary: "Need choice", findings: [{ file: "d.go", line: 5, text: "Pick A or B", unambiguous: false }] },
+    prReview,
+  });
+  assert.equal(fromReview.source, "review");
+  assert.equal(fromReview.open.length, 1);
+
+  // Priority 3: PR review markdown fallback when no structured review exists.
+  const fromPR = latestReviewFindings({ prReview });
+  assert.equal(fromPR.source, "pr_text");
+  assert.equal(fromPR.open.length, 1);
+  assert.equal(fromPR.addressed.length, 1);
+  assert.equal(fromPR.open[0].file, "src/fallback.js");
+  assert.equal(fromPR.open[0].line, 12);
+  assert.equal(findingsLine(prReview).count, 2);
+
+  // Render OpenFindingsPanel with open cards, badges, markdown code block, and collapsed Addressed disclosure.
+  const dom = new JSDOM(renderToStaticMarkup(React.createElement(OpenFindingsPanel, { data: fromRound })));
+  const doc = dom.window.document;
+  assert.match(doc.querySelector(".open-findings-title").textContent, /Open findings.*2 open/);
+  assert.match(doc.querySelector(".open-findings-meta").textContent, /Round 2 · Changes requested · abc123def456/);
+  const cards = [...doc.querySelectorAll(".open-findings-panel > .finding-cards > .finding-card")];
+  assert.equal(cards.length, 2);
+  assert.match(cards[0].textContent, /#1.*internal\/api\/auth\.go:42.*Actionable.*Open/);
+  assert.ok(cards[0].querySelector("pre code"), "fenced code block rendered safely");
+  assert.match(cards[1].textContent, /#2.*internal\/api\/policy\.go:17.*Needs human decision.*Open/);
+  const disclosed = doc.querySelector("details.open-findings-addressed");
+  assert.ok(disclosed, "expected Addressed disclosure");
+  assert.equal(disclosed.hasAttribute("open"), false, "Addressed disclosure collapsed by default");
+  assert.match(disclosed.querySelector("summary").textContent, /Addressed \(1\)/);
+
+  // PR text raw HTML must be escaped/never injected as executable script element.
+  const prDoc = new JSDOM(renderToStaticMarkup(React.createElement(OpenFindingsPanel, { data: fromPR }))).window.document;
+  assert.equal(prDoc.querySelector("script"), null, "raw HTML must never inject script tag");
+  assert.match(prDoc.querySelector(".open-findings-source").textContent, /From PR review/);
+});

@@ -21,6 +21,7 @@ import { Decision } from "./decision.jsx";
 import { asksOwner, holdSentences } from "./decision.js";
 import { MergeAction } from "./merge-action.jsx";
 import { reviewText, textConfidence, usePRText } from "./pr-confidence.js";
+import { AddressedDisclosure, FindingList, latestReviewFindings, OpenFindingsPanel, partitionFindings, shouldShowOpenFindings } from "./review-findings.jsx";
 import { ErrorBanner } from "@/components/ui/error-banner";
 
 const pollMillis = 2000;
@@ -832,42 +833,36 @@ function ReviewRounds({ rounds }) {
   return <div className="review-rounds">
     <p className="prose">Counts reflect what each review reported. A finding missing from a later review is not proof that it was resolved.</p>
     {rounds.map(review => {
-      const findings = review.findings || [];
+      const { open, addressed } = partitionFindings(review.findings);
+      const count = open.length + addressed.length;
       return <section key={review.round} className="review-round">
-        <h3>Round {review.round} · {findings.length} {findings.length === 1 ? "finding" : "findings"}</h3>
+        <h3>Round {review.round} · {count} {count === 1 ? "finding" : "findings"}</h3>
         <p className="review-round-meta">
           {reviewVerdicts[review.verdict] || "Verdict unavailable"}
           {review.head && <> · Reviewed <code title={review.head}>{review.head.slice(0, 12)}</code></>}
         </p>
         {review.summary && <RunText text={review.summary} className="prose" />}
-        <ReviewFindings findings={findings} label={`Findings from round ${review.round}`} />
+        <ReviewFindings findings={open} label={`Findings from round ${review.round}`} />
+        <AddressedDisclosure findings={addressed} label={`Addressed findings from round ${review.round}`} />
       </section>;
     })}
   </div>;
 }
 
 function ReviewFindings({ findings, label }) {
-  if (!findings.length) return null;
-  return <ol role="list" aria-label={label}>
-    {findings.map((finding, index) => <li key={index}>
-      {finding.file && <code>{finding.file}{finding.line > 0 && `:${finding.line}`}</code>}
-      <Blocks text={finding.text || ""} className="prose" />
-    </li>)}
-  </ol>;
+  return <FindingList findings={findings} label={label} showStatus />;
 }
 
 function ReviewFeedback({ review }) {
   const needsDecision = review.verdict === "human_decision_needed";
-  const findings = review.findings || [];
-  return <section className="panel review-feedback" aria-labelledby="review-title">
-    <h2 id="review-title" className="label">
-      <ShieldAlert className="size-4" aria-hidden="true" />
-      {needsDecision ? "Review needs your decision" : "Review requested changes"}
-    </h2>
-    {review.summary && <RunText text={review.summary} className="prose" />}
-    <ReviewFindings findings={findings} label="Open findings" />
-    {!review.summary && !findings.length && <p className="prose">The reviewer left no further details.</p>}
-  </section>;
+  const data = latestReviewFindings({ review });
+  return <OpenFindingsPanel
+    data={data}
+    id="review-title"
+    className="review-feedback"
+    title={needsDecision ? "Review needs your decision" : "Review requested changes"}
+    emptyText={!data?.summary && !data?.open.length ? "The reviewer left no further details." : ""}
+  />;
 }
 
 // carriedAssessment is an earlier attempt's assessment that still applies: every
@@ -1054,6 +1049,16 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
   const parsed = !assessment && text?.body ? textConfidence(text.body) : null;
   const review = text?.body ? reviewText(text.body) : "";
   const fromText = parsed && { ...parsed, at: text.updated_at };
+  const openFindings = latestReviewFindings({
+    rounds: executions[0]?.rounds || [],
+    review: state === "failed" ? (detail.review || null) : null,
+    prReview: review,
+  });
+  const showReviewFeedback = state === "failed" && Boolean(detail.review) && openFindings?.source === "review";
+  const gateShowsRounds = revisionGate && openFindings?.source === "round";
+  const showOpenFindings = shouldShowOpenFindings(openFindings)
+    && !gateShowsRounds
+    && !showReviewFeedback;
   // The card stands in for any copy of its table in what the agents wrote.
   const shown = readableConfidence(confidence) ? withoutConfidenceReport : text => text;
   const resultText = shown(result);
@@ -1073,6 +1078,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
     {/* What the owner has to answer stands above everything else. */}
     {gated && <GatePanel key={`${ticket.id}:${ticket.gate?.step || ""}:${ticket.gate?.run_id || ""}`} ticket={ticket} canRun={canRun} rounds={executions[0]?.rounds || reviewRounds([], ticket.gate)} onDone={onChange} onSignedOut={onSignedOut} />}
     {asks && panel}
+    {asks && showOpenFindings && <OpenFindingsPanel data={openFindings} />}
     <header className="job-head">
       <div className="job-head-title">
         <h1>{ticket.title || ticket.id}</h1>
@@ -1109,9 +1115,10 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
     {/* The panel comes first, at full width. */}
     <div className="job-body">
       {!asks && panel}
+      {!asks && showOpenFindings && <OpenFindingsPanel data={openFindings} />}
       <div className="job-main">
       {waitingWarning && <p className="page-warning" role="status">{waitingWarning}</p>}
-      {state === "failed" && detail.review && <ReviewFeedback review={detail.review} />}
+      {showReviewFeedback && <ReviewFeedback review={detail.review} />}
       {failure && <section className="panel job-failure" aria-labelledby="job-failure">
         <h2 id="job-failure" className="label"><CircleAlert className="size-3.5" aria-hidden="true" />Why it failed</h2>
         <Blocks text={failure} className="prose" />

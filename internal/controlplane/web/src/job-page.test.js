@@ -2112,3 +2112,111 @@ test("running step shows Eastern timestamps, step gaps, live idle/hang indicator
   assert.equal(document.querySelector(".step-idle"), null);
   assert.equal(document.querySelector(".step-output-foot"), null);
 });
+
+test("JobView renders Open Findings panel alongside Merge Confidence across pre-PR, waiting, working, failed, and accepted states", { timeout: 30000 }, async context => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  context.after(() => server.close());
+  const { JobView } = await server.ssrLoadModule("/src/job-page.jsx");
+  const confidence = {
+    confidence_pct: 68,
+    band: "medium",
+    hold: true,
+    axes: {
+      blast_radius: { score: 2, status: "ok", reason: "Scoped." },
+      performance: { score: 3, status: "ok", reason: "Fine." },
+      security: { score: 2, status: "caution", reason: "Check auth." },
+      drift: { score: 3, status: "ok", reason: "Aligned." },
+      reversibility: { score: 4, status: "ok", reason: "Revertible." },
+    },
+  };
+  const round = {
+    round: 2,
+    head: "abc123def4560000",
+    verdict: "revision_needed",
+    summary: "Fix auth guard before merging.",
+    findings: [
+      { file: "internal/auth.go", line: 42, unambiguous: true, text: "Check `exp <= now`.", addressed: false },
+      { file: "internal/policy.go", line: 12, unambiguous: false, text: "Confirm fallback role.", addressed: false },
+      { file: "internal/old.go", line: 8, unambiguous: true, text: "Already removed.", addressed: true },
+    ],
+  };
+
+  // Pre-PR working job with structured review_rounds (no PR text needed).
+  const workingHTML = renderToStaticMarkup(React.createElement(JobView, {
+    detail: {
+      ticket: { ...ticket, state: "working", pr_number: 0 },
+      steps: [{ name: "review" }, { name: "confidence" }],
+      runs: [{ id: "run_1", status: "running", stages: [], confidence, report: { review_rounds: [round] } }],
+    },
+  }));
+  const workingDoc = new JSDOM(workingHTML).window.document;
+  const openPanel = workingDoc.querySelector(".open-findings-panel");
+  assert.ok(openPanel, "expected Open Findings panel on pre-PR working job");
+  assert.match(openPanel.textContent, /Open findings.*2 open.*Round 2 · Changes requested · abc123def456/);
+  assert.match(openPanel.textContent, /internal\/auth\.go:42.*Actionable.*Open/);
+  assert.match(openPanel.textContent, /internal\/policy\.go:12.*Needs human decision.*Open/);
+  assert.match(openPanel.querySelector("details.open-findings-addressed summary").textContent, /Addressed \(1\)/);
+  assert.ok(workingHTML.indexOf("merge-panel") < workingHTML.indexOf("open-findings-panel"), "Open Findings appears directly below Merge Confidence");
+
+  // Waiting non-revision approval gate still shows Open Findings alongside Merge Confidence.
+  const waitingHTML = renderToStaticMarkup(React.createElement(JobView, {
+    detail: {
+      ticket: { ...ticket, state: "waiting", gate: { kind: "approval", step: "approve", message: "Approve PR?" } },
+      steps: [{ name: "review" }, { name: "confidence" }],
+      runs: [{ id: "run_1", status: "waiting", stages: [], confidence, report: { review_rounds: [round] } }],
+    },
+  }));
+  assert.match(waitingHTML, /class="panel open-findings-panel/);
+
+  // Revision gate renders active rounds inside GatePanel without duplicating OpenFindingsPanel.
+  const revGateHTML = renderToStaticMarkup(React.createElement(JobView, {
+    detail: {
+      ticket: { ...ticket, state: "waiting", gate: { kind: "revision", run_id: "run_1", step: "revise", details: JSON.stringify({ rounds: [round] }) } },
+      steps: [{ name: "review" }],
+      runs: [{ id: "run_1", status: "waiting", stages: [], report: { review_rounds: [round] } }],
+    },
+  }));
+  const revDoc = new JSDOM(revGateHTML).window.document;
+  assert.ok(revDoc.querySelector(".gate-panel .review-rounds"), "GatePanel shows active rounds inline");
+  assert.equal(revDoc.querySelector(".open-findings-panel"), null, "no duplicate OpenFindingsPanel when GatePanel already shows active round");
+
+  // Failed job with detail.review upgrades ReviewFeedback into consistent finding cards.
+  const failedHTML = renderToStaticMarkup(React.createElement(JobView, {
+    detail: {
+      ticket: { ...ticket, state: "failed" },
+      review: { verdict: "human_decision_needed", summary: "Pick one option.", findings: [{ file: "src/x.go", line: 7, unambiguous: false, text: "Ambiguous contract." }] },
+      runs: [{ id: "run_1", status: "failed", stages: [] }],
+    },
+  }));
+  const failedDoc = new JSDOM(failedHTML).window.document;
+  assert.equal(failedDoc.querySelectorAll(".open-findings-panel").length, 1, "ReviewFeedback renders once without duplicate panel");
+  assert.match(failedDoc.querySelector("#review-title").textContent, /Review needs your decision.*1 open/);
+  assert.match(failedDoc.querySelector(".finding-card").textContent, /src\/x\.go:7.*Needs human decision.*Open/);
+
+  // Accepted job with 0 open findings hides OpenFindingsPanel cleanly.
+  const acceptedHTML = renderToStaticMarkup(React.createElement(JobView, {
+    detail: {
+      ticket: { ...ticket, state: "done", pr_number: 7, pr_state: "open" },
+      steps: [{ name: "review" }, { name: "confidence" }],
+      runs: [{ id: "run_1", status: "succeeded", stages: [], confidence, report: { review_rounds: [{ round: 3, verdict: "accepted", summary: "Clean.", findings: [] }] } }],
+    },
+  }));
+  assert.equal(new JSDOM(acceptedHTML).window.document.querySelector(".open-findings-panel"), null, "hidden when accepted with 0 open findings");
+
+  // PR review markdown fallback when no structured review exists.
+  const prFallbackHTML = renderToStaticMarkup(React.createElement(JobView, {
+    detail: {
+      ticket: { ...ticket, state: "pr_ready", pr_number: 9, pr_state: "open", can_merge: true, merge_state: "held: 65% (Low)" },
+      steps: [{ name: "confidence" }],
+      runs: [],
+    },
+    prText: {
+      body: "## Review\n\n- **Verdict:** `changes_requested`\n- **Findings:**\n  1. `src/pr.js:21` — Missing guard.\n",
+      updated_at: new Date().toISOString(),
+    },
+  }));
+  const prFallbackDoc = new JSDOM(prFallbackHTML).window.document;
+  assert.ok(prFallbackDoc.querySelector(".open-findings-panel"), "PR text fallback shows Open Findings");
+  assert.match(prFallbackDoc.querySelector(".open-findings-panel").textContent, /src\/pr\.js:21.*Missing guard/);
+  assert.match(prFallbackDoc.querySelector(".open-findings-source").textContent, /From PR review/);
+});

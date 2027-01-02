@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ChevronRight, CircleCheck, CircleDashed, CirclePause, CircleX, GitMerge, TriangleAlert } from "lucide-react";
 import { MarkdownText } from "./markdown.jsx";
+import { parsePRReviewFindings } from "./review-findings.jsx";
 import "./merge-confidence.css";
 
 const axes = [
@@ -78,18 +79,9 @@ function Check({ label, axis }) {
 
 // findingsLine says how many findings a review lists, and how it sums them up.
 export function findingsLine(review) {
-  const lines = review.split("\n");
-  const at = lines.findIndex(line => /finding/i.test(line) && /:(\*\*)?\s*$/.test(line));
-  let count = 0;
-  let indent = null;
-  for (const line of at < 0 ? [] : lines.slice(at + 1)) {
-    const item = /^(\s*)(?:[-*]|\d+[.)])\s/.exec(line);
-    if (item) {
-      indent ??= item[1].length;
-      if (item[1].length === indent) count += 1;
-      else if (item[1].length < indent) break;
-    } else if (line.trim() && !/^\s/.test(line)) break;
-  }
+  const parsed = parsePRReviewFindings(review);
+  const lines = String(review || "").split("\n");
+  const count = parsed ? parsed.open.length + parsed.addressed.length : 0;
   const summed = /\*\*Summary:?\*\*:?\s*(.+)/.exec(review)?.[1] ?? lines.find(line => line.trim()) ?? "";
   return { count, first: summed.replace(/[*`]/g, "").replace(/^\s*-\s*/, "").trim() };
 }
