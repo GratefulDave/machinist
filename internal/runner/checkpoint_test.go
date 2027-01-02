@@ -244,6 +244,61 @@ printf 'Recovered tested history.\n' > "$MACHINIST_DIR/result.md"
 	}
 }
 
+// A step that rewrote history leaves HEAD without the authored test commit,
+// which the history repair still needs after restoring into a fresh clone.
+func TestCheckpointCarriesRewrittenAuthoredTestCommit(t *testing.T) {
+	for name, rewrite := range map[string]string{
+		"squashed": `git reset -q --soft HEAD~2
+git commit -qm "Squash tests into the feature"`,
+		"discarded": `git reset -q --hard HEAD~2`,
+		"squashed and pushed": `git reset -q --soft HEAD~2
+git commit -qm "Squash tests into the feature"
+git push -q origin HEAD`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			bare := initBareRemote(t)
+			first := stepsRequest(
+				Step{Name: "checkout", Run: checkoutScript(bare)},
+				Step{Name: "test-author", Run: `
+base=$(git rev-parse HEAD)
+printf 'regression test\n' > feature_test.txt
+git add feature_test.txt
+git commit -qm "Write regression test first"
+printf '{"base":"%s","test_commit":"%s","branch":"%s"}\n' "$base" "$(git rev-parse HEAD)" "$MACHINIST_BRANCH" > "$MACHINIST_DIR/tests-first-proof.json"
+`},
+				Step{Name: "implement", Run: `
+printf 'feature implementation\n' > feature.txt
+git add feature.txt
+git commit -qm "Implement feature"
+` + rewrite + `
+exit 1
+`},
+			)
+			failed, _ := run(t, first)
+			if failed.State != StateFailed || failed.Checkpoint == nil {
+				t.Fatalf("failed implementation did not checkpoint: %+v", failed)
+			}
+
+			retry := stepsRequest(
+				Step{Name: "checkout", Run: checkoutScript(bare)},
+				Step{Name: "test-author", Run: `exit 99`},
+				Step{Name: "implement", Run: `
+authored=$(sed 's/.*"test_commit":"\([0-9a-f]*\)".*/\1/' "$MACHINIST_DIR/tests-first-proof.json")
+test "$(git cat-file blob "$authored:feature_test.txt")" = "regression test"
+test "$(git rev-parse HEAD)" = "` + failed.Checkpoint.HeadSHA + `"
+test "$(git branch --show-current)" = "$MACHINIST_BRANCH"
+test -z "$(git for-each-ref refs/machinist)"
+`},
+			)
+			retry.ResumeFromStep = "implement"
+			retry.Checkpoint = failed.Checkpoint
+			if resumed, _ := run(t, retry); resumed.State != StateSucceeded {
+				t.Fatalf("retry lost the authored test commit: %+v", resumed)
+			}
+		})
+	}
+}
+
 func TestRevisionGateRestoresExactTestsFirstProof(t *testing.T) {
 	bare := initBareRemote(t)
 	checkout := Step{Name: "checkout", Run: checkoutScript(bare)}

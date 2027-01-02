@@ -159,6 +159,9 @@ func restoreCheckpoint(ctx context.Context, workspace Workspace, checkpoint *pro
 			}
 			appliedCommits = true
 		}
+		if err := restoreTestsFirstCommit(cmdCtx, workspace, checkpoint, env); err != nil {
+			return err
+		}
 	} else if checkpoint.HeadSHA == "" || currentHead != checkpoint.HeadSHA {
 		switch {
 		case checkpoint.BaseSHA != "":

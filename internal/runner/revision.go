@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -320,13 +321,66 @@ func captureExactHead(ctx context.Context, workspace Workspace, cp *protocol.Che
 	if remaining <= 0 {
 		return errCheckpointTooLarge
 	}
+	var tips []string
 	if head != base {
-		cp.Patch, err = gitStdoutLimited(ctx, dir, env, remaining, "bundle", "create", "-", "HEAD", "^"+base)
+		tips = []string{"HEAD"}
+	}
+	// A step that rewrote history can leave HEAD without the authored test
+	// commit, which the history repair needs.
+	if authored := testsFirstCommit(cp); authored != "" && isGitCommit(ctx, dir, env, authored) {
+		kept, err := isGitAncestor(ctx, dir, env, authored, head)
+		if err != nil {
+			return fmt.Errorf("find the authored test commit in HEAD: %w", err)
+		}
+		// With commits to restore, carry it only when it adds no prerequisite
+		// beyond base: a shallow checkout must still be able to read the bundle.
+		needed := !kept
+		if needed && head != base {
+			if needed, err = isGitAncestor(ctx, dir, env, base, authored); err != nil {
+				return fmt.Errorf("find the checkpoint base in the authored test commit: %w", err)
+			}
+		}
+		if needed {
+			// A bundle carries only named tips.
+			if _, err := gitStdout(ctx, dir, env, "-c", "core.hooksPath=/dev/null", "update-ref", "--no-deref", testsFirstRef, authored); err != nil {
+				return fmt.Errorf("name the authored test commit: %w", err)
+			}
+			defer func() {
+				_, _ = gitStdout(ctx, dir, env, "-c", "core.hooksPath=/dev/null", "update-ref", "--no-deref", "-d", testsFirstRef)
+			}()
+			tips = append(tips, testsFirstRef)
+		}
+	}
+	if len(tips) > 0 {
+		args := append([]string{"bundle", "create", "-"}, tips...)
+		cp.Patch, err = gitStdoutLimited(ctx, dir, env, remaining, append(args, "^"+base)...)
 		if err != nil {
 			return fmt.Errorf("save exact checkpoint HEAD: %w", err)
 		}
 	}
 	return nil
+}
+
+// testsFirstRef names the authored test commit inside a checkpoint bundle.
+const testsFirstRef = "refs/machinist/tests-first-commit"
+
+var fullGitSHA = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+
+// testsFirstCommit returns the authored test commit the saved proof names, or "".
+// Agents can write the proof, so only a full object ID is accepted.
+func testsFirstCommit(cp *protocol.Checkpoint) string {
+	var proof struct {
+		TestCommit string `json:"test_commit"`
+	}
+	if json.Unmarshal([]byte(cp.ControlFiles[protocol.TestsFirstProofFile]), &proof) != nil || !fullGitSHA.MatchString(proof.TestCommit) {
+		return ""
+	}
+	return proof.TestCommit
+}
+
+func isGitCommit(ctx context.Context, dir string, env []string, sha string) bool {
+	kind, err := gitStdout(ctx, dir, env, "cat-file", "-t", sha)
+	return err == nil && kind == "commit"
 }
 
 func restoreExactHead(ctx context.Context, workspace Workspace, cp *protocol.Checkpoint, env []string) error {
@@ -345,20 +399,41 @@ func restoreExactHead(ctx context.Context, workspace Workspace, cp *protocol.Che
 		if len(cp.Patch) == 0 {
 			return errors.New("missing bundle for checkpoint HEAD")
 		}
-		file, err := os.CreateTemp(workspace.Control, ".checkpoint-bundle-*")
-		if err != nil {
-			return err
-		}
-		defer os.Remove(file.Name())
-		_, err = file.Write(cp.Patch)
-		if err := errors.Join(err, file.Close()); err != nil {
-			return err
-		}
-		if err := runGitWithInput(ctx, dir, env, nil, "bundle", "unbundle", file.Name()); err != nil {
+		if err := unbundleCheckpoint(ctx, workspace, cp, env); err != nil {
 			return fmt.Errorf("restore exact checkpoint HEAD: %w", err)
 		}
 	}
 	return runGitWithInput(ctx, dir, env, nil, "reset", "--hard", cp.HeadSHA)
+}
+
+// restoreTestsFirstCommit makes the authored test commit readable when restoring
+// HEAD did not, without moving HEAD. Older checkpoints do not carry it.
+func restoreTestsFirstCommit(ctx context.Context, workspace Workspace, cp *protocol.Checkpoint, env []string) error {
+	authored := testsFirstCommit(cp)
+	if authored == "" || len(cp.Patch) == 0 || isGitCommit(ctx, workspace.Directory, env, authored) {
+		return nil
+	}
+	if _, err := resolveRestoreBaseSHA(ctx, workspace.Directory, env, checkpointFetchGitEnv(env, workspace), cp.BaseSHA); err != nil {
+		return err
+	}
+	if err := unbundleCheckpoint(ctx, workspace, cp, env); err != nil {
+		return fmt.Errorf("restore the authored test commit: %w", err)
+	}
+	return nil
+}
+
+// unbundleCheckpoint adds the bundle's objects to the repository. It moves no ref.
+func unbundleCheckpoint(ctx context.Context, workspace Workspace, cp *protocol.Checkpoint, env []string) error {
+	file, err := os.CreateTemp(workspace.Control, ".checkpoint-bundle-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	_, err = file.Write(cp.Patch)
+	if err := errors.Join(err, file.Close()); err != nil {
+		return err
+	}
+	return runGitWithInput(ctx, workspace.Directory, env, nil, "bundle", "unbundle", file.Name())
 }
 
 func readRevisionRounds(control string) ([]json.RawMessage, error) {
